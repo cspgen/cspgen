@@ -93,11 +93,12 @@ def load_vocab(domain: str) -> list[str]:
     return json.loads(path.read_text())["entities"]
 
 
-def apply_vocab(spec: dict, vocab_names: list[str]) -> dict:
-    """Substitute step_N entity names with domain-specific names.
+def build_vocab_name_map(spec: dict, vocab_names: list[str]) -> dict[str, str]:
+    """Build an entity-to-vocab mapping for a step_precedence spec.
 
-    Names are assigned in topological sort order: earlier vocab entries map
-    to earlier nodes in the DAG (causally coherent naming).
+    Uses topological sort order for acyclic graphs so earlier vocab entries
+    map to earlier nodes in the DAG. Falls back to spec entity declaration
+    order when the graph contains a cycle (e.g. an UNSAT twin).
     """
     n = len(spec["entities"])
     if len(vocab_names) < n:
@@ -109,8 +110,33 @@ def apply_vocab(spec: dict, vocab_names: list[str]) -> dict:
     G.add_nodes_from(spec["entities"])
     for a, b in spec["dependencies"]:
         G.add_edge(a, b)
-    topo = list(nx.topological_sort(G))
-    name_map = {topo[i]: vocab_names[i] for i in range(n)}
+    try:
+        order = list(nx.topological_sort(G))
+    except nx.NetworkXUnfeasible:
+        order = list(spec["entities"])
+    return {order[i]: vocab_names[i] for i in range(n)}
+
+
+def apply_vocab(
+    spec: dict,
+    vocab_names: list[str],
+    *,
+    name_map: dict[str, str] | None = None,
+) -> dict:
+    """Substitute step_N entity names with domain-specific names.
+
+    Names are assigned in topological sort order for DAGs (causally coherent
+    naming), or declaration order when the graph is cyclic. Pass name_map to
+    reuse a paired SAT twin's mapping for its cyclic UNSAT twin.
+    """
+    if name_map is None:
+        name_map = build_vocab_name_map(spec, vocab_names)
+    else:
+        missing = [e for e in spec["entities"] if e not in name_map]
+        if missing:
+            raise ValueError(
+                f"name_map is missing mappings for entities: {sorted(missing, key=str)}"
+            )
     result = copy.deepcopy(spec)
     result["entities"] = [name_map[e] for e in spec["entities"]]
     result["dependencies"] = [[name_map[a], name_map[b]] for a, b in spec["dependencies"]]
@@ -121,6 +147,15 @@ def apply_vocab(spec: dict, vocab_names: list[str]) -> dict:
         result["unsat_certificate"] = {
             **unsat,
             "cycle": [[name_map[a], name_map[b]] for a, b in unsat["cycle"]],
+        }
+    unsat_twin = result.get("unsat_twin")
+    if isinstance(unsat_twin, dict):
+        result["unsat_twin"] = {
+            **unsat_twin,
+            "entities": [name_map[e] for e in unsat_twin["entities"]],
+            "dependencies": [
+                [name_map[a], name_map[b]] for a, b in unsat_twin["dependencies"]
+            ],
         }
     return result
 

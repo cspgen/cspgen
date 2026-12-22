@@ -388,7 +388,7 @@ class MacroDAG:
         for uid, val in sink_slack.items():
             if not isinstance(uid, str) or uid not in self._graph:
                 raise ValueError(f"unknown unit_id {uid!r} in sink_slack")
-            if self._graph.out_degree(uid) != 0:
+            if self._graph.out_degree[uid] != 0:
                 raise ValueError(f"sink_slack unit {uid!r} is not a terminal sink")
             if isinstance(val, bool) or not isinstance(val, int):
                 raise TypeError(
@@ -427,8 +427,8 @@ class MacroDAG:
             outgoing[_unit_id_from_slug(edge["from"])].append(edge)
         for uid in self._graph.nodes():
             if (
-                self._graph.in_degree(uid) > 0
-                and self._graph.out_degree(uid) > 0
+                self._graph.in_degree[uid] > 0
+                and self._graph.out_degree[uid] > 0
                 and _bare_type_from_unit_id(uid) == "T1.2"
             ):
                 emits_scalar = any(
@@ -494,7 +494,7 @@ class MacroDAG:
         upper_bounds: dict[str, int] = {}
 
         for unit_id in reversed(list(nx.topological_sort(self._graph))):
-            out_degree = self._graph.out_degree(unit_id)
+            out_degree = self._graph.out_degree[unit_id]
 
             if out_degree == 0:
                 scalar_in_edges = [
@@ -543,7 +543,7 @@ class MacroDAG:
         nodes = [
             uid
             for uid in self._graph.nodes()
-            if (self._graph.out_degree(uid) > 0 if include_intermediates else self._graph.in_degree(uid) == 0)
+            if (self._graph.out_degree[uid] > 0 if include_intermediates else self._graph.in_degree[uid] == 0)
             and (uid in lower_bounds or uid in upper_bounds)
         ]
         return {

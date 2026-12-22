@@ -92,3 +92,46 @@ def test_generator_rejects_bool_and_non_positive_args(bad_kwargs):
     params = {"target_n": 3, "target_N_ord": 1, "budget": 10, **bad_kwargs}
     with pytest.raises(ValueError):
         synthesize(**params)
+
+
+def test_cli_vocab_preserves_unsat_twin_correspondence(tmp_path):
+    import json
+
+    from generators.step_precedence import backward_synthesizer
+    from theories.step_precedence.spec_models import CertifiedStepPrecedenceSpec
+
+    out_path = tmp_path / "xenoforge.json"
+    code = backward_synthesizer.main(
+        [
+            "--n",
+            "6",
+            "--n-ord",
+            "3,20",
+            "--vocab",
+            "xenoforge",
+            "--seed",
+            "0",
+            "--output",
+            str(out_path),
+        ]
+    )
+    assert code == 0
+
+    sat_path = tmp_path / "xenoforge_sat.json"
+    sat = json.loads(sat_path.read_text(encoding="utf-8"))
+    unsat_path = sat_path.parent / sat["twin_path"]
+    unsat = json.loads(unsat_path.read_text(encoding="utf-8"))
+
+    CertifiedStepPrecedenceSpec.model_validate(sat)
+    CertifiedStepPrecedenceSpec.model_validate(unsat)
+
+    assert sat["entities"] == unsat["entities"]
+    sat_deps = {tuple(d) for d in sat["dependencies"]}
+    unsat_deps = {tuple(d) for d in unsat["dependencies"]}
+    assert sat_deps < unsat_deps
+    assert len(unsat_deps - sat_deps) == 1
+
+    cycle_edges = {tuple(e) for e in unsat["unsat_certificate"]["cycle"]}
+    assert cycle_edges.issubset(unsat_deps)
+    entity_set = set(unsat["entities"])
+    assert all(u in entity_set and v in entity_set for u, v in cycle_edges)

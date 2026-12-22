@@ -33,6 +33,7 @@ from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_jso
 from theories.step_precedence.solver import (
     StepPrecedenceTheory,
     apply_vocab,
+    build_vocab_name_map,
     load_vocab,
 )
 from theories.step_precedence.spec_models import (
@@ -50,8 +51,13 @@ def _load_vocab(domain: str) -> list[str]:
     return load_vocab(domain)
 
 
-def _apply_vocab(spec: dict, vocab_names: list[str]) -> dict:
-    return apply_vocab(spec, vocab_names)
+def _apply_vocab(
+    spec: dict,
+    vocab_names: list[str],
+    *,
+    name_map: dict[str, str] | None = None,
+) -> dict:
+    return apply_vocab(spec, vocab_names, name_map=name_map)
 
 
 def _in_range(value, target) -> bool:
@@ -467,8 +473,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.vocab:
             vocab_err = True
             vocab_names = _load_vocab(args.vocab)
-            sat_spec = _apply_vocab(sat_spec, vocab_names)
-            unsat_spec = _apply_vocab(unsat_spec, vocab_names)
+            name_map = build_vocab_name_map(sat_spec, vocab_names)
+            sat_spec = _apply_vocab(sat_spec, vocab_names, name_map=name_map)
+            unsat_spec = _apply_vocab(unsat_spec, vocab_names, name_map=name_map)
             vocab_err = False
 
         stem = f"n{args.n}_nord{args.n_ord.replace(',', '-')}"

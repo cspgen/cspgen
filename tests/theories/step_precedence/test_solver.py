@@ -392,3 +392,65 @@ def test_apply_vocab_handles_null_order():
     renamed = apply_vocab(spec, ["alpha", "beta"])
     assert renamed["entities"] == ["alpha", "beta"]
     assert renamed["Order"] is None
+
+
+def test_apply_vocab_handles_cyclic_unsat_spec():
+    spec = {
+        "entities": ["step_0", "step_1", "step_2"],
+        "dependencies": [["step_0", "step_1"], ["step_1", "step_2"], ["step_2", "step_0"]],
+        "Order": None,
+        "unsat_certificate": {
+            "type": "cycle",
+            "cycle": [["step_0", "step_1"], ["step_1", "step_2"], ["step_2", "step_0"]],
+            "proof": "directed cycle of length 3",
+        },
+    }
+    renamed = apply_vocab(spec, ["alpha", "beta", "gamma"])
+    assert renamed["entities"] == ["alpha", "beta", "gamma"]
+    assert renamed["dependencies"] == [
+        ["alpha", "beta"],
+        ["beta", "gamma"],
+        ["gamma", "alpha"],
+    ]
+    assert renamed["Order"] is None
+    assert renamed["unsat_certificate"]["cycle"] == [
+        ["alpha", "beta"],
+        ["beta", "gamma"],
+        ["gamma", "alpha"],
+    ]
+
+
+def test_apply_vocab_uses_explicit_name_map_and_rejects_missing_entity():
+    spec = {
+        "entities": ["step_0", "step_1"],
+        "dependencies": [["step_0", "step_1"]],
+        "Order": ["step_0", "step_1"],
+    }
+    renamed = apply_vocab(
+        spec,
+        [],
+        name_map={"step_0": "omega", "step_1": "alpha"},
+    )
+    assert renamed["entities"] == ["omega", "alpha"]
+    assert renamed["dependencies"] == [["omega", "alpha"]]
+    assert renamed["Order"] == ["omega", "alpha"]
+
+    with pytest.raises(ValueError, match="step_1"):
+        apply_vocab(spec, [], name_map={"step_0": "omega"})
+
+
+def test_apply_vocab_renames_unsat_twin():
+    spec = {
+        "entities": ["step_0", "step_1"],
+        "dependencies": [["step_0", "step_1"]],
+        "Order": ["step_0", "step_1"],
+        "unsat_twin": {
+            "entities": ["step_0", "step_1"],
+            "dependencies": [["step_0", "step_1"], ["step_1", "step_0"]],
+        },
+    }
+    renamed = apply_vocab(spec, ["alpha", "beta"])
+    assert renamed["unsat_twin"] == {
+        "entities": ["alpha", "beta"],
+        "dependencies": [["alpha", "beta"], ["beta", "alpha"]],
+    }
