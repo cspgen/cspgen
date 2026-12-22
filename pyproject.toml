@@ -85,7 +85,7 @@ ignore = [
 max-complexity = 18
 
 [tool.ruff.lint.isort]
-known-first-party = ["cspgen", "theories", "verifiers", "generators", "prose"]
+known-first-party = ["cspgen", "theories", "verifiers", "generators", "prose", "scripts", "tools"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -94,7 +94,8 @@ docstring-code-format = true
 
 [tool.mypy]
 python_version = "3.10"
-files = ["cspgen", "theories", "verifiers", "generators", "prose", "tests"]
+explicit_package_bases = true
+files = ["cspgen", "theories", "verifiers", "generators", "prose", "tests", "scripts", "tools"]
 plugins = ["pydantic.mypy"]
 strict_equality = true
 warn_redundant_casts = true

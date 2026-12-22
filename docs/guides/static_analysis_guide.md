@@ -7,8 +7,8 @@ Config lives in `pyproject.toml`. Run both tools from the project root.
 ## Ruff
 
 ```
-python3 -m ruff check theories/ tests/ generators/ cspgen/ verifiers/
-python3 -m ruff check theories/ tests/ generators/ cspgen/ verifiers/ --fix   # auto-fix safe findings
+python3 -m ruff check theories/ tests/ generators/ cspgen/ verifiers/ prose/ scripts/ tools/
+python3 -m ruff check theories/ tests/ generators/ cspgen/ verifiers/ prose/ scripts/ tools/ --fix   # auto-fix safe findings
 ```
 
 **Rule sets enabled:** `F` (Pyflakes), `E`/`W` (pycodestyle), `I` (isort), `B` (flake8-bugbear), `C90` (McCabe complexity), `N` (PEP 8 naming), `UP` (pyupgrade), `S` (Bandit security), `PLC2401`, `RUF001`-`RUF003` (R12 [audit-searchability] Unicode/identifier).
@@ -21,7 +21,7 @@ python3 -m ruff check theories/ tests/ generators/ cspgen/ verifiers/ --fix   # 
 
 ### C901 Complexity Policy (max-complexity = 18)
 
-Ceiling applies to production modules (`theories/`, `verifiers/`, `generators/`, `cspgen/`). Standalone scripts (`scripts/`) are exempt.
+Ceiling applies to all linted Python directories (`theories/`, `verifiers/`, `generators/`, `cspgen/`, `prose/`, `tests/`, `scripts/`, `tools/`).
 
 When a production function exceeds score 18, apply the following triage:
 
@@ -102,7 +102,7 @@ Before modifying any high-complexity function:
 python3 -m mypy
 ```
 
-Config in `pyproject.toml` `[tool.mypy]`. Scope is `theories/`, `verifiers/`, `generators/` (partial - see note), `cspgen/`, and `tests/`.
+Config in `pyproject.toml` `[tool.mypy]`. Scope is `cspgen/`, `theories/`, `verifiers/`, `generators/`, `prose/`, `tests/`, `scripts/`, and `tools/` (with `explicit_package_bases = true`).
 
 **Mypy overrides (`pyproject.toml`):** `z3`/`z3.*`, `clingo`/`clingo.*`, and `litellm`/`litellm.*` are listed under `ignore_missing_imports = true` (lacking published stubs). Additionally, `generators.pair_exclusion.build_annotated_catalog` carries `disable_error_code = ["assignment", "operator"]`. Adding `types-clingo`/`types-litellm` stubs when available would surface annotation gaps inside generator modules.
 
@@ -143,7 +143,9 @@ Fix: use a distinct name for the second assignment (`unknown`, `unresolved`, etc
 ## Running both in sequence
 
 ```
-python3 -m ruff check theories/ tests/ generators/ cspgen/ verifiers/ && python3 -m mypy
+make check
+# equivalent to:
+python3 -m ruff check theories/ tests/ generators/ cspgen/ verifiers/ prose/ scripts/ tools/ && python3 -m mypy
 ```
 
 Ruff first - it's faster and catches formatting/import/naming issues. Mypy second - it operates on the already-clean code. A passing Ruff + Mypy run is the baseline before filing any R3 [abstraction-level]-R12 [audit-searchability] findings in `code_audit_criteria.md`.

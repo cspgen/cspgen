@@ -13,7 +13,7 @@ test-llm:
 	pytest -m llm
 
 lint:
-	$(PYTHON) -m ruff check theories/ tests/ generators/ cspgen/ verifiers/ prose/
+	$(PYTHON) -m ruff check theories/ tests/ generators/ cspgen/ verifiers/ prose/ scripts/ tools/
 
 typecheck:
 	$(PYTHON) -m mypy
