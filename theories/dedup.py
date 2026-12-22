@@ -17,6 +17,7 @@ from typing import Any
 
 import networkx as nx
 
+from cspgen._paths import data_root
 from theories.base import load_theory
 from theories.macro_dag import _port_from_slug, _unit_id_from_slug
 
@@ -732,7 +733,7 @@ class DedupIndex:
         *,
         include_specs_pair_exclusion: bool = True,
     ) -> DedupIndex:
-        root = repo_root if repo_root is not None else Path(__file__).resolve().parent.parent
+        root = repo_root if repo_root is not None else data_root()
         index = cls()
         for catalog_path in sorted((root / "catalogs").glob("*/canonical.json")):
             index.load_catalog_file(catalog_path, theory_override=catalog_path.parent.name)

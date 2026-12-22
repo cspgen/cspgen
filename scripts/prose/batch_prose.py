@@ -32,8 +32,9 @@ from pathlib import Path
 from typing import Any
 
 from cspgen._cli_envelope import emit_json, make_error_envelope, parse_args_json_aware
+from cspgen._paths import output_root
 
-ROOT = Path(__file__).resolve().parent.parent.parent
+ROOT = output_root()
 
 _TIER_ORDER = {"S": 0, "A": 1, "B": 2}
 
@@ -68,7 +69,7 @@ def _run_prose(spec_path: Path, level: int, output_path: Path, extra: list[str])
     # Remove any file from an earlier run, so a run that exits without writing
     # cannot be read back as this run's result.
     output_path.unlink(missing_ok=True)
-    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True)
 
     # exit 2 = certify-prose ran but degraded (cascade mode) -- cert file was still written
     if result.returncode not in (0, 2):

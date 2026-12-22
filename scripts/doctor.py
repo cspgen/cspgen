@@ -17,10 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from cspgen._cli_envelope import emit_json, parse_args_json_aware
+from cspgen._paths import data_root, output_root
 from prose._optional_llm import load_dotenv_if_available
 from prose.llm_endpoint import endpoint_kwargs
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = data_root()
 
 _REQUIRED_PACKAGES: tuple[str, ...] = ("networkx", "pydantic", "z3", "clingo")
 _OPTIONAL_PACKAGES: tuple[str, ...] = ("litellm", "dotenv")
@@ -710,7 +711,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args is None:
         return code
 
-    dotenv_path = _REPO_ROOT / ".env"
+    dotenv_path = output_root() / ".env"
     if dotenv_path.is_file():
         load_dotenv_if_available(dotenv_path, override=False)
 

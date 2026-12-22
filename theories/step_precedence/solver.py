@@ -16,11 +16,11 @@ StepPrecedenceTheory is the public TheoryBase subclass used by the pipeline.
 
 import copy
 import json
-from pathlib import Path
 from typing import Any
 
 import networkx as nx
 
+from cspgen._paths import prompts_dir
 from theories.base import SolveResult, TheoryBase
 from theories.step_precedence.constants import N_ORD_CAP, N_ORD_CAP_STR
 from theories.step_precedence.prefilter import build_dependency_graph, prefilter
@@ -28,7 +28,7 @@ from theories.step_precedence.replay_validator import replay_validator
 from theories.step_precedence.valid_state import valid_state, validate_semantics
 
 _SPEC_REQUIRED = frozenset({"entities", "dependencies"})
-_VOCAB_DIR = Path(__file__).parents[2] / "prose" / "prompts" / "step_precedence" / "vocab"
+_VOCAB_DIR = prompts_dir() / "step_precedence" / "vocab"
 
 
 def _validate_solver_spec(spec: dict[str, Any], context: str) -> None:

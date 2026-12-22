@@ -31,7 +31,10 @@ dependencies = [
 cspgen = "cspgen.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["cspgen*", "theories*", "verifiers*", "generators*", "prose*"]
+include = ["cspgen*", "theories*", "verifiers*", "generators*", "prose*", "scripts*", "tools*"]
+
+[tool.setuptools.package-data]
+prose = ["prompts/**/*.txt", "prompts/**/*.json"]
 
 [project.optional-dependencies]
 llm = [

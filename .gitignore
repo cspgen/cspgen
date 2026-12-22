@@ -19,6 +19,7 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+cspgen/_bundled_data/
 
 # Static analysis, test, and coverage artifacts
 .pytest_cache/

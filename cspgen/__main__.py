@@ -6,6 +6,7 @@ python3 -m cspgen <subcommand> --schema                       # one stage contra
 python3 -m cspgen <subcommand> --schema --format function-calling
 """
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -14,19 +15,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
 
-_DISPATCH = {
-    "explore":            ROOT / "tools" / "pair_exclusion" / "explore_lmin.py",
-    "synthesize":         None,  # dynamic dispatch via --theory; see synthesize branch in main()
-    "synthesize-dag":     ROOT / "scripts" / "macro_dag" / "synthesize_dag.py",
-    "certify-prose":      ROOT / "prose" / "certify_prose.py",
-    "certify-prose-dag":  ROOT / "scripts" / "macro_dag" / "certify_prose_dag.py",
-    "verify":             ROOT / "tools" / "verify_puzzle.py",
-    "eval-pilot":         ROOT / "scripts" / "eval" / "run_receiver_pilot.py",
-    "analyze-eval":       ROOT / "scripts" / "eval" / "analyze_eval.py",
-    "batch-prose":        ROOT / "scripts" / "prose" / "batch_prose.py",
-    "build-training-batch": ROOT / "scripts" / "training" / "build_curriculum_dataset.py",
-    "audit-dataset":      ROOT / "scripts" / "training" / "audit_dataset.py",
-    "doctor":             ROOT / "scripts" / "doctor.py",
+_DISPATCH: dict[str, str | None] = {
+    "explore":              "tools.pair_exclusion.explore_lmin",
+    "synthesize":           None,  # dynamic dispatch via --theory; see synthesize branch in main()
+    "synthesize-dag":       "scripts.macro_dag.synthesize_dag",
+    "certify-prose":        "prose.certify_prose",
+    "certify-prose-dag":    "scripts.macro_dag.certify_prose_dag",
+    "verify":               "tools.verify_puzzle",
+    "eval-pilot":           "scripts.eval.run_receiver_pilot",
+    "analyze-eval":         "scripts.eval.analyze_eval",
+    "batch-prose":          "scripts.prose.batch_prose",
+    "build-training-batch": "scripts.training.build_curriculum_dataset",
+    "audit-dataset":        "scripts.training.audit_dataset",
+    "doctor":               "scripts.doctor",
 }
 
 
@@ -79,11 +80,12 @@ def _print_schema(name=None, fmt="anthropic"):
             print(json.dumps({"stages": STAGES, "pipeline_notes": PIPELINE_NOTES}, indent=2))
 
 
-def _run(script: Path, args: list[str]) -> int:
-    current_pp = os.environ.get("PYTHONPATH")
-    new_pp = f"{ROOT}{os.pathsep}{current_pp}" if current_pp else str(ROOT)
-    env = {**os.environ, "PYTHONPATH": new_pp}
-    result = subprocess.run([sys.executable, str(script)] + args, env=env)
+def _run(module: str, args: list[str]) -> int:
+    env = dict(os.environ)
+    if (ROOT / "pyproject.toml").is_file():
+        current_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{ROOT}{os.pathsep}{current_pp}" if current_pp else str(ROOT)
+    result = subprocess.run([sys.executable, "-m", module, *args], env=env)
     return result.returncode
 
 
@@ -212,11 +214,15 @@ def main():
             sys.exit(0)
 
         theory, rest = _extract_theory(rest)
-        script = ROOT / "generators" / theory / "backward_synthesizer.py"
-        if not script.exists():
+        module = f"generators.{theory}.backward_synthesizer"
+        try:
+            spec = importlib.util.find_spec(module)
+        except (ImportError, ValueError):
+            spec = None
+        if spec is None:
             print(f"Error: No synthesizer found for theory {theory!r}", file=sys.stderr)
             sys.exit(1)
-        sys.exit(_run(script, rest))
+        sys.exit(_run(module, rest))
 
     if subcommand == "certify-prose":
         sys.exit(_run_prose(rest))

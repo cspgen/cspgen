@@ -30,6 +30,7 @@ from typing import Any
 import networkx as nx
 
 from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_json_aware
+from cspgen._paths import output_root
 from theories.step_precedence.solver import (
     StepPrecedenceTheory,
     apply_vocab,
@@ -372,7 +373,7 @@ def _prepare_output_paths(stem: str, custom_output: str | None) -> tuple[Path, P
         sat_path.parent.mkdir(parents=True, exist_ok=True)
         return sat_path, unsat_path
 
-    out_dir = Path(__file__).parent.parent.parent / "generated" / "step_precedence"
+    out_dir = output_root() / "generated" / "step_precedence"
     out_dir.mkdir(parents=True, exist_ok=True)
     sat_path = out_dir / f"{stem}_sat.json"
     unsat_path = out_dir / f"{stem}_unsat.json"

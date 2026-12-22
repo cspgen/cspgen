@@ -17,10 +17,11 @@ from typing import Any, TypeGuard, cast
 import networkx as nx
 
 from cspgen._cli_envelope import parse_args_json_aware
+from cspgen._paths import data_root
 from theories.base import load_theory
 from theories.dedup import DedupIndex, SpecFingerprint, fingerprint_spec
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = data_root()
 _REQUIRED_MANIFEST_KEYS: tuple[str, ...] = (
     "schema_version",
     "format",

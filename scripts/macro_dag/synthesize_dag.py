@@ -52,6 +52,7 @@ from pathlib import Path
 import networkx as nx
 
 from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_json_aware
+from cspgen._paths import output_root, resolve_data_file
 from generators.bipartite_vertex_cover.backward_synthesizer import (
     synthesize as synthesize_bipartite_vertex_cover,
 )
@@ -1847,7 +1848,7 @@ def _resolve_output_dir(
     """Resolve output directory based on explicit override or synthesis mode."""
     if output_dir is None:
         subdir = "macro_dag_training" if mode == "training" else "macro_dag"
-        return Path(__file__).resolve().parent.parent.parent / "generated" / subdir
+        return output_root() / "generated" / subdir
     if isinstance(output_dir, Path):
         return output_dir
     if isinstance(output_dir, str) and output_dir.strip():
@@ -2174,7 +2175,7 @@ def synthesize_dag(
         )
     out_dir = _resolve_output_dir(output_dir, mode)
 
-    skeleton = json.loads(Path(skeleton_path).read_text())
+    skeleton = json.loads(resolve_data_file(skeleton_path).read_text())
     _validate_skeleton(skeleton)
     validate_inline_edge_list(skeleton["edges"])
 

@@ -21,6 +21,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from cspgen._paths import output_root, prompts_dir
 from prose import equivalence_gate, prose_checks, prose_to_spec
 from prose._optional_llm import LazyLiteLLM, load_dotenv_if_available
 from prose._spec_remap import remap_spec_entities
@@ -56,8 +57,8 @@ from theories.macro_dag_certified import CertifiedMacroDAGSpec
 
 litellm: Any = LazyLiteLLM("MacroDAG prose certification")
 
-_PROMPTS_DIR = Path(__file__).resolve().parent.parent.parent / "prose" / "prompts" / "macro_dag"
-_DEFAULT_OUT_DIR = Path(__file__).resolve().parent.parent.parent / "generated" / "prose_dag"
+_PROMPTS_DIR = prompts_dir() / "macro_dag"
+_DEFAULT_OUT_DIR = output_root() / "generated" / "prose_dag"
 _LEVEL_TO_PRESET = {0: L0_PRESET, 1: L1_PRESET, 2: L2_PRESET}
 
 

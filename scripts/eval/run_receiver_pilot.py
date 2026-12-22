@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from cspgen._paths import data_root
 from prose._optional_llm import LazyLiteLLM, load_dotenv_if_available
 from prose.certify_prose import _atomic_write_json, load_theme_data
 from prose.llm_endpoint import endpoint_kwargs
@@ -158,7 +159,7 @@ from verifiers.rlvr_reward import (
 litellm: Any = LazyLiteLLM("live receiver evaluation")
 
 _LEVEL_TO_PRESET = {0: L0_PRESET, 1: L1_PRESET, 2: L2_PRESET}
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = data_root()
 _CATALOG_THEORIES: tuple[str, ...] = (
     "bipartite_vertex_cover",
     "weighted_exclusion",

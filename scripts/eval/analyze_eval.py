@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from cspgen._cli_envelope import emit_json, make_error_envelope, parse_args_json_aware
+from cspgen._paths import data_root
 from scripts.eval.run_receiver_pilot import (
     TrialRecord,
     _aggregate_bucket,
@@ -33,7 +34,7 @@ from scripts.eval.run_receiver_pilot import (
 )
 from verifiers.rlvr_reward import classify_macro_dag_motif
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = data_root()
 _MACRO_DAG_DIR = _REPO_ROOT / "generated" / "macro_dag"
 
 _REASON_TAXONOMY_BUCKETS: tuple[str, ...] = (

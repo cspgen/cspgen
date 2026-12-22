@@ -35,3 +35,35 @@ jobs:
 
       - name: Run offline test suite
         run: pytest
+
+  wheel-install-smoke:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir /tmp/cspgen-dist
+
+      - name: Install wheel into isolated venv and smoke-test from /tmp
+        run: |
+          python -m venv /tmp/wheel-venv
+          /tmp/wheel-venv/bin/pip install --upgrade pip
+          /tmp/wheel-venv/bin/pip install /tmp/cspgen-dist/*.whl
+          cd /tmp
+          /tmp/wheel-venv/bin/cspgen --help >/dev/null
+          /tmp/wheel-venv/bin/cspgen --schema >/dev/null
+          /tmp/wheel-venv/bin/cspgen doctor
+          /tmp/wheel-venv/bin/cspgen synthesize --theory step_precedence --n 4 --n-ord 1 --vocab xenoforge --seed 0 --output /tmp/w_sp.json >/dev/null
+          /tmp/wheel-venv/bin/cspgen verify /tmp/w_sp_sat.json >/dev/null
+          /tmp/wheel-venv/bin/cspgen synthesize --theory pair_exclusion --tau 2 --n 4 --budget 50 --seed 0 --output /tmp/w_pe.json >/dev/null
+          /tmp/wheel-venv/bin/cspgen synthesize-dag configs/macro_dag/linear_t11_t12b.json --seed 0 --output-dir /tmp/w_dag >/dev/null
+          /tmp/wheel-venv/bin/cspgen build-training-batch --output-dir /tmp/w_train --pairs-per-theory 1 --pairs-per-motif 0 --theories step_precedence --levels 0 --seed 0 >/dev/null
+          /tmp/wheel-venv/bin/cspgen audit-dataset /tmp/w_train >/dev/null

@@ -24,9 +24,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from cspgen._cli_envelope import emit_json, make_error_envelope, parse_args_json_aware
+from cspgen._paths import output_root
 from generators.pair_exclusion.backward_synthesizer import synthesize
 
-CONFIGS_DIR = Path(__file__).resolve().parents[2] / "configs" / "pair_exclusion"
+CONFIGS_DIR = output_root() / "configs" / "pair_exclusion"
 
 NPATHS_BOUND = {"S": [1, 6], "A": [1, 64], "SA": [1, 64]}
 TIER_PREFIX  = {"S": "s_tier", "A": "a_tier", "SA": "sa_tier"}
@@ -325,7 +326,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
 
-    print(f"\nSuggested config: {cfg_path.relative_to(Path(__file__).resolve().parents[2])}")
+    out_base = output_root()
+    try:
+        display_cfg = cfg_path.relative_to(out_base)
+    except ValueError:
+        display_cfg = cfg_path
+    print(f"\nSuggested config: {display_cfg}")
     for k, v in cfg.items():
         print(f"  {k}: {json.dumps(v)}")
 

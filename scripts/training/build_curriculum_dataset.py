@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from cspgen._paths import data_root, output_root
 from generators.binary_clause_logic.backward_synthesizer import (
     synthesize_pair as synthesize_binary_clause_logic_pair,
 )
@@ -51,7 +52,7 @@ from verifiers.rlvr_reward import (
     to_sft_chat_example,
 )
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = data_root()
 
 SCALAR_THEORIES: tuple[str, ...] = (
     "critical_path_scheduling",
@@ -1269,7 +1270,7 @@ def build_curriculum_dataset(
 
     out_path = Path(output_dir)
     if not out_path.is_absolute():
-        out_path = _REPO_ROOT / out_path
+        out_path = output_root() / out_path
 
     return _write_shards_and_manifest(
         records,

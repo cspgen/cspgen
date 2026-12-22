@@ -47,6 +47,7 @@ from cspgen._cli_envelope import (
     make_error_envelope,
     parse_args_json_aware,
 )
+from cspgen._paths import data_root, output_root
 from generators.pair_exclusion.puzzle_grade import grade_certified_spec
 from theories.pair_exclusion.prefilter import (
     build_predation_graph,
@@ -366,7 +367,7 @@ def _prepare_output_paths(stem: str, custom_output: str | None) -> tuple[Path, P
         sat_path.parent.mkdir(parents=True, exist_ok=True)
         unsat_path = sat_path.with_name(sat_path.stem + "_unsat.json")
         return sat_path, unsat_path
-    out_dir = Path(__file__).parent.parent.parent / "generated" / "pair_exclusion"
+    out_dir = output_root() / "generated" / "pair_exclusion"
     out_dir.mkdir(parents=True, exist_ok=True)
     sat_path = out_dir / f"{stem}_sat.json"
     if sat_path.exists():
@@ -675,10 +676,7 @@ def _from_catalog(
     """
     import sys as _sys
     n_prey = n_objects - 1
-    catalog_path = (
-        Path(__file__).parent.parent.parent
-        / "catalogs" / "pair_exclusion" / f"annotated_n{n_prey}.json"
-    )
+    catalog_path = data_root() / "catalogs" / "pair_exclusion" / f"annotated_n{n_prey}.json"
     if not catalog_path.exists():
         if _CATALOG_MIN_N <= n_prey <= _CATALOG_MAX_N:
             msg = (

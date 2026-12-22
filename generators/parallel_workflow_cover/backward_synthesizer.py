@@ -28,6 +28,7 @@ from typing import Any
 import networkx as nx
 
 from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_json_aware
+from cspgen._paths import output_root
 from theories.parallel_workflow_cover.prefilter import prefilter
 from theories.parallel_workflow_cover.solver import ParallelWorkflowCoverTheory
 from theories.parallel_workflow_cover.spec_models import (
@@ -629,11 +630,7 @@ def _prepare_output_paths(stem: str, custom_output: str | None) -> tuple["Path",
         sat_path.parent.mkdir(parents=True, exist_ok=True)
         unsat_path = sat_path.with_name(sat_path.stem + "_unsat.json")
         return sat_path, unsat_path
-    out_dir = (
-        Path(__file__).resolve().parent.parent.parent
-        / "generated"
-        / "parallel_workflow_cover"
-    )
+    out_dir = output_root() / "generated" / "parallel_workflow_cover"
     out_dir.mkdir(parents=True, exist_ok=True)
     primary_sat = out_dir / f"{stem}_sat.json"
     primary_unsat = out_dir / f"{stem}_unsat.json"

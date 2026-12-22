@@ -29,6 +29,7 @@ from typing import Any
 import networkx as nx
 
 from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_json_aware
+from cspgen._paths import output_root
 from theories.base import SolveResult
 from theories.temporal_clause_logic.certifying_verifier import verify_candidate
 from theories.temporal_clause_logic.solver import (
@@ -702,11 +703,7 @@ def _prepare_output_paths(
         unsat_path = sat_path.with_name(sat_path.stem + "_unsat.json")
         return sat_path, unsat_path
 
-    out_dir = (
-        Path(__file__).resolve().parent.parent.parent
-        / "generated"
-        / "temporal_clause_logic"
-    )
+    out_dir = output_root() / "generated" / "temporal_clause_logic"
     out_dir.mkdir(parents=True, exist_ok=True)
     primary_sat = out_dir / f"{stem}_sat.json"
     primary_unsat = out_dir / f"{stem}_unsat.json"

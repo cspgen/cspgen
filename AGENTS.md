@@ -3,8 +3,8 @@
 Concise guide for contributors and coding agents working in `cspgen`.
 
 ## Setup
-- Install in editable mode (currently required while the CLI dispatches subcommands from the repo tree):
-  `pip install -e ".[dev]"`
+- Recommended for contributors:
+  `pip install -e ".[dev]"` (or `pip install .` for non-editable use; add `[llm]` for live LLM calls).
 
 ## Authoritative CLI & Health Commands
 - `python3 -m cspgen --help` -- list live CLI subcommands.
