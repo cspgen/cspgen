@@ -25,8 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-
+from prose._optional_llm import LazyLiteLLM, load_dotenv_if_available
 from prose.certify_prose import _atomic_write_json, load_theme_data
 from prose.llm_endpoint import endpoint_kwargs
 from prose.macro_dag_render import (
@@ -156,11 +155,7 @@ from verifiers.rlvr_reward import (
     grade_single_theory_response as grade_single_theory_response,
 )
 
-try:
-    import litellm
-    _HAS_LITELLM = True
-except ImportError:
-    _HAS_LITELLM = False
+litellm: Any = LazyLiteLLM("live receiver evaluation")
 
 _LEVEL_TO_PRESET = {0: L0_PRESET, 1: L1_PRESET, 2: L2_PRESET}
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -651,11 +646,10 @@ def _extract_usage_and_cost(resp: Any) -> tuple[int, int, int, int, float, str |
     reasoning_tok = _extract_reasoning_tokens(usage)
     finish_reason = _extract_finish_reason(resp)
     cost = 0.0
-    if _HAS_LITELLM:
-        try:
-            cost = float(litellm.completion_cost(completion_response=resp) or 0.0)
-        except Exception:  # noqa: BLE001 - optional pricing metadata fallback
-            cost = 0.0
+    try:
+        cost = float(litellm.completion_cost(completion_response=resp) or 0.0)
+    except Exception:  # noqa: BLE001 - optional pricing metadata fallback
+        cost = 0.0
     return prompt_tok, completion_tok, total_tok, reasoning_tok, cost, finish_reason
 
 
@@ -668,8 +662,6 @@ def call_receiver_model(
     system_prompt: str = DEFAULT_SYSTEM_PROMPT,
 ) -> tuple[str, int, int, int, int, float, float, str | None]:
     """Query a litellm receiver model and return text, token counts, cost, latency, finish_reason."""
-    if not _HAS_LITELLM:
-        raise ImportError("litellm is required for live receiver evaluation")
     start = time.monotonic()
     resp = litellm.completion(
         model=model,
@@ -1666,7 +1658,7 @@ def _load_items_from_args(args: argparse.Namespace) -> list[EvalItem]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for run_receiver_pilot."""
-    load_dotenv()
+    load_dotenv_if_available()
     args = _build_arg_parser().parse_args(argv)
 
     if isinstance(args.concurrency, bool) or args.concurrency < 1:

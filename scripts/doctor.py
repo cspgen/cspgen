@@ -17,12 +17,13 @@ from pathlib import Path
 from typing import Any
 
 from cspgen._cli_envelope import emit_json, parse_args_json_aware
+from prose._optional_llm import load_dotenv_if_available
 from prose.llm_endpoint import endpoint_kwargs
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
-_REQUIRED_PACKAGES: tuple[str, ...] = ("networkx", "pydantic")
-_OPTIONAL_PACKAGES: tuple[str, ...] = ("z3", "clingo", "litellm", "dotenv")
+_REQUIRED_PACKAGES: tuple[str, ...] = ("networkx", "pydantic", "z3", "clingo")
+_OPTIONAL_PACKAGES: tuple[str, ...] = ("litellm", "dotenv")
 
 _EXPECTED_THEORIES: tuple[str, ...] = (
     "binary_clause_logic",
@@ -710,10 +711,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return code
 
     dotenv_path = _REPO_ROOT / ".env"
-    if dotenv_path.is_file() and importlib.util.find_spec("dotenv") is not None:
-        from dotenv import load_dotenv
-
-        load_dotenv(dotenv_path, override=False)
+    if dotenv_path.is_file():
+        load_dotenv_if_available(dotenv_path, override=False)
 
     report = run_doctor(check_endpoint=args.check_endpoint)
     if args.json:

@@ -19,10 +19,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
 from pydantic import BaseModel
 
 from prose import equivalence_gate, prose_checks, prose_to_spec
+from prose._optional_llm import LazyLiteLLM, load_dotenv_if_available
 from prose._spec_remap import remap_spec_entities
 from prose.adapt_invariants import run_pre_extract_invariants
 from prose.adapt_prompts import (
@@ -54,11 +54,7 @@ from prose.prose_params import (
 from theories.base import load_theory
 from theories.macro_dag_certified import CertifiedMacroDAGSpec
 
-try:
-    import litellm
-    _HAS_LITELLM = True
-except ImportError:
-    _HAS_LITELLM = False
+litellm: Any = LazyLiteLLM("MacroDAG prose certification")
 
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent.parent / "prose" / "prompts" / "macro_dag"
 _DEFAULT_OUT_DIR = Path(__file__).resolve().parent.parent.parent / "generated" / "prose_dag"
@@ -239,8 +235,6 @@ def _extract_dag_units(
     unit_order: list[str],
     extract_model: str,
 ) -> dict[str, Any]:
-    if not _HAS_LITELLM:
-        raise ImportError("litellm is required for MacroDAG extraction")
     template = _load_extractor_template()
     unit_instructions = _build_unit_instructions(validated, unit_order)
     prompt = template.replace("{unit_instructions}", unit_instructions).replace("{prose}", prose)
@@ -282,8 +276,6 @@ def adapt_macro_dag(
 ) -> str:
     """Adapt a deterministic MacroDAG L0_THEMED draft into an elevated L3 narrative."""
     del validated
-    if not _HAS_LITELLM:
-        raise ImportError("litellm is required for adapt_macro_dag()")
     user_prompt = build_macro_dag_adapt_prompt(
         l0_draft, unit_order, repair_summary=repair_summary
     )
@@ -998,7 +990,7 @@ def _emit_output(result: MacroDAGCascadeResult, args: argparse.Namespace) -> int
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for certify-prose-dag."""
-    load_dotenv()
+    load_dotenv_if_available()
     args = _build_arg_parser().parse_args(argv)
 
     try:

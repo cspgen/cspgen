@@ -23,11 +23,13 @@ Design decisions:
 import json
 import os
 import re
+from typing import Any
 
-import litellm
-
+from prose._optional_llm import LazyLiteLLM
 from prose.llm_endpoint import endpoint_kwargs
 from theories.base import load_theory
+
+litellm: Any = LazyLiteLLM("prose extraction")
 
 
 class TokenBudgetExhaustedError(RuntimeError):

@@ -66,6 +66,8 @@ def test_doctor_offline_inventory_and_timing(monkeypatch: pytest.MonkeyPatch) ->
     assert py["required_ok"] is True
     assert py["packages"]["networkx"] is True
     assert py["packages"]["pydantic"] is True
+    assert py["packages"]["z3"] is True
+    assert py["packages"]["clingo"] is True
     assert set(py["packages"]) == {
         "networkx",
         "pydantic",
@@ -74,6 +76,12 @@ def test_doctor_offline_inventory_and_timing(monkeypatch: pytest.MonkeyPatch) ->
         "litellm",
         "dotenv",
     }
+    summary = render_human_summary(report)
+    summary_lines = summary.splitlines()
+    req_line = next(line for line in summary_lines if line.startswith("  required:"))
+    opt_line = next(line for line in summary_lines if line.startswith("  optional:"))
+    assert "z3=" in req_line and "clingo=" in req_line
+    assert "litellm=" in opt_line and "dotenv=" in opt_line
 
     reg = report["registries"]
     assert reg["ok"] is True
@@ -340,3 +348,32 @@ def test_doctor_sanitizes_url_userinfo_credentials(
     for token in ("alice", "supersecret99"):
         assert token not in probe_json
         assert token not in probe_human
+
+
+def test_doctor_required_vs_optional_package_classification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+
+    orig_find_spec = importlib.util.find_spec
+
+    def _missing(*names: str) -> Any:
+        def _fake(name: str, package: str | None = None) -> Any:
+            if name in names:
+                return None
+            return orig_find_spec(name, package)
+
+        return _fake
+
+    monkeypatch.setattr(importlib.util, "find_spec", _missing("litellm", "dotenv"))
+    opt_report = run_doctor(check_endpoint=False, env={})
+    assert opt_report["ok"] is True
+    assert opt_report["python"]["required_ok"] is True
+    assert opt_report["python"]["missing_required"] == []
+
+    for req_pkg in ("z3", "clingo"):
+        monkeypatch.setattr(importlib.util, "find_spec", _missing(req_pkg))
+        req_report = run_doctor(check_endpoint=False, env={})
+        assert req_report["ok"] is False
+        assert req_report["python"]["required_ok"] is False
+        assert req_report["python"]["missing_required"] == [req_pkg]

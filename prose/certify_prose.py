@@ -22,9 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-
 from prose import equivalence_gate, prose_checks, prose_to_spec
+from prose._optional_llm import LazyLiteLLM, load_dotenv_if_available
 from prose._spec_remap import remap_spec_entities
 from prose.adapt_invariants import run_pre_extract_invariants
 from prose.adapt_prompts import build_adapt_prompt, build_semantic_repair_summary
@@ -39,19 +38,19 @@ from prose.prose_params import (
 from prose.template_render import render_deterministic
 from theories.base import load_theory
 
+litellm: Any = LazyLiteLLM("adapt()")
+
 try:
-    import litellm
+    from litellm.exceptions import APIError as _LiteLLMAPIError
     # AttributeError guards against version-skew: litellm present but exceptions.APIError absent
     _API_ERRORS: tuple[type[Exception], ...] = (
-        litellm.exceptions.APIError,
+        _LiteLLMAPIError,
         TimeoutError,
         ConnectionError,
         OSError,
     )
-    _HAS_LITELLM = True
 except (ImportError, AttributeError):
     _API_ERRORS = (TimeoutError, ConnectionError, OSError)
-    _HAS_LITELLM = False
 
 _OPERATIONAL_ERRORS = _API_ERRORS + (json.JSONDecodeError,)
 _PHASE_HANDLED_ERRORS = _OPERATIONAL_ERRORS + (
@@ -380,8 +379,6 @@ def adapt(
     repair_summary: str | None = None,
 ) -> str:
     """Adapt an L0_THEMED deterministic draft into an L3 three-paragraph narrative."""
-    if not _HAS_LITELLM:
-        raise ImportError("litellm is required for adapt()")
     system_prompt = "You are a novelist. Rewrite the scene below as a continuous narrative."
     user_prompt = build_adapt_prompt(
         l0_prose, theory_name=theory_name, repair_summary=repair_summary
@@ -1095,7 +1092,7 @@ def _emit_output(
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for certify-prose."""
-    load_dotenv()
+    load_dotenv_if_available()
     args = _build_arg_parser().parse_args(argv)
 
     try:

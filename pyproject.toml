@@ -21,9 +21,6 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "litellm>=1.0",
-    "tenacity>=8.2",  # imported by litellm at runtime
-    "python-dotenv>=1.0",
     "networkx>=3.0",
     "z3-solver>=4.12",
     "clingo>=5.6",
@@ -37,6 +34,11 @@ cspgen = "cspgen.__main__:main"
 include = ["cspgen*", "theories*", "verifiers*", "generators*", "prose*"]
 
 [project.optional-dependencies]
+llm = [
+    "litellm>=1.0",
+    "tenacity>=8.2",  # imported by litellm at runtime
+    "python-dotenv>=1.0",
+]
 dev = [
     "pytest>=8.0",
     "mypy>=1.10",
@@ -121,6 +123,8 @@ module = [
     "clingo.*",
     "litellm",
     "litellm.*",
+    "dotenv",
+    "dotenv.*",
 ]
 ignore_missing_imports = true
 
