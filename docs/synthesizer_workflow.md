@@ -18,17 +18,19 @@ Use the explore config pattern to sample across seeds without quality constraint
 }
 ```
 
-Run a spread of seeds and record L_min and N_paths:
+Run a spread of seeds via `python3 -m cspgen synthesize --theory pair_exclusion` and record `L_min` and `N_paths`:
 
 ```bash
 for seed in 1 5 10 15 20 25 30 50; do
-  result=$(PYTHONPATH=. python3 generators/pair_exclusion/backward_synthesizer.py \
-    --config configs/pair_exclusion/explore_tau3_n15.json --seed $seed 2>/dev/null)
+  result=$(python3 -m cspgen synthesize --theory pair_exclusion \
+    --tau 3 --n 15 --lmin 9,15 --npaths 1,3000000 --budget 500 --seed $seed 2>/dev/null)
   lmin=$(echo "$result" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('L_min','?'))" 2>/dev/null)
   npaths=$(echo "$result" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('N_paths','?'))" 2>/dev/null)
   echo "seed=$seed  L_min=$lmin  N_paths=$npaths"
 done
 ```
+
+*(You can also save parameters to a user-authored config JSON and pass `--config path/to/config.json`; `configs/pair_exclusion/` is not pre-bundled in the repository.)*
 
 **What to look for:**
 - The modal L_min value -- this is the natural complexity floor for this (tau, n).
@@ -85,7 +87,7 @@ Set `lmin` to a range centred on the modal value. Set `npaths` to the tier targe
 Run the graded config with a seed identified in Step 1:
 
 ```bash
-make synthesize CONFIG=configs/pair_exclusion/sa_tier_tau3_n15.json ARGS='--seed 10'
+python3 -m cspgen synthesize --theory pair_exclusion --config path/to/sa_tier_tau3_n15.json --seed 10
 ```
 
 Check the `puzzle_grade` block in the output. A valid graded config should return `"tier": "S"` or `"tier": "A"` with `"rejection_reasons": []`.
@@ -106,25 +108,25 @@ Explore configs live alongside graded configs in the same directory. The `explor
 
 ---
 
-## N_PREY vs N in the Makefile
+## `--n` vs `ARGS` in catalog builds
 
-`N_PREY` is the prey count (theory n -- predation graph nodes). The escort is added internally.  
-`N` is the catalog n used by `make catalog`. These are the same quantity but different targets -- do not mix them.
+`--n` on `cspgen synthesize --theory pair_exclusion` is the prey count (predation graph nodes). The escort is added internally.
+`ARGS` on `make catalog` passes positional `n` values directly to `generators/pair_exclusion/build_annotated_catalog.py`.
 
 ```bash
-make synthesize TAU=3 N_PREY=15          # synthesize one puzzle
-make catalog N='4 5 6'                   # build catalogs for n=4,5,6
+python3 -m cspgen synthesize --theory pair_exclusion --tau 3 --n 15   # synthesize one puzzle
+make catalog ARGS="4 5 6"                                             # build catalogs for n=4,5,6
 ```
 
 ---
 
 ## Step 4 -- Cross-verify with all three solvers
 
-After synthesizing, run `verify_puzzle` to confirm all three solvers agree on sat/L_min/N_paths and to inspect the proof:
+After synthesizing, run `python3 -m cspgen verify` (or `python3 -m tools.verify_puzzle`) to confirm all three solvers agree on sat/L_min/N_paths and inspect the proof:
 
 ```bash
-make verify-puzzle ARGS='generated/pair_exclusion/tau3_n15_lmin11_5.json'
-make verify-puzzle ARGS='generated/pair_exclusion/*.json'   # batch
+python3 -m cspgen verify generated/pair_exclusion/tau3_n15_lmin11_5.json
+python3 -m tools.verify_puzzle generated/pair_exclusion/*.json   # batch with solver table
 ```
 
 Output includes:
@@ -203,10 +205,10 @@ S-tier result (N_paths=2) confirmed in all cases.
 
 ```bash
 # Level 2: parallel tighten (recommended for n>=15 with --tighten)
-make synthesize TAU=3 N_PREY=15 WORKERS=4 ARGS='--lmin 11 --tighten --seed 10'
+python3 -m cspgen synthesize --theory pair_exclusion --tau 3 --n 15 --workers 4 --lmin 11 --tighten --seed 10
 
 # Level 1: seed racing (explore runs at large n, no tighten)
-make synthesize TAU=3 N_PREY=15 WORKERS=4 ARGS='--lmin 9,15'
+python3 -m cspgen synthesize --theory pair_exclusion --tau 3 --n 15 --workers 4 --lmin 9,15
 ```
 
 Tighten convergence for a given candidate cannot be parallelised with the current design (each edge addition depends on the previous result).

@@ -4,8 +4,8 @@ Write playable catalog entries as certified puzzle specs.
 Default: writes a single graded_puzzles.json array to puzzles/pair_exclusion/.
 Pass --split to also write one file per puzzle (useful for ad-hoc use).
 
-Usage (from csp-gen/):
-  PYTHONPATH=. python3 generators/pair_exclusion/extract_graded_puzzles.py --min-tier {S,A,B} --split
+Usage:
+  python3 -m generators.pair_exclusion.extract_graded_puzzles --min-tier {S,A,B} --split
   Default: --min-tier B (writes S + A + B).
 """
 

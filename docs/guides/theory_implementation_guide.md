@@ -125,7 +125,7 @@ else:  # z3.unknown
 
 ```python
 # Quick smoke test from the repository root
-PYTHONPATH=. python3 - <<'EOF'
+python3 - <<'EOF'
 from theories.your_theory.solver import YourTheory  # replace YourTheory with your actual subclass name
 theory = YourTheory()
 spec = { ... }  # your regression pin
@@ -409,8 +409,8 @@ The `pair_exclusion` generator is the reference: it samples random bipartite pre
 **`__main__` block**: generates JSON schemas via `model_json_schema()`, written to `schemas/your_theory/`. Run after finalising the models:
 
 ```bash
-PYTHONPATH=. python3 -m theories.your_theory.spec_models input --write
-PYTHONPATH=. python3 -m theories.your_theory.spec_models certified --write
+python3 -m theories.your_theory.spec_models input --write
+python3 -m theories.your_theory.spec_models certified --write
 ```
 
 **Where to call validation in the pipeline:** at the end of `backward_synthesizer.py` / `build_annotated_catalog.py` (e.g. in newer theories' `build_annotated_catalog.py` / `backward_synthesizer.py`), call `CertifiedYourTheorySpec.model_validate(certified)` before returning (and in `test_spec_models.py` across all catalog and generated JSONs). A validation error here is a pipeline bug, not a bad input.
@@ -431,16 +431,16 @@ Run these in order. Each one gates the next.
 
 | Step | Command | Expected |
 | --- | --- | --- |
-| Regression pin smoke test | `PYTHONPATH=. python3 -c "..."` (manual) | Correct formal_record values |
+| Regression pin smoke test | `python3 -c "..."` (manual) | Correct formal_record values |
 | Unit tests | `pytest tests/theories/your_theory/ -v` | All pass |
 | Gate chain | `pytest tests/theories/your_theory/test_gate_chain.py -v` | All pass |
 | Doc port contracts | `pytest tests/meta/test_theory_doc_contracts.py -v` | Passes; `required_fields()` and `out_port_keys()` match `docs/theories/your_theory.md` |
 | Spec models | `pytest tests/theories/your_theory/test_spec_models.py -v` | All pass |
-| Schema generation | `PYTHONPATH=. python3 -m theories.your_theory.spec_models certified --write` | Schema written to `schemas/` |
+| Schema generation | `python3 -m theories.your_theory.spec_models certified --write` | Schema written to `schemas/` |
 | Static analysis (`ruff` + `mypy`) | `make check` | 0 Ruff lint errors (`C901 <= 18`), 0 Mypy errors |
 | Meta-contract & hygiene suite | `pytest tests/meta/ -v` | All pass (`test_spec_model_contracts.py`, `test_code_invariants.py`, `test_unicode_hygiene.py`, `test_theory_doc_contracts.py`) |
 | Full suite | `pytest` | All pass, count increases |
-| Generator round-trip | `PYTHONPATH=. python3 generators/your_theory/backward_synthesizer.py` | Certified JSON printed and validates against `CertifiedYourTheorySpec` |
+| Generator round-trip | `python3 -m generators.your_theory.backward_synthesizer` | Certified JSON printed and validates against `CertifiedYourTheorySpec` |
 | Adversarial suite | `pytest tests/adversarial/ -v` | All pass (including cross-theory invariants) |
 | Catalog verifier | `python3 tools/verify_puzzle.py specs/your_theory/<spec.json>` | `[PASS]`; requires registry binding (Step 2.5) |
 
@@ -450,6 +450,6 @@ Run these in order. Each one gates the next.
 
 - Gate logic - belongs in `verifiers/gates.py` (theory-agnostic)
 - Proposal sampling - belongs in `generators/your_theory/`
-- Spec format decisions - belongs in [Archived Implementation](../archived/implementation.md) (historical) and [Spec Model Guide](spec_model_guide.md)
+- Spec format decisions - belongs in [Spec Model Guide](spec_model_guide.md)
 
 The theory layer is: solve, validate, prefilter. Everything else is upstream (generator) or downstream (verifier).

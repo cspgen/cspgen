@@ -2,7 +2,7 @@
 
 Mathematical object, theorems, solver contracts, and pipeline integration for the `parallel_workflow_cover` theory.
 
-For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md). For spec field definitions see [Implementation](../implementation.md). For pipeline architecture see [Architecture](../architecture.md).
+For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md). For spec field definitions see [Spec Model Guide](../guides/spec_model_guide.md) and `schemas/parallel_workflow_cover/`. For pipeline architecture see [Architecture](../architecture.md).
 
 ---
 
@@ -72,7 +72,7 @@ DAG notation ($G$, $n$, $(A,B) \in E$, $\text{topo}(G)$, $N_{\text{ord}}$, $\ell
 
 ## 4. Spec fields (theory-specific)
 
-Universal fields (`theory`, `objects`, `escort`, `start`, `goal`) and the certified output fields are defined in [Implementation](../implementation.md). Theory-specific fields:
+Universal field (`theory`) and certified output fields are defined in [Spec Model Guide](../guides/spec_model_guide.md) and `schemas/parallel_workflow_cover/`. Theory-specific fields:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -131,7 +131,7 @@ $\alpha(G) = 2$ (antichain $\{A, B\}$). Matching: the bipartite graph has edges 
 - Out-ports (UpperSnakeCase): `Antichain_size` (int), `Antichain_members` (list), `Chain_cover` (list), `Order` (list - the Macro-DAG port name for the topological ordering; the solver's `formal_record` uses the lowercase key `ordering` internally)
 - In-ports (snake_case): `workers` (int), `entities` (list), `dependencies` (list)
 
-**Active interlock edge (T2.2b -> T1.1).** The certified `Antichain_size` out-port feeds the downstream `bipartite_vertex_cover` unit. Dilworth's theorem can be proved constructively via reduction to Koenig matching on the comparability bipartite graph (Fulkerson 1956); passing `Antichain_size` from T2.2b to the capacity parameter `k` of T1.1 couples the two theories via this shared min-max duality framework, making `u1:T2.2b.Antichain_size -> u2:T1.1.k` a structurally grounded injection rather than an arbitrary parameter pass. This edge is the T2->T1 direction complement to the active T1->T2 edge `u1:T1.2.L_min -> u2:T2.2a.deadline`. T1.1 is registered in `INTERLOCK_REGISTRY` with a `k` in-port; `Antichain_members` is a companion set port available for injection into `entities` if the downstream unit selects a subgraph.
+**Active interlock edge (T2.2b -> T1.1).** The certified `Antichain_size` out-port feeds the downstream `bipartite_vertex_cover` unit. Dilworth's theorem can be proved constructively via reduction to Koenig matching on the comparability bipartite graph (Fulkerson 1956); passing `Antichain_size` from T2.2b to the capacity parameter `k` of T1.1 couples the two theories via this shared min-max duality framework, making `u1:T2.2b.Antichain_size -> u2:T1.1.k` a structurally grounded injection rather than an arbitrary parameter pass. This edge is the T2->T1 direction complement to the active T1->T2 edge `u1:T1.2.Min_solution_steps -> u2:T2.2a.deadline`. T1.1 is registered in `INTERLOCK_REGISTRY` with a `k` in-port; `Antichain_members` is a companion set port available for injection into `entities` if the downstream unit selects a subgraph.
 
 ---
 

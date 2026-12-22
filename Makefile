@@ -31,7 +31,7 @@ golden-check:
 # -- Data maintenance (pair_exclusion only) ------------------------------------
 # One-time corpus-build operation, not a pipeline stage.
 # ARGS passes through to the underlying script, e.g.:
-#   make catalog ARGS="--theory pair_exclusion 8 --cross-check"
+#   make catalog ARGS="8 --cross-check"
 
 catalog:
 	$(PY) generators/pair_exclusion/build_annotated_catalog.py $(ARGS)
@@ -48,7 +48,7 @@ help:
 	@echo "  golden-check   Run golden synthesizer tests for THEORY"
 	@echo ""
 	@echo "Data maintenance (pair_exclusion only -- not CLI commands):"
-	@echo "  catalog        Build annotated catalog (pass ARGS=\"--theory pair_exclusion N ...\")"
+	@echo "  catalog        Build annotated catalog (pass ARGS=\"N [--cross-check] ...\")"
 	@echo ""
 	@echo "All pipeline stages (synthesize, certify-prose, verify, explore):"
 	@echo "  python3 -m cspgen --help"

@@ -197,7 +197,7 @@ def test_verify_step_precedence_passes():
 def test_all_manifest_examples_have_theory_where_required():
     for stage in STAGES:
         for ex in stage.get("examples", []):
-            if "cspgen synthesize" in ex:
+            if "cspgen synthesize " in ex:
                 assert "--theory" in ex, (
                     f"Stage '{stage['name']}' has synthesize example missing --theory: {ex}"
                 )

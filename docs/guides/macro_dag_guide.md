@@ -2,7 +2,7 @@
 
 How to wire multiple theory units into a pipeline, run it, and calibrate upstream generators using the backward sweep. Uses the `T1.2 -> T2.2a` (pair\_exclusion -> critical\_path\_scheduling) chain as an introductory walkthrough, and covers all 8 Core Suite theories (`T1.1`, `T1.2`, `T1.2b`, `T2.1`, `T2.2a`, `T2.2b`, `T3.1`, `T3.2`) and all 22 skeletons / 44 certified twin files across 9 topology motifs in `generated/macro_dag/`.
 
-See `theories/interlock_registry.py` and `theories/dimensions.py` for the topology contracts, `InjectContract`, dimensional typing, and `ThresholdProtocol`.
+See `theories/interlock_registry.py` and `theories/dimensions.py` for the topology contracts, `InjectContract`, dimensional typing, and `ThresholdProtocol`. For the architectural rationale behind these invariants, see [Design Rationale](../design_rationale.md).
 
 ---
 
@@ -520,7 +520,7 @@ Default `--mode benchmark` uses `slack = 0`, `deficit = 1` (odd-aligned to `2` f
 python3 -m cspgen synthesize-dag configs/macro_dag/linear_min_t12_t22a.json --seed 42
 
 # Teacher/Training mode (non-zero slack + controlled deficit + Gate 4 check -> separate dir)
-PYTHONPATH=. python3 scripts/macro_dag/synthesize_dag.py configs/macro_dag/linear_min_t12_t22a.json \
+python3 -m cspgen synthesize-dag configs/macro_dag/linear_min_t12_t22a.json \
   --mode training --slack-range 1,2 --deficit-range 2,4 --output-dir generated/macro_dag_training --check-nontriviality --seed 42
 
 # T2.1 / T3.1 / T3.2 skeletons

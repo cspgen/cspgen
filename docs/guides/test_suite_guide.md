@@ -61,7 +61,7 @@ Two marks are registered in `pytest.ini`:
 | Mark | Applied to | Behaviour |
 |---|---|---|
 | `llm` | `tests/prose/test_prose_pipeline.py` | Live external LLM API calls - network-bound, costs money, flaky. Excluded from the default run via `addopts`. |
-| `golden` | `tests/theories/pair_exclusion/test_golden_synthesizer.py` | Golden suite - re-record with `make golden-record` after intentional solver changes. |
+| `golden` | `tests/theories/pair_exclusion/test_golden_synthesizer.py` | Golden synthesizer regression suite -- frozen fixture (`tests/theories/pair_exclusion/golden/pair_exclusion_golden.json`), verified via `make golden-check`. |
 
 `addopts = -m "not llm"` in `pytest.ini` means bare `pytest` never hits a live API. To run LLM tests explicitly:
 

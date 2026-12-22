@@ -8,7 +8,7 @@ python3 -m cspgen <stage> --schema                            # one stage contra
 python3 -m cspgen --schema --format function-calling          # OpenAI-compatible function tools
 ```
 
-This document covers what `--schema` cannot tell you: design invariants, how to add a new theory, model precedence, and composable shell patterns.
+This document covers what `--schema` cannot tell you: design invariants, how to add a new theory, model precedence, and composable shell patterns. For enduring architectural principles, see [Design Rationale](design_rationale.md).
 
 ---
 
@@ -83,7 +83,7 @@ All **8 Core Suite theories** (`bipartite_vertex_cover`, `pair_exclusion`, `weig
 | `build-training-batch` | Yes (stratified `L0`–`L2` shards + dedup; `--export-format {raw,rlvr,sft_chat}`, `--include-rlvr-fields`, `--twin-split {paired,shuffled,separate_shards}`, `--require-unsat-cert`; [Training Dataset Guide](guides/training_dataset_guide.md)) | Yes (all `9` topology motifs + `negative_scale` across `22` skeletons + legacy `linear`, `converging`) |
 | `audit-dataset` | Yes (manifest/shard SHA-256 & schema integrity, held-out & intra-batch dedup, Gate 4 cliffs, `--verify-oracles`, `--strict`, `--json`; [Training Dataset Guide](guides/training_dataset_guide.md)) | Yes (validates MacroDAG specs, unit Gate 4 cliffs, and oracle completions) |
 
-Only `pair_exclusion` also maintains a pre-graded offline catalog (`puzzles/pair_exclusion/graded_puzzles.json`) rebuilt via `make catalog` / `make extract-graded`.
+Only `pair_exclusion` also includes an optional extractor script (`python3 -m generators.pair_exclusion.extract_graded_puzzles`) to generate a local graded-puzzle array (`puzzles/pair_exclusion/graded_puzzles.json`, not checked into the repo). Exhaustive catalogs are rebuilt via `make catalog`.
 
 ---
 
@@ -125,38 +125,12 @@ For the theory module implementation (`solver`, `valid_state`, `prefilter`, `spe
 
 ---
 
-## Stage Surface vs Helper Scripts
+## Stage Surface
 
-Stages exposed directly via `python3 -m cspgen <subcommand>` (`12` total in `cspgen/_manifest.py`):
+All `12` core stages are exposed directly via `python3 -m cspgen <subcommand>` (`cspgen/_manifest.py`):
 `doctor`, `explore`, `synthesize`, `certify-prose`, `synthesize-dag`, `certify-prose-dag`, `verify`, `eval-pilot`, `analyze-eval`, `batch-prose`, `build-training-batch`, and `audit-dataset` (see [Agent Operator Cookbook](guides/agent_operator_cookbook.md) and [Training Dataset Guide](guides/training_dataset_guide.md)).
 
-Theory-specific loop helpers remaining standalone under `scripts/`:
-
-### `scripts/pair_exclusion/retry_until_tier.py`
-
-Retry `python3 -m cspgen synthesize --theory pair_exclusion` until a puzzle of grade `S`, `A`, or `SA` is produced, optionally chaining into `certify-prose`:
-
-```bash
-python3 scripts/pair_exclusion/retry_until_tier.py \
-  --tau TAU --n N --target {S,A,SA} \
-  [--max-attempts N] [--lmin LMIN] [--npaths NPATHS] \
-  [--tighten] [--prune] [--workers N] \
-  [--output PATH] \
-  [--then-prose --level {0,1,2,3} --model MODEL --format {cert,training,eval}] \
-  [--json]
-```
-
-### `scripts/pair_exclusion/sweep_n.py`
-
-Sweep `python3 -m cspgen synthesize --theory pair_exclusion` across multiple `n` values and summarize tier distributions:
-
-```bash
-python3 scripts/pair_exclusion/sweep_n.py \
-  --tau TAU --n N [N ...] \
-  [--seeds SEEDS] [--lmin LMIN] [--npaths NPATHS] \
-  [--tighten] [--prune] [--workers N] \
-  [--json]
-```
+For `pair_exclusion` corpus maintenance (not CLI pipeline stages), use `make catalog` and `python3 -m generators.pair_exclusion.extract_graded_puzzles`.
 
 ---
 
@@ -203,8 +177,8 @@ python3 -m cspgen synthesize-dag configs/macro_dag/budget_t21_t22a.json --mode t
 python3 -m cspgen verify --check-nontriviality --allow-unpaired /tmp/macro_train/budget_t21_t22a_sat.json
 ```
 
-**Pair-exclusion corpus build (data maintenance via Makefile):**
+**Pair-exclusion corpus build (data maintenance):**
 ```bash
-make catalog ARGS="--theory pair_exclusion 8 --cross-check"
-make extract-graded ARGS="--min-tier S --split"
+make catalog ARGS="8 --cross-check"
+python3 -m generators.pair_exclusion.extract_graded_puzzles --min-tier S --split
 ```

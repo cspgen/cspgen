@@ -2,7 +2,7 @@
 
 Mathematical object, theorems, solver contracts, and pipeline integration for the `pair_exclusion` theory.
 
-For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md) and [Spec Model Guide](../guides/spec_model_guide.md). For historical spec field definitions see [Archived Implementation](../archived/implementation.md). For pipeline architecture see [Architecture](../architecture.md).
+For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md) and [Spec Model Guide](../guides/spec_model_guide.md). For exported JSON schemas see `schemas/pair_exclusion/`. For pipeline architecture see [Architecture](../architecture.md).
 
 ---
 
@@ -141,7 +141,7 @@ For the historical v3 Tier 1 core score ($U = \{u_1, \ldots, u_\tau\} \subseteq 
 - $k_{\text{shared}} = |\{v \in V_j \mid \forall u \in U,\, (u,v) \in E\}|$ - neighbours adjacent to **all** core members
 - $G_{\text{private}}$ - bipartite subgraph between $U$ and neighbours adjacent to at least 1 but fewer than $\tau$ core members; $\nu(G_{\text{private}})$ is its maximum matching
 
-At $\tau = 3$, the historical v3 heuristic extended Tier 1 with two additional tiers (variables $m_{\text{constr}}$, $\deg_{\min}$, $s_{\text{zeros}}$, and min pair score are defined in `structural_experiments.md` §E33-E38):
+At $\tau = 3$, the historical v3 heuristic extended Tier 1 with two additional tiers (based on constrained-neighbour count $m_{\text{constr}}$, minimum degree $\deg_{\min}$, zero-slack count $s_{\text{zeros}}$, and minimum pair score):
 - **Tier 2:** min pair score $\ge 6$ AND $m_{\text{constr}} \ge 7$
 - **Tier 3:** min pair score $= 5$ AND $\deg_{\min} \ge 5$ AND $s_{\text{zeros}} \le 1$
 
@@ -187,7 +187,7 @@ Status labels indicate proof strength: PROVED = formal argument; CONFIRMED $n \l
 
 The **split regime** ($L_{\min} = 3$, `can_split = True` at $C = \tau(G) \ge 1$) covers puzzles where $V$ partitions into two independent sets each fitting in the boat (for bipartite $G$ at $C = \tau(G) \ge 1$, both color classes are vertex covers so $2\tau \le n$ via `bipartite_two_tau_le_card`, repairing the false $n < 2C$ non-backtracking lemma `split_lemma_counterexample_p3` on $P_3$ and `split_counterexample_k14` on $K_{1,4}$ at $C > \tau$, and proving `bipartite_lmin_three_iff_canSplit`): ferry $V_1$ right, return empty, ferry $V_2$ right. The **shuttle regime** ($L_{\min} \ge 5$, `can_split = False`) covers puzzles where no such partition exists; objects must be ferried individually with return trips.
 
-All $L_{\min}$ values in the $n \le 10$ dataset (`catalogs/pair_exclusion/annotated_n4..10.json`) are explained by a confirmed predicate (see §Synthesis in `structural_experiments.md`). For $\tau \ge 4$ at $n \le 8$: bipartite partition forces `can_split = True`; all entries are $L_{\min} = 3$. Non-split instances at $\tau \ge 4$ first appear at $n = 9$.
+All $L_{\min}$ values in the $n \le 10$ dataset (`catalogs/pair_exclusion/annotated_n4..10.json`) are explained by a confirmed predicate. For $\tau \ge 4$ at $n \le 8$: bipartite partition forces `can_split = True`; all entries are $L_{\min} = 3$. Non-split instances at $\tau \ge 4$ first appear at $n = 9$.
 
 | Condition | $L_{\min}$ | $N_{\text{paths}}$ | Status |
 |---|---|---|---|
@@ -223,7 +223,7 @@ Four solvers, architecturally distinct. The first two run on every `PairExclusio
 
 **Why dual primary (Z3 + BFS).** Z3 BMC finds $L_{\min}$ and provides the witness model but does not count paths. BFS counts $N_{\text{paths}}$ exactly and proves UNSAT by exhaustion when the frontier empties. Neither alone provides both outputs. Disagreement between Z3 and BFS is a hard error (`ValueError` in `solver.py`).
 
-**BMC encoding invariants.** Two silent correctness hazards documented in [Archived Implementation](../archived/implementation.md) §Solver encoding (and [Verifier Patterns Guide](../guides/verifier_patterns_guide.md)):
+**BMC encoding invariants.** Two silent correctness hazards (see [Verifier Patterns Guide](../guides/verifier_patterns_guide.md)):
 
 - *Frame axiom omission:* every non-moved object must be explicitly held in place at each step. Without frame axioms, Z3 can freely reassign unmoved objects, producing a wrong result with no error.
 - *BMC boundary off-by-one:* move variables index steps $0 \ldots T-1$; predation checks apply at states $0 \ldots T$; goal assertion fires at step $T$ exactly. Misplaced boundary produces wrong $L_{\min}$ silently.
@@ -281,4 +281,4 @@ The theory suite requires four invariants (enforced by `tests/orchestration/test
 ## References
 
 - [R1] Csorba, P., Hurkens, C.A.J. & Woeginger, G.J. (2010). The Alcuin number of a graph and its connections to the vertex cover number. *SIAM Journal on Discrete Mathematics*, 24(3), 757-769 (conference version: ESA 2008; SIGEST *SIAM Review*, 54(1), 141-154, 2012). Proves that $K_{1,k}$ ($k \ge 3$) is the unique Alcuin $> \tau$ family among $\tau = 1$ bipartite graphs, and establishes Theorem 3.1 & Section 7.2 bipartite exact characterization for all $\tau \ge 1$ (formalized in companion Lean 4 proof `CsorbaSmallBoat.lean` and implemented as the exact polynomial-time §7.2 $s$-$t$ min-cut check + dual max-flow certificate helpers in `theories/pair_exclusion/prefilter.py`; see §6c).
-- Solver encoding hazards: [Archived Implementation](../archived/implementation.md) §Solver encoding and [Verifier Patterns Guide](../guides/verifier_patterns_guide.md)
+- Solver encoding hazards: [Verifier Patterns Guide](../guides/verifier_patterns_guide.md)

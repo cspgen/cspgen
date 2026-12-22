@@ -15,8 +15,9 @@ Does NOT require nauty, but uses it when available (geng on PATH) for n>=7.
 Without geng: NetworkX enumerator is practical for n<=6 (n=7 takes ~47s, n>=8 impractical).
 With geng: enumeration is instant for any n; n=8 (303 graphs) completes in ~10s.
 
-Usage (from csp-gen/):
-  PYTHONPATH=. python3 generators/pair_exclusion/build_annotated_catalog.py [n ...]
+Usage:
+  python3 -m generators.pair_exclusion.build_annotated_catalog [n ...]
+  (or: make catalog ARGS="4 5 6")
   defaults to n=4 5 6 if no arguments given.
   With nauty geng on PATH, n=7 (88 graphs) and n=8 (303 graphs) are also practical.
 

@@ -2,7 +2,7 @@
 
 Mathematical object, theorems, solver contracts, and pipeline integration for the `binary_clause_logic` theory.
 
-For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md). For spec field definitions see [Implementation](../implementation.md). For pipeline architecture see [Architecture](../architecture.md).
+For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md). For spec field definitions see [Spec Model Guide](../guides/spec_model_guide.md) and `schemas/binary_clause_logic/`. For pipeline architecture see [Architecture](../architecture.md).
 
 ---
 
@@ -72,7 +72,7 @@ Asymmetry of $<$ guarantees well-definedness: if $\text{ord}(C_{\neg x}) < \text
 
 ## 4. Spec fields (theory-specific)
 
-Universal field (`theory`) and certified output fields are defined in [Implementation](../implementation.md). Theory-specific fields:
+Universal field (`theory`) and certified output fields are defined in [Spec Model Guide](../guides/spec_model_guide.md) and `schemas/binary_clause_logic/`. Theory-specific fields:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -216,9 +216,3 @@ The theory suite requires five invariants (enforced by `tests/orchestration/test
 | 5. Admission gate | Generator pre-verifies uniqueness before emitting spec | For every variable $x$, the generator confirms exactly one of $C_{\neg x} \to^+ C_x$ or $C_x \to^+ C_{\neg x}$ holds in the condensation DAG before emitting the spec. Specs with free variables are rejected at generation time. Uniqueness of the SAT output is guaranteed by this gate, not by the solver certificate (see §6). |
 
 **On the signed-involutive edge topology.** T3 is the third fundamental edge topology after T1 (undirected / unoriented) and T2 (directed / oriented). The distinguishing property is the **contrapositive involution**: for every implication edge $A \to B$, the edge $\neg B \to \neg A$ exists by construction. This skew-symmetry is what enables the $O(V + E)$ 2-SAT algorithm — without it, clause satisfiability is NP-complete (3-SAT). The involution also determines the UNSAT structure: it is not an isolated cycle (T2) or a missing cover (T1), but a **polarity collapse** — a node and its negation become reachable from each other, collapsing the polarity partition the assignment relies on.
-
-### Open questions (from theory_suite_plan.md)
-
-1. **Clause variety enforcement.** The backward synthesizer must budget clause forms explicitly — at least one bare disjunction on the critical solution path, at least one implication, at least one unit assertion. Verify coverage by checking the generated clause-type distribution before any prose work.
-2. **Unique model clause density.** Identify the clause density relative to $n$ that reliably achieves a unique satisfying assignment before building the backward synthesizer. At small $n$, explicit forcing via directed paths is more reliable than density-based generation.
-3. **Extraction schema for bare disjunction.** Lightweight models handle implication reliably. Pure disjunction has higher extraction failure rates. The wrapper prompt must distinguish disjunction as a first-class constraint type with its own schema entry.

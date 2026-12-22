@@ -2,7 +2,7 @@
 
 Mathematical object, theorems, solver contracts, and pipeline integration for the `critical_path_scheduling` theory.
 
-For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md) and [Spec Model Guide](../guides/spec_model_guide.md). For historical spec field definitions see [Archived Implementation](../archived/implementation.md). For pipeline architecture see [Architecture](../architecture.md).
+For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md) and [Spec Model Guide](../guides/spec_model_guide.md). For exported JSON schemas see `schemas/critical_path_scheduling/`. For pipeline architecture see [Architecture](../architecture.md).
 
 ---
 

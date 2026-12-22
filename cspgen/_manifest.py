@@ -146,7 +146,7 @@ STAGES: list[dict[str, Any]] = [
             "Model set via PROSE_MODEL env var or --model/--adapt-model/--extract-model flags. "
             "Pass --config PATH to load saved prose parameters from a JSON file."
         ),
-        "reads": "generated/{theory}/<spec>.json, puzzles/pair_exclusion/graded_puzzles.json, or configs/... (via --config)",
+        "reads": "generated/{theory}/<spec>.json, specs/{theory}/<spec>.json, or configs/... (via --config)",
         "writes": "generated/prose/<spec_stem>_l<level>.json  (or stdout if --output omitted)",
         "positional_args": ["spec"],
         "input_schema": {
@@ -299,9 +299,9 @@ STAGES: list[dict[str, Any]] = [
             "Output JSON is printed to stdout; output file paths are printed to stderr.",
         ],
         "examples": [
-            "PYTHONPATH=. python3 scripts/macro_dag/synthesize_dag.py configs/macro_dag/linear_min_t12_t22a.json",
-            "PYTHONPATH=. python3 scripts/macro_dag/synthesize_dag.py configs/macro_dag/linear_min_t12_t22a.json --seed 42",
-            "PYTHONPATH=. python3 scripts/macro_dag/synthesize_dag.py configs/macro_dag/budget_t21_t22a.json --mode training --slack 1 --deficit 2 --seed 42 --output-dir /tmp/macro_train --check-nontriviality",
+            "python3 -m cspgen synthesize-dag configs/macro_dag/linear_min_t12_t22a.json",
+            "python3 -m cspgen synthesize-dag configs/macro_dag/linear_min_t12_t22a.json --seed 42",
+            "python3 -m cspgen synthesize-dag configs/macro_dag/budget_t21_t22a.json --mode training --slack 1 --deficit 2 --seed 42 --output-dir /tmp/macro_train --check-nontriviality",
         ],
     },
     {

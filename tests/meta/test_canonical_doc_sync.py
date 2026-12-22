@@ -26,12 +26,27 @@ _RETIRED_TOKENS = (
     "make explore",
     "make verify-puzzle",
     "make catalog-verify",
+    "make extract-graded",
+    "make golden-record",
+    "tools/record_golden.py",
+    "scripts/pair_exclusion/retry_until_tier.py",
+    "scripts/pair_exclusion/sweep_n.py",
+    "scripts/clean_unicode_json.py",
+    "prose/dspy_bootstrap.py",
+    "puzzle_tools/",
+    "structural_experiments.md",
+    "../implementation.md",
+    "../archived/implementation.md",
     "csp-gen/",
 )
 
 _CANONICAL_SYNC_FILES = (
     _REPO_ROOT / "README.md",
+    _REPO_ROOT / "docs" / "architecture.md",
+    _REPO_ROOT / "docs" / "design_rationale.md",
     _REPO_ROOT / "docs" / "cli_architecture.md",
+    _REPO_ROOT / "docs" / "synthesizer_workflow.md",
+    _REPO_ROOT / "docs" / "glossary.md",
     _REPO_ROOT / "docs" / "guides" / "agent_operator_cookbook.md",
     _REPO_ROOT / "docs" / "guides" / "macro_dag_guide.md",
     _REPO_ROOT / "cspgen" / "_manifest.py",
@@ -41,6 +56,8 @@ _RETIRED_SUITE_LABEL_RE = re.compile(r"\btrack[ _-]?[ab]\b", re.IGNORECASE)
 
 _ACTIVE_SUITE_LABEL_FILES = (
     _REPO_ROOT / "README.md",
+    _REPO_ROOT / "docs" / "architecture.md",
+    _REPO_ROOT / "docs" / "design_rationale.md",
     _REPO_ROOT / "docs" / "cli_architecture.md",
     *_REPO_ROOT.glob("docs/guides/*.md"),
     _REPO_ROOT / "cspgen" / "_manifest.py",
@@ -134,4 +151,42 @@ def test_active_files_exclude_retired_track_labels(active_path: Path) -> None:
     hits = _RETIRED_SUITE_LABEL_RE.findall(text)
     assert not hits, (
         f"{active_path.relative_to(_REPO_ROOT)} contains retired suite label(s): {hits}"
+    )
+
+
+_FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_MARKDOWN_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_DOC_MARKDOWN_FILES = tuple(
+    sorted([_REPO_ROOT / "README.md", *(_REPO_ROOT / "docs").rglob("*.md")])
+)
+
+
+def test_doc_discovery_non_empty() -> None:
+    """Guard against vacuous link checking."""
+    assert len(_DOC_MARKDOWN_FILES) >= 15
+
+
+@pytest.mark.parametrize(
+    "doc_path",
+    _DOC_MARKDOWN_FILES,
+    ids=lambda p: str(p.relative_to(_REPO_ROOT)),
+)
+def test_relative_markdown_links_resolve(doc_path: Path) -> None:
+    """Relative markdown links in README.md and docs/**/*.md must resolve on disk."""
+    raw = doc_path.read_text(encoding="utf-8")
+    stripped = _INLINE_CODE_RE.sub("", _FENCED_CODE_RE.sub("", raw))
+    broken: list[str] = []
+    for match in _MARKDOWN_LINK_RE.finditer(stripped):
+        target = match.group(1)
+        if target.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        rel_path = target.split("#", 1)[0]
+        if not rel_path:
+            continue
+        resolved = (doc_path.parent / rel_path).resolve()
+        if not resolved.exists():
+            broken.append(target)
+    assert not broken, (
+        f"{doc_path.relative_to(_REPO_ROOT)} has broken relative link(s): {broken}"
     )

@@ -2,7 +2,7 @@
 
 Mathematical object, theorems, solver contracts, and pipeline integration for the `bipartite_vertex_cover` theory.
 
-For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md). For spec field definitions see [Implementation](../implementation.md). For pipeline architecture see [Architecture](../architecture.md).
+For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md). For spec field definitions see [Spec Model Guide](../guides/spec_model_guide.md) and `schemas/bipartite_vertex_cover/`. For pipeline architecture see [Architecture](../architecture.md).
 
 ---
 
@@ -73,7 +73,7 @@ A maximum matching and a minimum vertex cover of size $\tau(G)$ can be found in 
 
 ## 4. Spec fields (theory-specific)
 
-Universal field (`theory`) and certified output fields are defined in [Implementation](../implementation.md). Theory-specific fields:
+Universal field (`theory`) and certified output fields are defined in [Spec Model Guide](../guides/spec_model_guide.md) and `schemas/bipartite_vertex_cover/`. Theory-specific fields:
 
 | Field | Type | Meaning |
 |---|---|---|

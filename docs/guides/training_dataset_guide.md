@@ -40,14 +40,14 @@ This guide documents how to generate deterministic, non-trivial, deduplicated `L
 
 ```bash
 # Default stratified batch: 2 pairs x 8 single theories + 2 pairs x 10 MacroDAG motifs (72 records)
-PYTHONPATH=. .venv/bin/python -m cspgen build-training-batch \
+.venv/bin/python -m cspgen build-training-batch \
   --seed 42 \
   --pairs-per-theory 2 \
   --pairs-per-motif 2 \
   --output-dir /tmp/training_smoke
 
 # RLVR trainer export with separate SAT/UNSAT shards
-PYTHONPATH=. .venv/bin/python -m cspgen build-training-batch \
+.venv/bin/python -m cspgen build-training-batch \
   --seed 42 \
   --pairs-per-theory 2 \
   --pairs-per-motif 2 \
@@ -56,7 +56,7 @@ PYTHONPATH=. .venv/bin/python -m cspgen build-training-batch \
   --output-dir /tmp/training_rlvr
 
 # Raw records enriched with RLVR prompt/oracle_response/name_maps and shuffled non-adjacent twins
-PYTHONPATH=. .venv/bin/python -m cspgen build-training-batch \
+.venv/bin/python -m cspgen build-training-batch \
   --theories pair_exclusion,weighted_exclusion \
   --pairs-per-theory 4 \
   --pairs-per-motif 0 \
@@ -307,7 +307,7 @@ rlvr_res = score_completion(rlvr_row["ground_truth"], completion_text, require_u
 To verify generated specs directly with the Core Suite verifiers and Gate 4 cliffs, extract `record["spec"]` to JSON files and run:
 
 ```bash
-PYTHONPATH=. .venv/bin/python tools/verify_puzzle.py \
+.venv/bin/python -m tools.verify_puzzle \
   --check-nontriviality --allow-unpaired /tmp/sampled_specs/*.json
 ```
 
@@ -317,13 +317,13 @@ PYTHONPATH=. .venv/bin/python tools/verify_puzzle.py \
 
 ```bash
 # Audit a training batch directory with oracle re-verification and strict warning checks
-PYTHONPATH=. .venv/bin/python -m cspgen audit-dataset /tmp/training_batch \
+.venv/bin/python -m cspgen audit-dataset /tmp/training_batch \
   --verify-oracles --strict --json \
   --output /tmp/audit_report.json \
   --markdown-output /tmp/audit_report.md
 
 # Audit loose spec or catalog files
-PYTHONPATH=. .venv/bin/python -m cspgen audit-dataset specs/pair_exclusion/ --json
+.venv/bin/python -m cspgen audit-dataset specs/pair_exclusion/ --json
 ```
 
 **Checks performed:**

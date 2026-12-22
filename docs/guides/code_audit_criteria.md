@@ -272,7 +272,7 @@ LaTeX syntax in comments (`\frac{...}`, `\mathcal{...}`) is a MINOR finding rega
 
 *Automated check:* `pyproject.toml` configures Ruff rules RUF001-RUF003 and PLC2401, and `tests/meta/test_code_invariants.py` enforces the R12 theory-abbreviation ban (Check 8), cross-theory public entry-point parity (Check 9), and file-naming / artifact contracts (Check 10). Run `ruff check <path>` before filing R12 Unicode findings - Ruff catches confirmed; everything else (missing parentheticals, non-confusable Unicode with ASCII idioms such as `->` vs `U+2192`) requires manual inspection.
 
-*Scope note - JSON data files:* The same banned-character set applies to `specs/`, `catalogs/`, `generated/`, and `schemas/`. These are certified benchmark artifacts: a single `U+00A0` or BOM changes the SHA256 checksum of a puzzle file and corrupts catalog regression pins. LLM-generated specs are the primary vector - model output bypasses developer Unicode habits entirely. Enforced by `tests/meta/test_unicode_hygiene.py`; correctable with `scripts/clean_unicode_json.py`.
+*Scope note - JSON data files:* The same banned-character set applies to `specs/`, `catalogs/`, `generated/`, and `schemas/`. These are certified benchmark artifacts: a single `U+00A0` or BOM changes the SHA256 checksum of a puzzle file and corrupts catalog regression pins. LLM-generated specs are the primary vector - model output bypasses developer Unicode habits entirely. Enforced by `tests/meta/test_unicode_hygiene.py`.
 
 ---
 
