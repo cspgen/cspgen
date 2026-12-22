@@ -10,6 +10,7 @@ Three groups:
     (they lack sat_certificate and are intentionally not CertifiedPuzzleSpec instances)
 """
 import json
+import os
 import pathlib
 
 import pytest
@@ -136,17 +137,19 @@ def test_synthesizer_output(path):
 # Unsolvable-regime entries lack sat_certificate and are not CertifiedPuzzleSpec
 # instances by design.  Only entries where solvable_at_tau=True are tested.
 
-_catalog_files = sorted(CATALOG.glob("annotated_n*.json")) if CATALOG.exists() else []
+_BUNDLED_CATALOG_NAMES = tuple(f"annotated_n{n}.json" for n in range(4, 9))
+_EXTERNAL_CATALOG_NAMES = ("annotated_n9.json", "annotated_n10.json")
+_catalog_files = [CATALOG / name for name in _BUNDLED_CATALOG_NAMES]
 
 
 def test_catalog_files_is_non_empty():
     if not CATALOG.exists():
         pytest.skip("catalogs/pair_exclusion/ directory not yet built")
-    assert len(_catalog_files) > 0, "catalogs/pair_exclusion/ exists but contains no annotated_n*.json files"
+    missing = [p.name for p in _catalog_files if not p.is_file()]
+    assert not missing, f"catalogs/pair_exclusion/ missing bundled catalog(s): {missing}"
 
 
-@pytest.mark.parametrize("path", _catalog_files, ids=lambda p: p.name)
-def test_catalog_entry(path):
+def _validate_catalog_solvable_entries(path: pathlib.Path) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     entries = data if isinstance(data, list) else [data]
     solvable = [e for e in entries if e.get("solvable_at_tau")]
@@ -154,6 +157,26 @@ def test_catalog_entry(path):
     valid_keys = set(CertifiedPuzzleSpec.model_fields.keys())
     for entry in solvable:
         CertifiedPuzzleSpec.model_validate({k: v for k, v in entry.items() if k in valid_keys})
+
+
+@pytest.mark.parametrize("path", _catalog_files, ids=lambda p: p.name)
+def test_catalog_entry(path):
+    _validate_catalog_solvable_entries(path)
+
+
+@pytest.mark.catalog
+@pytest.mark.parametrize("filename", _EXTERNAL_CATALOG_NAMES)
+def test_external_catalog_entry(filename):
+    path = CATALOG / filename
+    if not path.is_file():
+        msg = (
+            f"External catalog {filename} not fetched; "
+            "run `python3 -m tools.fetch_catalogs`."
+        )
+        if os.environ.get("CSPGEN_REQUIRE_EXTERNAL_CATALOGS") == "1":
+            raise AssertionError(msg)
+        pytest.skip(msg)
+    _validate_catalog_solvable_entries(path)
 
 
 # ---------------------------------------------------------------------------

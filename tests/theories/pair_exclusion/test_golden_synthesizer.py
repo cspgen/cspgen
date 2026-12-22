@@ -11,13 +11,16 @@ Verify with: make golden-check THEORY=pair_exclusion.
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
+from cspgen._paths import data_root
 from generators.pair_exclusion.backward_synthesizer import synthesize
 
 _FIXTURE_PATH = Path(__file__).parent / "golden" / "pair_exclusion_golden.json"
+_EXTERNAL_N_PREY = (9, 10)
 
 
 def _load_entries():
@@ -35,12 +38,27 @@ def _entry_id(entry):
 
 
 def _param(entry):
-    return pytest.param(entry, id=_entry_id(entry))
+    n_prey = entry["params"]["n_objects"] - 1
+    marks = [pytest.mark.golden]
+    if n_prey in _EXTERNAL_N_PREY:
+        marks.append(pytest.mark.catalog)
+    return pytest.param(entry, id=_entry_id(entry), marks=marks)
 
 
-@pytest.mark.golden
 @pytest.mark.parametrize("entry", [_param(e) for e in _load_entries()])
 def test_golden_synthesizer(entry):
+    n_prey = entry["params"]["n_objects"] - 1
+    if n_prey in _EXTERNAL_N_PREY:
+        cat_path = data_root() / "catalogs" / "pair_exclusion" / f"annotated_n{n_prey}.json"
+        if not cat_path.is_file():
+            msg = (
+                f"External catalog annotated_n{n_prey}.json not fetched; "
+                "run `python3 -m tools.fetch_catalogs`."
+            )
+            if os.environ.get("CSPGEN_REQUIRE_EXTERNAL_CATALOGS") == "1":
+                raise AssertionError(msg)
+            pytest.skip(msg)
+
     result = synthesize(**entry["params"])
     exp = entry["expected"]
     assert result is not None, (

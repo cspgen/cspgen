@@ -4,7 +4,7 @@ PY         := PYTHONPATH=$(PYTHONPATH) $(PYTHON)
 
 THEORY     ?= pair_exclusion
 
-.PHONY: test test-llm schemas golden-check catalog lint typecheck check help
+.PHONY: test test-llm schemas golden-check catalog fetch-catalogs lint typecheck check help
 
 test:
 	pytest
@@ -36,6 +36,9 @@ golden-check:
 catalog:
 	$(PY) generators/pair_exclusion/build_annotated_catalog.py $(ARGS)
 
+fetch-catalogs:
+	$(PY) -m tools.fetch_catalogs $(ARGS)
+
 help:
 	@echo "Usage: make <target>"
 	@echo ""
@@ -49,6 +52,7 @@ help:
 	@echo ""
 	@echo "Data maintenance (pair_exclusion only -- not CLI commands):"
 	@echo "  catalog        Build annotated catalog (pass ARGS=\"N [--cross-check] ...\")"
+	@echo "  fetch-catalogs Fetch external n9/n10 catalogs from cspgen/cspgen-datasets"
 	@echo ""
 	@echo "All pipeline stages (synthesize, certify-prose, verify, explore):"
 	@echo "  python3 -m cspgen --help"

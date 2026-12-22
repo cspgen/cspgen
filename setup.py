@@ -15,6 +15,12 @@ _DATA_DIRS = (
     "specs",
     "catalogs",
 )
+_EXTERNAL_CATALOG_RELPATHS = frozenset(
+    {
+        "catalogs/pair_exclusion/annotated_n9.json",
+        "catalogs/pair_exclusion/annotated_n10.json",
+    }
+)
 
 
 class _BuildPyWithBundledData(build_py):
@@ -26,12 +32,18 @@ class _BuildPyWithBundledData(build_py):
         if build_lib_path == _REPO_ROOT:
             return
         dest_root = build_lib_path / "cspgen" / "_bundled_data"
+        for rel_str in _EXTERNAL_CATALOG_RELPATHS:
+            stale_file = dest_root / rel_str
+            if stale_file.is_file():
+                stale_file.unlink()
         for rel_dir in _DATA_DIRS:
             src_dir = _REPO_ROOT / rel_dir
             if not src_dir.is_dir():
                 continue
             for src_file in sorted(src_dir.rglob("*.json")):
                 rel_file = src_file.relative_to(_REPO_ROOT)
+                if rel_file.as_posix() in _EXTERNAL_CATALOG_RELPATHS:
+                    continue
                 dest_file = dest_root / rel_file
                 dest_file.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_file, dest_file)

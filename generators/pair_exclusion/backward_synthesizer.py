@@ -679,10 +679,17 @@ def _from_catalog(
     catalog_path = data_root() / "catalogs" / "pair_exclusion" / f"annotated_n{n_prey}.json"
     if not catalog_path.exists():
         if _CATALOG_MIN_N <= n_prey <= _CATALOG_MAX_N:
-            msg = (
-                f"[catalog] annotated_n{n_prey}.json not found -- "
-                f'run `make catalog ARGS="--theory pair_exclusion {n_prey}"` to build it'
-            )
+            if n_prey in (9, 10):
+                msg = (
+                    f"[catalog] annotated_n{n_prey}.json not found -- "
+                    "run `python3 -m tools.fetch_catalogs` (or `make fetch-catalogs`) "
+                    f'to fetch from cspgen/cspgen-datasets, or `make catalog ARGS="{n_prey}"` to rebuild it'
+                )
+            else:
+                msg = (
+                    f"[catalog] annotated_n{n_prey}.json not found -- "
+                    f'run `make catalog ARGS="{n_prey}"` to build it'
+                )
             if not allow_catalog_fallback:
                 raise FileNotFoundError(
                     f"{msg} (or pass allow_catalog_fallback=True / --allow-catalog-fallback)"

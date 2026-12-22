@@ -32,6 +32,10 @@ htmlcov/
 site/
 local_port/
 
+# Optional externalized pair_exclusion catalogs (fetched from cspgen/cspgen-datasets)
+/catalogs/pair_exclusion/annotated_n9.json
+/catalogs/pair_exclusion/annotated_n10.json
+
 # Local environment / API keys
 .venv/
 .env

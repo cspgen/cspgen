@@ -6,11 +6,13 @@ Section 7.2 exact bipartite deadlock algorithm and dual max-flow UNSAT certifica
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import random
 import time
 
 import networkx as nx
+import pytest
 
 from theories.pair_exclusion.prefilter import (
     alcuin_deadlock_certificate,
@@ -23,6 +25,8 @@ from theories.pair_exclusion.solver_nx import solve_nx
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 _CATALOG_DIR = _REPO_ROOT / "catalogs" / "pair_exclusion"
 _E32_FN_PATH = pathlib.Path(__file__).resolve().parent / "fixtures" / "e32_fn_instances.json"
+_BUNDLED_CATALOG_NAMES = tuple(f"annotated_n{n}.json" for n in range(4, 9))
+_EXTERNAL_CATALOG_NAMES = ("annotated_n9.json", "annotated_n10.json")
 
 
 def _solve_at_tau(nodes: list[str], edges: list[tuple[str, str]], tau: int) -> bool:
@@ -39,11 +43,7 @@ def _solve_at_tau(nodes: list[str], edges: list[tuple[str, str]], tau: int) -> b
     return bool(solve_nx(spec).sat)
 
 
-def test_csorba_matches_exhaustive_annotated_catalogs() -> None:
-    """Verify 0 FP / 0 FN across all 7,037 tau>=1 entries in annotated_n4..n10.json."""
-    catalog_files = sorted(_CATALOG_DIR.glob("annotated_n*.json"))
-    assert len(catalog_files) == 7
-
+def _verify_csorba_catalog_files(catalog_files: list[pathlib.Path]) -> tuple[int, int]:
     checked = 0
     deadlocked_count = 0
     for fpath in catalog_files:
@@ -67,9 +67,37 @@ def test_csorba_matches_exhaustive_annotated_catalogs() -> None:
                 assert verify_alcuin_deadlock_certificate(predation, tau, cert) is True
             else:
                 assert alcuin_deadlock_certificate(predation, tau) is None
+    return checked, deadlocked_count
 
-    assert checked == 7037
-    assert deadlocked_count == 105
+
+def test_csorba_matches_bundled_annotated_catalogs() -> None:
+    """Verify 0 FP / 0 FN across all 441 tau>=1 entries in annotated_n4..n8.json."""
+    catalog_files = [_CATALOG_DIR / name for name in _BUNDLED_CATALOG_NAMES]
+    missing = [p.name for p in catalog_files if not p.is_file()]
+    assert not missing, f"Missing bundled catalog(s): {missing}"
+
+    checked, deadlocked_count = _verify_csorba_catalog_files(catalog_files)
+    assert checked == 441
+    assert deadlocked_count == 26
+
+
+@pytest.mark.catalog
+def test_csorba_matches_external_annotated_catalogs() -> None:
+    """Verify 0 FP / 0 FN across all 6,596 tau>=1 entries in annotated_n9..n10.json."""
+    catalog_files = [_CATALOG_DIR / name for name in _EXTERNAL_CATALOG_NAMES]
+    missing = [p.name for p in catalog_files if not p.is_file()]
+    if missing:
+        msg = (
+            f"External catalog(s) not fetched: {missing}. "
+            "Run `python3 -m tools.fetch_catalogs`."
+        )
+        if os.environ.get("CSPGEN_REQUIRE_EXTERNAL_CATALOGS") == "1":
+            raise AssertionError(msg)
+        pytest.skip(msg)
+
+    checked, deadlocked_count = _verify_csorba_catalog_files(catalog_files)
+    assert checked == 6596
+    assert deadlocked_count == 79
 
 
 def test_csorba_catches_all_e32_tier1_false_negatives() -> None:

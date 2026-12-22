@@ -179,6 +179,7 @@ python3 -m cspgen verify --check-nontriviality --allow-unpaired /tmp/macro_train
 
 **Pair-exclusion corpus build (data maintenance):**
 ```bash
+make fetch-catalogs                              # fetch pinned annotated_n9/n10 from cspgen/cspgen-datasets
 make catalog ARGS="8 --cross-check"
 python3 -m generators.pair_exclusion.extract_graded_puzzles --min-tier S --split
 ```

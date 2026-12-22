@@ -53,6 +53,11 @@ Run core workflows:
 # Static checks and offline test suite (from a repo checkout)
 make check
 .venv/bin/python -m pytest
+
+# Optional: fetch externalized large pair_exclusion catalogs (annotated_n9.json, annotated_n10.json)
+# from https://github.com/cspgen/cspgen-datasets with SHA-256 verification
+.venv/bin/python -m tools.fetch_catalogs
+CSPGEN_REQUIRE_EXTERNAL_CATALOGS=1 .venv/bin/python -m pytest -m catalog
 ```
 
 ## Documentation
