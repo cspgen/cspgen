@@ -53,11 +53,11 @@ python3 -m cspgen certify-prose specs/pair_exclusion/n6_tau2_lmin7.json --level 
 |---|---|---|
 | `pair_exclusion` (`T1.2`) | prey count (non-escort) | `n + 1` total objects (escort added internally) |
 | `bipartite_vertex_cover` (`T1.1`) | left/right partition sizes (`n`, `m`) | exact `edges` bipartite graph |
-| `weighted_exclusion` (`T1.2b`) | weighted item count | integer weight budget `capacity` |
+| `weighted_exclusion` (`T1.2b`) | weighted item count | numeric weight `budget` |
 | `step_precedence` (`T2.1`) | entity count (total) | target `N_ord` topological orderings |
 | `critical_path_scheduling` (`T2.2a`) | task count | `duration_range` + `[critical_path_min, critical_path_max]` |
 | `parallel_workflow_cover` (`T2.2b`) | task count | poset chains + worker cap |
-| `binary_clause_logic` (`T3.1`) | proposition count | weighted/logical clauses |
+| `binary_clause_logic` (`T3.1`) | proposition count | unweighted 2-CNF clauses (`assertion`, `implication`, `disjunction`) |
 | `temporal_clause_logic` (`T3.2`) | proposition count (`>= 2`) | `--horizon T` spans `0..T` (`n * (T + 1) <= 60`) |
 
 **Stage coverage:** `explore` is `pair_exclusion`-only. New theories enter the CLI pipeline at `synthesize` + `verify` + `certify-prose`.
@@ -96,7 +96,7 @@ Deterministic levels `L0`–`L2` render via `prose/renderers/<theory>.py` (and `
 - `--model`, `--adapt-model`, `--extract-model` -- litellm model selection
 - `--adapt-temperature FLOAT` -- sampling temperature for `L3` `adapt()` (default `0.4`)
 - `--max-adapt-attempts INT` -- bounded `L3` semantic repair budget (`1..3`, default `2`)
-- `--theme THEME` -- domain theme (`prose/prompts/<theory>/themes/<theme>.json`), canonicalized back via `prose/_spec_remap.py` before `equivalence_gate.check()`
+- `--theme THEME` -- domain theme (`prose/prompts/<theory>/themes/<theme>.json`); original spec entities are remapped forward into themed names via `prose/_spec_remap.py` before `equivalence_gate.check()`
 - `--vocab DOMAIN` -- (`certify-prose` + `step_precedence` only) substitute `step_N` identifiers before rendering (`fantasy_brewing`, `nonsense`, `xeno_cultivation`, `xenoforge`)
 - `--format {cert,training,eval}` -- certificate JSON, minimal training pair, or eval metrics record
 - `--no-gate`, `--no-extracted-spec`, `--accept-degraded` -- preview raw draft, omit extracted spec from cert, or exit `0` on degraded fallback
@@ -105,13 +105,13 @@ Deterministic levels `L0`–`L2` render via `prose/renderers/<theory>.py` (and `
 
 ## Adding a New Theory -- CLI Wiring Checklist
 
-For the theory module implementation (`solver`, `valid_state`, `prefilter`, `spec_models`, `tests`), see [Theory Implementation Guide](guides/theory_implementation_guide.md):
+For solver, verifier, and `spec_models` scaffolding, see [Theory Implementation Guide](guides/theory_implementation_guide.md); for the full 5-layer map, see [Pipeline Architecture](architecture.md#adding-a-new-core-suite-theory):
 
-1. **Generator** -- `generators/<theory>/backward_synthesizer.py` accepting `--output/-o PATH`.
-2. **Verifier** -- `theories/<theory>/verifier.py` exporting `verify(spec, name)` and registered in `theories/registry.py`.
-3. **Prose renderer & prompts** -- `prose/renderers/<theory>.py`, `prose/prompts/<theory>/extractor.txt`, `prose/prompts/<theory>/themes/*.json`, `prose/prompts/<theory>/adapt_exemplar.txt`, and `prose/adapt_invariants.py` hooks, plus enabling `SUPPORTED_CONFIGS` in `prose/certify_prose.py`.
-4. **Manifest** -- add `<theory>` to the `synthesize` `theory` enum and relevant notes in `cspgen/_manifest.py`.
-5. **Tests** -- add `tests/theories/<theory>/`, commit-gate pools, and run `make check && .venv/bin/python -m pytest`.
+1. **Generator** -- `generators/<theory>/backward_synthesizer.py` (accepting `--output/-o PATH`) and `generators/<theory>/build_annotated_catalog.py`.
+2. **Theory & shared registries** -- `theories/<theory>/verifier.py` exporting `verify(spec, name)` and registered in `theories/registry.py`, plus `theories/interlock_registry.py`, `theories/macro_dag_certified.py`, `theories/dedup.py`, `theories/unsat_grading.py`, and `verifiers/rlvr_reward.py`.
+3. **Prose renderer & prompts** -- `prose/renderers/<theory>.py` (registered in `prose/renderers/__init__.py`), `prose/prompts/<theory>/` (`extractor.txt`, `adapt_exemplar.txt`, `themes/*.json`), `prose/adapt_prompts.py`, `prose/adapt_invariants.py`, `prose/certify_prose.py` (`SUPPORTED_CONFIGS`), and `prose/_spec_remap.py` (if new entity or relation keys are introduced).
+4. **Manifest & scripts** -- add `<theory>` to `cspgen/_manifest.py` (`synthesize` `theory` enum and notes), `scripts/doctor.py`, `scripts/macro_dag/` (`synthesize_dag.py`, `certify_prose_dag.py`), `scripts/training/build_curriculum_dataset.py`, and `scripts/eval/run_receiver_pilot.py`.
+5. **Artifacts & tests** -- `schemas/<theory>/`, `catalogs/<theory>/canonical.json`, `docs/theories/<theory>.md`, `tests/theories/<theory>/`, commit-gate pools, and `make check && pytest`.
 
 ---
 

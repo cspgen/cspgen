@@ -134,15 +134,15 @@ Every pair slot generates one SAT twin (`sat: true`) and one UNSAT twin (`sat: f
 
 ### Scalar-Bounded Single Theories (`5`)
 
-`slack` is sampled uniformly from `--slack-range` and `deficit` from `--deficit-range` per pair attempt, with `check_nontriviality=True` enforced by default:
+`slack` is sampled uniformly from `--slack-range` and `deficit` from `--deficit-range` per pair attempt, with `check_nontriviality=True` enforced by default. The CLI defaults to `--size-profile eval_matched` (compact graphs matched to evaluation sizes); `--size-profile default` selects the wider legacy ranges:
 
-| Theory | Parameter Sizing for Gate 4 Non-Triviality |
-|---|---|
-| `critical_path_scheduling` | `target_n in [6, 9]`, `duration_range=(1, 4)`, `target_critical_path_min = max(4 + deficit, 6)`, `target_critical_path_max = target_critical_path_min + 6` |
-| `weighted_exclusion` | `target_cut_weight = float(max(4, 2 * deficit + 2) + randint(0, 3))` |
-| `parallel_workflow_cover` | `target_antichain_size = max(3, 2 + deficit) + randint(0, 1)`, `n = max(target_antichain_size + slack + 3, 7) + randint(0, 2)` |
-| `bipartite_vertex_cover` | `target_tau = max(3, 2 * deficit) + randint(0, 1)` |
-| `pair_exclusion` | `target_tau = max(2, 2 * deficit) + (randint(0, 1) if deficit == 1 else 0)`, `n_objects = 2 * (target_tau + slack) + 2 + randint(0, 1)` |
+| Theory | `--size-profile eval_matched` (default) | `--size-profile default` |
+|---|---|---|
+| `critical_path_scheduling` | `target_n in [5, 7]`, `duration_range=(1, 4)`, `target_critical_path_min = max(3 + deficit, 4)`, `max = min + 5` | `target_n in [6, 9]`, `duration_range=(1, 4)`, `target_critical_path_min = max(4 + deficit, 6)`, `max = min + 6` |
+| `weighted_exclusion` | `target_cut_weight = float(max(3, 2 * deficit + 1) + randint(0, 2))` | `target_cut_weight = float(max(4, 2 * deficit + 2) + randint(0, 3))` |
+| `parallel_workflow_cover` | `target_antichain_size=None` (chosen via `_feasible_pwc_trap_alphas()`); `n in [5, 8]` (`slack == 0`, no Gate 4), `[6, 9]` with `prefer_general_small=True` (`slack == 0`, Gate 4), else `[min_n, min_n + 7]` scanning `cand in 6..27` | `target_antichain_size=None`; `n in [7, 13]` (`slack == 0`, no Gate 4), else `[min_n, max(min_n + 6, 18)]` scanning `cand in 9..27` |
+| `bipartite_vertex_cover` | `min_tau = max(2, 2 * deficit)`, `target_tau in [min_tau, min_tau + 1]`, `prefer_general_small=True` | `target_tau = max(3, 2 * deficit) + randint(0, 1)` |
+| `pair_exclusion` | `target_tau = max(2, 2 * deficit) + (randint(0, 1) if deficit == 1 else 0)`, `n_objects = 2 * (target_tau + slack) + 2 + randint(0, 1)`, `budget=400` | Same as `eval_matched` |
 
 ### Structural Single Theories (`3`)
 
@@ -150,8 +150,8 @@ These theories have `has_scalar_bound() == False` (`slack` and `deficit` in `cur
 
 | Theory | Parameter Sizing |
 |---|---|
-| `step_precedence` | `target_n in [5, 8]`, `target_N_ord=(2, 30)` |
-| `binary_clause_logic` | `n in [4, 7]` (Note: `binary_clause_logic` specs omit top-level `spec["sat"]`; the emitted dataset record sets `sat` explicitly from pair polarity) |
+| `step_precedence` | `target_n in [4, 7]` (`eval_matched`) or `[5, 8]` (`default`), `target_N_ord=(2, 30)`, `balanced_twin=True` |
+| `binary_clause_logic` | `n in [4, 7]`, `balanced_twin=True` (Note: `binary_clause_logic` specs omit top-level `spec["sat"]`; the emitted dataset record sets `sat` explicitly from pair polarity) |
 | `temporal_clause_logic` | `n in [3, 4]`, `horizon in [2, 3]` |
 
 ### MacroDAG Motifs (`10` Active + `2` Legacy Aliases across `22` Skeletons)

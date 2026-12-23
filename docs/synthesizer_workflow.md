@@ -1,36 +1,52 @@
-# Synthesizer workflow: explore -> calibrate -> config
+# Pair-Exclusion Synthesizer Workflow: explore -> calibrate -> config
 
-How to create a graded-puzzle config for a new (tau, n) target.
+How to create a graded-puzzle config for a new (`tau`, `n`) target in `pair_exclusion` (`T1.2`).
+
+> **Scope:** This workflow covers `pair_exclusion` (`T1.2`) graded-puzzle synthesis. For the other 7 Core Suite theories, use `python3 -m cspgen synthesize --theory <theory>` (see `python3 -m cspgen --schema` and [CLI Architecture](cli_architecture.md)). For N-unit composed DAGs, see [MacroDAG Guide](guides/macro_dag_guide.md); for stratified offline training batches, see [Training Dataset Guide](guides/training_dataset_guide.md).
 
 ---
 
 ## Step 1 -- Explore to find the L_min distribution
 
-Use the explore config pattern to sample across seeds without quality constraints:
+Use `python3 -m cspgen explore` (`tools/pair_exclusion/explore_lmin.py`) to sweep seeds without tighten/prune constraints, inspect the `L_min` distribution, and optionally write a suggested graded config into `configs/pair_exclusion/`:
+
+```bash
+python3 -m cspgen explore --tau 3 --n 15 --seeds 20 --write
+```
+
+An exploration config uses the standard nested envelope (`theory`, `meta`, `parameters`, `runtime`):
 
 ```json
 {
-  "tau": 3,
-  "n": 15,
-  "lmin": "9,15",
-  "npaths": "1,3000000",
-  "budget": 500
+  "theory": "pair_exclusion",
+  "meta": {
+    "target_tier": null,
+    "note": "Unconstrained exploration config; wide lmin/npaths window, no tighten or prune"
+  },
+  "parameters": {
+    "tau": 3,
+    "n": 15,
+    "lmin": [9, 15],
+    "npaths": [1, 3000000]
+  },
+  "runtime": {
+    "budget": 500
+  }
 }
 ```
 
-Run a spread of seeds via `python3 -m cspgen synthesize --theory pair_exclusion` and record `L_min` and `N_paths`:
+Four configs are pre-bundled in `configs/pair_exclusion/`:
+- `configs/pair_exclusion/explore_tau3_n15.json`
+- `configs/pair_exclusion/sa_tier_tau2_n9.json`
+- `configs/pair_exclusion/sa_tier_tau3_n9.json`
+- `configs/pair_exclusion/sa_tier_tau3_n15.json`
+
+To inspect individual seeds manually, pass `--config` or explicit flags to `python3 -m cspgen synthesize --theory pair_exclusion`:
 
 ```bash
-for seed in 1 5 10 15 20 25 30 50; do
-  result=$(python3 -m cspgen synthesize --theory pair_exclusion \
-    --tau 3 --n 15 --lmin 9,15 --npaths 1,3000000 --budget 500 --seed $seed 2>/dev/null)
-  lmin=$(echo "$result" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('L_min','?'))" 2>/dev/null)
-  npaths=$(echo "$result" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('N_paths','?'))" 2>/dev/null)
-  echo "seed=$seed  L_min=$lmin  N_paths=$npaths"
-done
+python3 -m cspgen synthesize --theory pair_exclusion \
+  --config configs/pair_exclusion/explore_tau3_n15.json --seed 10 --json
 ```
-
-*(You can also save parameters to a user-authored config JSON and pass `--config path/to/config.json`; `configs/pair_exclusion/` is not pre-bundled in the repository.)*
 
 **What to look for:**
 - The modal L_min value -- this is the natural complexity floor for this (tau, n).
@@ -60,13 +76,21 @@ Set `lmin` to a range centred on the modal value. Set `npaths` to the tier targe
 
 ```json
 {
-  "tau": 3,
-  "n": 15,
-  "lmin": "11,15",
-  "npaths": "1,6",
-  "budget": 1000,
-  "tighten": true,
-  "prune": true
+  "theory": "pair_exclusion",
+  "meta": {
+    "target_tier": "SA"
+  },
+  "parameters": {
+    "tau": 3,
+    "n": 15,
+    "lmin": [11, 15],
+    "npaths": [1, 6],
+    "tighten": true,
+    "prune": true
+  },
+  "runtime": {
+    "budget": 1000
+  }
 }
 ```
 
@@ -74,9 +98,9 @@ Set `lmin` to a range centred on the modal value. Set `npaths` to the tier targe
 
 | Parameter | Guideline |
 |---|---|
-| `lmin` | Modal L_min as lower bound; upper bound ~modal + 4 |
-| `npaths` | `"1,6"` for S-tier; `"1,64"` for S/A-tier; omit for any graded |
-| `budget` | 500 for quick tests; 1000 for reliable production runs |
+| `lmin` | Modal L_min as lower bound; upper bound ~modal + 4 (int or `[lo, hi]`) |
+| `npaths` | `[1, 6]` for S-tier; `[1, 64]` for S/A-tier; omit for any graded |
+| `budget` | 500 for quick tests; 1000 for reliable production runs (`runtime.budget`) |
 | `tighten` | Always true for graded configs -- reduces N_paths toward tier boundary |
 | `prune` | True when you want the sparsest equivalent puzzle (use with tighten) |
 
@@ -87,7 +111,7 @@ Set `lmin` to a range centred on the modal value. Set `npaths` to the tier targe
 Run the graded config with a seed identified in Step 1:
 
 ```bash
-python3 -m cspgen synthesize --theory pair_exclusion --config path/to/sa_tier_tau3_n15.json --seed 10
+python3 -m cspgen synthesize --theory pair_exclusion --config configs/pair_exclusion/sa_tier_tau3_n15.json --seed 10
 ```
 
 Check the `puzzle_grade` block in the output. A valid graded config should return `"tier": "S"` or `"tier": "A"` with `"rejection_reasons": []`.
@@ -117,6 +141,14 @@ Explore configs live alongside graded configs in the same directory. The `explor
 python3 -m cspgen synthesize --theory pair_exclusion --tau 3 --n 15   # synthesize one puzzle
 make catalog ARGS="4 5 6"                                             # build catalogs for n=4,5,6
 ```
+
+---
+
+## Additional synthesizer options & externalized catalogs
+
+- **Structural 8-vector synthesis (`tau=3`):** Pass `--from-vector k3,s12,s23,s13,p1,p2,p3,iso` to build and solve one exact canonical graph, or `--vector-sample` to enumerate non-deadlocked, non-split 8-vectors (mutually exclusive; no effect from `--workers`).
+- **Externalized large catalogs (`n=9`, `n=10`):** `annotated_n4.json`..`annotated_n8.json` are tracked under `catalogs/pair_exclusion/`. Larger `annotated_n9.json` and `annotated_n10.json` live in [cspgen/cspgen-datasets](https://github.com/cspgen/cspgen-datasets); fetch and SHA-256-verify them with `python3 -m tools.fetch_catalogs`. When an expected catalog for `n=4..10` is missing on disk, synthesis raises `FileNotFoundError` unless `--allow-catalog-fallback` is explicitly passed.
+- **Slack, deficit, and Gate 4 non-triviality cliffs:** Positive `slack`, multi-unit `deficit`, and `check_nontriviality=True` are Python API parameters on `generators.pair_exclusion.backward_synthesizer.synthesize_pair()` (used by `build-training-batch` and `synthesize-dag`). To verify Gate 4 cliffs on saved specs from the CLI, pass `--check-nontriviality` to `python3 -m cspgen verify` (or `synthesize-dag`).
 
 ---
 

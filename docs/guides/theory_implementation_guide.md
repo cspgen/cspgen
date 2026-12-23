@@ -8,7 +8,7 @@ See [Architecture](../architecture.md) for pipeline design and spec/interface co
 
 ## What a theory is
 
-A theory defines one family of constraint-satisfaction puzzles: what a valid state looks like, how to solve a puzzle (find L_min and N_paths), and what makes the UNSAT twin structurally UNSAT. The framework (`verifiers/gates.py`) is theory-agnostic - it calls your theory through the `TheoryBase` interface.
+A theory defines one family of constraint-satisfaction puzzles: what a valid state looks like, how to solve a puzzle (e.g., find `L_min` and `N_paths` in `pair_exclusion`, or a minimum cover, schedule, or truth assignment in other theories), and what makes the UNSAT twin structurally UNSAT. The framework (`verifiers/gates.py`) is theory-agnostic - it calls your theory through the `TheoryBase` interface.
 
 ---
 
@@ -66,6 +66,8 @@ docs/
 
 **Spec contract.** Every spec dict passed to `run_gates` must carry `'theory': 'your_theory'` as a framework-level key. This is how `load_theory()` (in `theories/base.py`) and the initial `'theory'` check know which module to load. All other required keys are theory-defined and checked via `solve_required_fields()` (§2i).
 
+**Wider repo wiring.** Step 1 covers solver/verifier scaffolding only. Full Core Suite integration also wires `theories/registry.py`, `theories/interlock_registry.py`, `theories/macro_dag_certified.py`, `theories/dedup.py`, `theories/unsat_grading.py`, `verifiers/rlvr_reward.py`, `prose/`, `cspgen/_manifest.py`, and `scripts/`. See [Pipeline Architecture](../architecture.md#adding-a-new-core-suite-theory) and [CLI Architecture](../cli_architecture.md#adding-a-new-theory----cli-wiring-checklist).
+
 ---
 
 **Which verifier pattern?** Before implementing `solve()`, consult the [Verifier Guide Decision Matrix](verifier_patterns_guide.md#decision-matrix) to determine whether your theory needs Pattern 1 (multi-solver consensus, where every solver independently proves SAT/UNSAT) or Pattern 2 (external candidate grader, where an external source provides candidates and the verifier grades them). The pattern determines the structure of `verifier.py` and what P6 [`solver-consensus`] compliance looks like for your theory.
@@ -74,7 +76,7 @@ docs/
 
 Your `solver.py` must subclass `TheoryBase` from `theories/base.py` and implement its ten core interface methods (plus the Gate 4 cliff interface for scalar-bounded theories and `_require_unit_deficit` for structural twins). Seven require an override in the solver pipeline; three have defaults (plus opt-in cliff defaults) and must be reviewed. Implement them in this order - each one gates the next.
 
-**Solver pipeline vs. prose pipeline.** The ten methods below are the solver pipeline - called by `run_gates`, gate tests, and the catalog builder. `TheoryBase` also declares prose/equivalence methods (`equivalence_check`, `format_template_vars`, `extractor_schema`, `diagnose`) for the prose pipeline (extraction, equivalence checking, prompt formatting). These raise `NotImplementedError` by default and are never called by `run_gates` or the solver tests. Implement `equivalence_check` (see §2k) when adding extraction equivalence tests or building the prose pipeline; leave the remaining prompt/extractor methods unimplemented until prose work begins.
+**Solver pipeline vs. prose pipeline.** The ten methods below are the solver pipeline - called by `run_gates`, gate tests, and the catalog builder. `TheoryBase` also declares prose/equivalence methods (`equivalence_check`, `extractor_schema`, `diagnose`, and the legacy `format_template_vars` stub) for the prose pipeline; live deterministic prose rendering uses `prose/renderers/<theory>.py` (registered in `prose/renderers/__init__.py`). These raise `NotImplementedError` by default and are never called by `run_gates` or the solver tests. Implement `equivalence_check` (see §2k) when adding extraction equivalence tests or building the prose pipeline; leave the remaining prompt/extractor methods unimplemented until prose work begins.
 
 ### 2a. `valid_state(spec, state) -> bool`
 

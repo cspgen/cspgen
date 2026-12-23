@@ -458,13 +458,17 @@ File names use the **invariant concept**, not the audit rule index. Rule numbers
 ```
 tests/adversarial/
 ├-- __init__.py
-├-- test_topological_soundness.py  # Cycle & path certs: continuity, simplicity, lookahead (R4 [internal-invariants])
-├-- test_candidate_contract.py     # Pattern 2 & cert helpers NEVER raise on malformed input (P5 [candidate-contract])
-├-- test_relational_integrity.py   # Bool trap, unhashable ingress/queries, sub-spec containers (R7 [boundary-validation])
-├-- test_presentation_safety.py    # Delimited joins (int IDs), unkeyed sorted() diffs (R6 [error-handling])
-├-- test_solver_consensus.py       # Metric sentinel preservation, modality gating, exhaustion (P6 [solver-consensus], R10 [multistate-propagation])
-├-- test_certificate_coercion.py   # Cert string enum validation, pipeline wiring (P7 [cert-coercion])
-└-- test_prose_cert_loop.py        # Training data leakage: ProseResult.to_training_pair contract (P8 [prose-cert-loop])
+├-- test_candidate_contract.py             # Pattern 2 & cert helpers NEVER raise on malformed input (P5 [candidate-contract])
+├-- test_certificate_coercion.py           # Cert string enum validation, pipeline wiring (P7 [cert-coercion])
+├-- test_cliff_soundness_properties.py     # Seeded Gate 4 cliff-soundness properties across 5 scalar-bounded theories (R4 [internal-invariants], R7 [boundary-validation], R12 [audit-searchability])
+├-- test_forced_uniqueness_verification.py # Forced-variable uniqueness verification in T3.1 & T3.2 verifiers (R4 [internal-invariants], R7 [boundary-validation], P5 [candidate-contract], P6 [solver-consensus])
+├-- test_macro_dag_adversarial.py          # Adversarial & hygiene regressions for extended MacroDAG topologies
+├-- test_presentation_safety.py            # Delimited joins (int IDs), unkeyed sorted() diffs (R6 [error-handling])
+├-- test_prose_cert_loop.py                # Training data leakage: CascadeResult.to_training_pair contract (P8 [prose-cert-loop])
+├-- test_relational_integrity.py           # Bool trap, unhashable ingress/queries, sub-spec containers (R7 [boundary-validation])
+├-- test_slack_deficit_adversarial.py      # Triviality-cliff off-by-one, split-cover, multi-deficit, MacroDAG sink calibration (R4 [internal-invariants], R7 [boundary-validation], P6 [solver-consensus])
+├-- test_solver_consensus.py               # Metric sentinel preservation, modality gating, exhaustion (P6 [solver-consensus], R10 [multistate-propagation])
+└-- test_topological_soundness.py          # Cycle & path certs: continuity, simplicity, lookahead (R4 [internal-invariants])
 ```
 
 ### 5.3 When to write an adversarial test (vs. a standard test)
