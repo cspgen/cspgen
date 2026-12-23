@@ -2077,6 +2077,7 @@ def _verify_oracles(
     oracles_verified = 0
     oracles_failed = 0
     oracles_skipped = 0
+    unexpected_oracle_skips = 0
 
     for entry in entries:
         if entry.spec is not None:
@@ -2122,15 +2123,18 @@ def _verify_oracles(
                 )
         else:
             oracles_skipped += 1
+            # SFT exports intentionally omit the metadata needed for scoring.
+            if entry.record_format != "sft_chat":
+                unexpected_oracle_skips += 1
 
-    if oracles_skipped > 0:
+    if unexpected_oracle_skips > 0:
         _add_finding(
             findings,
             "warning",
             "oracle_response_missing",
             "<dataset>",
-            f"{oracles_skipped} record(s) lacked oracle_response and were skipped during oracle scoring.",
-            oracles_skipped=oracles_skipped,
+            f"{unexpected_oracle_skips} record(s) lacked oracle_response and were skipped during oracle scoring.",
+            oracles_skipped=unexpected_oracle_skips,
         )
 
     return {
