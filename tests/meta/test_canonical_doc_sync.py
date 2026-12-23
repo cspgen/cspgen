@@ -190,3 +190,117 @@ def test_relative_markdown_links_resolve(doc_path: Path) -> None:
     assert not broken, (
         f"{doc_path.relative_to(_REPO_ROOT)} has broken relative link(s): {broken}"
     )
+
+
+_KNOWN_TOP_LEVEL_DIRS = frozenset({
+    "cspgen",
+    "theories",
+    "generators",
+    "verifiers",
+    "prose",
+    "scripts",
+    "tools",
+    "catalogs",
+    "specs",
+    "schemas",
+    "configs",
+    "generated",
+    "docs",
+    "tests",
+})
+_REPO_DIR_RE = re.compile(r"^[a-z][a-z0-9_.-]*(?:/[a-zA-Z0-9_.-]+)*/$")
+_REPO_FILE_RE = re.compile(
+    r"^[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)+\.(?:py|json|md|toml|txt|yml|yaml)$"
+)
+_REPO_GLOB_OR_PLACEHOLDER_RE = re.compile(
+    r"^[a-z][a-z0-9_.-]*(?:/[a-zA-Z0-9_.*?<>-]+)+/?$"
+)
+
+
+def _extract_backticked_repo_paths(markdown_text: str) -> list[str]:
+    """Extract unique inline-backticked repo-relative path tokens."""
+    stripped = _FENCED_CODE_RE.sub("", markdown_text)
+    seen: set[str] = set()
+    candidates: list[str] = []
+    for match in _INLINE_CODE_RE.finditer(stripped):
+        token = match.group(0)[1:-1].strip()
+        if not token or token in seen:
+            continue
+        if any(ch.isspace() for ch in token):
+            continue
+        if any(bad in token for bad in ("://", "=", "|", "(", ")", ",")):
+            continue
+        if token.startswith(("-", ".")):
+            continue
+        is_dir = _REPO_DIR_RE.fullmatch(token) is not None
+        is_file = _REPO_FILE_RE.fullmatch(token) is not None
+        is_glob_or_placeholder = (
+            ("<" in token or "*" in token)
+            and _REPO_GLOB_OR_PLACEHOLDER_RE.fullmatch(token) is not None
+        )
+        is_extless_nested = (
+            "/" in token
+            and "<" not in token
+            and "*" not in token
+            and token.split("/", 1)[0] in _KNOWN_TOP_LEVEL_DIRS
+        )
+        if is_dir or is_file or is_glob_or_placeholder or is_extless_nested:
+            seen.add(token)
+            candidates.append(token)
+    return candidates
+
+
+def _find_missing_repo_paths(
+    markdown_text: str, repo_root: Path
+) -> tuple[list[str], list[str]]:
+    """Return (checked_paths, missing_paths) for backticked paths in markdown."""
+    checked = _extract_backticked_repo_paths(markdown_text)
+    missing: list[str] = []
+    for token in checked:
+        if "<" in token:
+            parts = token.rstrip("/").split("/")
+            prefix_parts: list[str] = []
+            for part in parts:
+                if "<" in part:
+                    break
+                prefix_parts.append(part)
+            if not prefix_parts or not (repo_root / Path(*prefix_parts)).is_dir():
+                missing.append(token)
+        elif "*" in token:
+            if not any(repo_root.glob(token)):
+                missing.append(token)
+        elif token.endswith("/"):
+            if not (repo_root / token.rstrip("/")).is_dir():
+                missing.append(token)
+        elif _REPO_FILE_RE.fullmatch(token) is not None:
+            if not (repo_root / token).is_file():
+                missing.append(token)
+        else:
+            if not (repo_root / token).exists():
+                missing.append(token)
+    return checked, missing
+
+
+def test_architecture_doc_backticked_paths_exist() -> None:
+    """Backticked repo paths in docs/architecture.md must exist on disk."""
+    arch_path = _REPO_ROOT / "docs" / "architecture.md"
+    checked, missing = _find_missing_repo_paths(
+        arch_path.read_text(encoding="utf-8"), _REPO_ROOT
+    )
+    assert len(checked) >= 15, f"Expected >= 15 checked paths, got {len(checked)}"
+    assert not missing, f"docs/architecture.md references missing repo path(s): {missing}"
+
+
+def test_architecture_path_guard_catches_phantom_paths() -> None:
+    """Path drift guard must catch phantom dirs, files, placeholders, and globs."""
+    sample = (
+        "Phantom `interlocks/`, `theories/phantom.py`, "
+        "`interlocks/<adapter>/`, and `interlocks/*.py`."
+    )
+    _, missing = _find_missing_repo_paths(sample, _REPO_ROOT)
+    assert missing == [
+        "interlocks/",
+        "theories/phantom.py",
+        "interlocks/<adapter>/",
+        "interlocks/*.py",
+    ]
