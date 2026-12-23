@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from prose.template_render import render_deterministic
 from scripts.eval.run_receiver_pilot import (
     EvalItem,
     build_oracle_response,
+    build_receiver_prompt,
     grade_response,
     load_canonical_suite,
     load_eval_item,
@@ -22,9 +24,11 @@ from scripts.eval.run_receiver_pilot import (
 from theories.base import load_theory
 from theories.pair_exclusion.prefilter import build_predation_graph, compute_tau
 from theories.unsat_grading import (
+    ALCUIN_DEADLOCK_CERT_SCHEMA_HINT,
     UNSAT_CERT_SCHEMA_HINTS,
     extract_oracle_unsat_certificate,
     supports_unsat_certificate,
+    translate_unsat_certificate,
     verify_unsat_certificate,
 )
 
@@ -959,3 +963,358 @@ def test_dump_prompts_and_responses_file_round_trip_with_require_unsat_cert(
     assert report["summary"]["overall"]["total_trials"] == 60
     assert report["summary"]["overall"]["passed_trials"] == 60
     assert report["summary"]["overall"]["pass_rate"] == pytest.approx(1.0)
+
+
+# ---------------------------------------------------------------------------
+# 5. Opt-in Alcuin deadlock UNSAT certificates (Issue #10)
+# ---------------------------------------------------------------------------
+
+
+def _alcuin_k13_spec(capacity: int = 1) -> dict[str, Any]:
+    return {
+        "theory": "pair_exclusion",
+        "objects": ["Farmer", "A", "B", "C", "D"],
+        "escort": "Farmer",
+        "start": {"Farmer": "L", "A": "L", "B": "L", "C": "L", "D": "L"},
+        "goal": {"Farmer": "R", "A": "R", "B": "R", "C": "R", "D": "R"},
+        "predation": [["A", "B"], ["A", "C"], ["A", "D"]],
+        "capacity": capacity,
+    }
+
+
+def _alcuin_tau2_spec(capacity: int = 2) -> dict[str, Any]:
+    # From annotated_n7.json (graph6=F?BvO, tau=2, deadlocked at capacity=2)
+    objects = ["Farmer", "A", "B", "C", "D", "F", "G", "H"]
+    return {
+        "theory": "pair_exclusion",
+        "objects": objects,
+        "escort": "Farmer",
+        "start": {o: "L" for o in objects},
+        "goal": {o: "R" for o in objects},
+        "predation": [
+            ["A", "G"],
+            ["A", "H"],
+            ["B", "G"],
+            ["B", "H"],
+            ["C", "G"],
+            ["C", "H"],
+            ["D", "G"],
+            ["F", "H"],
+        ],
+        "capacity": capacity,
+    }
+
+
+@pytest.mark.parametrize("spec_fn", [_alcuin_k13_spec, _alcuin_tau2_spec])
+@pytest.mark.parametrize("themed", [False, True])
+def test_alcuin_deadlock_default_vs_opt_in_parity(
+    spec_fn: Any,
+    themed: bool,
+) -> None:
+    spec = spec_fn()
+    name_map = (
+        {obj: f"themed_{obj}" for obj in spec["objects"]} if themed else {}
+    )
+    item = EvalItem(
+        item_id=f"alcuin_{spec['capacity']}_{themed}",
+        kind="single_theory",
+        theory="pair_exclusion",
+        level=0,
+        prose=render_deterministic(spec, L0_PRESET, "pair_exclusion"),
+        spec=spec,
+        expected_sat=False,
+        name_map=name_map,
+    )
+
+    assert supports_unsat_certificate("pair_exclusion", spec) is False
+    assert (
+        supports_unsat_certificate(
+            "pair_exclusion", spec, alcuin_deadlock_cert=True
+        )
+        is True
+    )
+
+    default_prompt = build_receiver_prompt(item, require_unsat_cert=True)
+    opt_in_prompt = build_receiver_prompt(
+        item, require_unsat_cert=True, alcuin_deadlock_cert=True
+    )
+    assert UNSAT_CERT_SCHEMA_HINTS["pair_exclusion"] in default_prompt
+    assert "csorba_bipartite_mincut" not in default_prompt
+    assert ALCUIN_DEADLOCK_CERT_SCHEMA_HINT in opt_in_prompt
+
+    # Default mode: null cert passes as out_of_scope; Alcuin cert is rejected.
+    null_payload = json.dumps(
+        {"sat": False, "witness": None, "unsat_certificate": None}
+    )
+    default_null = grade_response(item, null_payload, require_unsat_cert=True)
+    assert default_null.passed is True
+    assert default_null.unsat_cert_status == "out_of_scope"
+
+    default_oracle = build_oracle_response(item, require_unsat_cert=True)
+    assert json.loads(default_oracle)["unsat_certificate"] is None
+
+    opt_in_oracle = build_oracle_response(
+        item, require_unsat_cert=True, alcuin_deadlock_cert=True
+    )
+    opt_in_oracle_cert = json.loads(opt_in_oracle)["unsat_certificate"]
+    assert isinstance(opt_in_oracle_cert, dict)
+    assert opt_in_oracle_cert["algorithm"] == "csorba_bipartite_mincut"
+
+    default_with_alcuin = grade_response(item, opt_in_oracle, require_unsat_cert=True)
+    assert default_with_alcuin.passed is False
+    assert default_with_alcuin.unsat_cert_status == "failed"
+
+    # Opt-in mode: null/missing fails; oracle cert verifies.
+    opt_in_null = grade_response(
+        item, null_payload, require_unsat_cert=True, alcuin_deadlock_cert=True
+    )
+    assert opt_in_null.passed is False
+    assert opt_in_null.reason == "missing_unsat_certificate"
+    assert opt_in_null.unsat_cert_status == "failed"
+
+    opt_in_grade = grade_response(
+        item, opt_in_oracle, require_unsat_cert=True, alcuin_deadlock_cert=True
+    )
+    assert opt_in_grade.passed is True
+    assert opt_in_grade.reason is None
+    assert opt_in_grade.unsat_cert_status == "verified"
+
+
+def test_alcuin_deadlock_tamper_forgery_and_soundness_guards() -> None:
+    spec = _alcuin_tau2_spec()
+    cert = extract_oracle_unsat_certificate(
+        "pair_exclusion", spec, alcuin_deadlock_cert=True
+    )
+    assert cert is not None
+    assert (
+        verify_unsat_certificate(
+            "pair_exclusion", spec, cert, alcuin_deadlock_cert=True
+        )
+        == (True, None)
+    )
+
+    # Empty cert and hybrid matching + Alcuin cert
+    assert verify_unsat_certificate(
+        "pair_exclusion", spec, {}, alcuin_deadlock_cert=True
+    ) == (False, "missing_alcuin_deadlock_certificate")
+
+    hybrid = copy.deepcopy(cert)
+    hybrid["matching"] = [["A", "G"], ["B", "H"]]
+    assert verify_unsat_certificate(
+        "pair_exclusion", spec, hybrid, alcuin_deadlock_cert=True
+    ) == (False, "ambiguous_pair_exclusion_certificate")
+
+    # Malformed non-dict inputs never raise
+    for bad_cert in (None, [], "bad", 42, True):
+        assert verify_unsat_certificate(
+            "pair_exclusion", spec, bad_cert, alcuin_deadlock_cert=True
+        ) == (False, "invalid_unsat_certificate_type")
+
+    # Tampered top-level and pair-certificate fields
+    bad_alg = copy.deepcopy(cert)
+    bad_alg["algorithm"] = "bogus"
+    bad_tau = copy.deepcopy(cert)
+    bad_tau["tau"] = 1
+    bad_tau_bool = copy.deepcopy(cert)
+    bad_tau_bool["tau"] = True
+    bad_threshold = copy.deepcopy(cert)
+    bad_threshold["threshold"] = 4
+    bad_mvc = copy.deepcopy(cert)
+    bad_mvc["unique_mvc"] = ["Farmer", bad_mvc["unique_mvc"][1]]
+    dropped_pair = copy.deepcopy(cert)
+    dropped_pair["pair_certificates"] = dropped_pair["pair_certificates"][:-1]
+    dup_pair = copy.deepcopy(cert)
+    dup_pair["pair_certificates"][1] = copy.deepcopy(dup_pair["pair_certificates"][0])
+    low_flow = copy.deepcopy(cert)
+    low_flow["pair_certificates"][0]["flow_value"] -= 1
+    cap_violation = copy.deepcopy(cert)
+    cap_violation["pair_certificates"][0]["flow_edges"][0][2] += 10
+    conservation_violation = copy.deepcopy(cert)
+    conservation_violation["pair_certificates"][0]["flow_edges"] = (
+        conservation_violation["pair_certificates"][0]["flow_edges"][:-1]
+    )
+    escort_y1 = copy.deepcopy(cert)
+    escort_y1["pair_certificates"][0]["y1"] = "Farmer"
+    unknown_y2 = copy.deepcopy(cert)
+    unknown_y2["pair_certificates"][0]["y2"] = "Ghost"
+    bad_terminal_payload = copy.deepcopy(cert)
+    for edge in bad_terminal_payload["pair_certificates"][0]["flow_edges"]:
+        if edge[0][0] == "__S__":
+            edge[0][1] = "A"
+            break
+    bad_role = copy.deepcopy(cert)
+    bad_role["pair_certificates"][0]["flow_edges"][0][0][0] = "Z"
+
+    for tampered in (
+        bad_alg,
+        bad_tau,
+        bad_tau_bool,
+        bad_threshold,
+        bad_mvc,
+        dropped_pair,
+        dup_pair,
+        low_flow,
+        cap_violation,
+        conservation_violation,
+        escort_y1,
+        unknown_y2,
+        bad_terminal_payload,
+        bad_role,
+    ):
+        ok, err = verify_unsat_certificate(
+            "pair_exclusion", spec, tampered, alcuin_deadlock_cert=True
+        )
+        assert ok is False
+        assert err == "invalid_alcuin_deadlock_certificate"
+
+    # Soundness guards: capacity > tau (SAT), non-standard boundary, K_{1,2} (SAT at tau), Koenig (capacity < tau)
+    sat_high_cap = _alcuin_tau2_spec(capacity=3)
+    assert supports_unsat_certificate(
+        "pair_exclusion", sat_high_cap, alcuin_deadlock_cert=True
+    ) is False
+    assert verify_unsat_certificate(
+        "pair_exclusion", sat_high_cap, cert, alcuin_deadlock_cert=True
+    ) == (False, "alcuin_deadlock_cert_not_applicable")
+
+    non_std_boundary = _alcuin_tau2_spec(capacity=2)
+    non_std_boundary["start"]["A"] = "R"
+    assert supports_unsat_certificate(
+        "pair_exclusion", non_std_boundary, alcuin_deadlock_cert=True
+    ) is False
+    assert verify_unsat_certificate(
+        "pair_exclusion", non_std_boundary, cert, alcuin_deadlock_cert=True
+    ) == (False, "alcuin_deadlock_cert_not_applicable")
+
+    k12_sat = {
+        "theory": "pair_exclusion",
+        "objects": ["Farmer", "A", "B", "C"],
+        "escort": "Farmer",
+        "start": {"Farmer": "L", "A": "L", "B": "L", "C": "L"},
+        "goal": {"Farmer": "R", "A": "R", "B": "R", "C": "R"},
+        "predation": [["A", "B"], ["A", "C"]],
+        "capacity": 1,
+    }
+    assert supports_unsat_certificate(
+        "pair_exclusion", k12_sat, alcuin_deadlock_cert=True
+    ) is False
+    assert (
+        extract_oracle_unsat_certificate(
+            "pair_exclusion", k12_sat, alcuin_deadlock_cert=True
+        )
+        is None
+    )
+
+    koenig_spec = _alcuin_tau2_spec(capacity=1)
+    assert verify_unsat_certificate(
+        "pair_exclusion", koenig_spec, cert, alcuin_deadlock_cert=True
+    ) == (False, "alcuin_deadlock_cert_not_applicable")
+    koenig_cert = extract_oracle_unsat_certificate(
+        "pair_exclusion", koenig_spec, alcuin_deadlock_cert=True
+    )
+    assert koenig_cert is not None and "matching" in koenig_cert
+    assert verify_unsat_certificate(
+        "pair_exclusion", koenig_spec, koenig_cert, alcuin_deadlock_cert=True
+    ) == (True, None)
+
+    # Non-mutation check on translate_unsat_certificate
+    original = copy.deepcopy(cert)
+    mapping = {obj: f"renamed_{obj}" for obj in spec["objects"]}
+    translated, err = translate_unsat_certificate(
+        "pair_exclusion", cert, mapping, strict_keys=True
+    )
+    assert err is None and translated is not None
+    assert cert == original
+    assert translated["unique_mvc"] != cert["unique_mvc"]
+    # Invalid terminal payload and unknown role rejected cleanly during translation
+    assert translate_unsat_certificate(
+        "pair_exclusion", bad_terminal_payload, mapping, strict_keys=True
+    ) == (None, "invalid_unsat_certificate_type")
+    assert translate_unsat_certificate(
+        "pair_exclusion", bad_role, mapping, strict_keys=True
+    ) == (None, "invalid_unsat_certificate_type")
+
+
+def test_alcuin_deadlock_bundled_catalog_parity() -> None:
+    catalog_dir = _REPO_ROOT / "catalogs" / "pair_exclusion"
+    deadlocked_checked = 0
+    solvable_checked = 0
+    for n in range(4, 9):
+        entries = json.loads((catalog_dir / f"annotated_n{n}.json").read_text(encoding="utf-8"))
+        for entry in entries:
+            tau = entry["tau"]
+            if tau < 1:
+                continue
+            nodes = sorted({v for edge in entry["predation"] for v in edge})
+            objects = ["Farmer", *nodes]
+            spec = {
+                "theory": "pair_exclusion",
+                "objects": objects,
+                "escort": "Farmer",
+                "start": {o: "L" for o in objects},
+                "goal": {o: "R" for o in objects},
+                "predation": entry["predation"],
+                "capacity": tau,
+            }
+            if entry["solvable_at_tau"]:
+                solvable_checked += 1
+                assert supports_unsat_certificate(
+                    "pair_exclusion", spec, alcuin_deadlock_cert=True
+                ) is False
+                assert (
+                    extract_oracle_unsat_certificate(
+                        "pair_exclusion", spec, alcuin_deadlock_cert=True
+                    )
+                    is None
+                )
+            else:
+                deadlocked_checked += 1
+                assert supports_unsat_certificate(
+                    "pair_exclusion", spec, alcuin_deadlock_cert=True
+                ) is True
+                cert = extract_oracle_unsat_certificate(
+                    "pair_exclusion", spec, alcuin_deadlock_cert=True
+                )
+                assert cert is not None
+                assert verify_unsat_certificate(
+                    "pair_exclusion", spec, cert, alcuin_deadlock_cert=True
+                ) == (True, None)
+    assert deadlocked_checked == 26
+    assert solvable_checked == 415
+
+
+def test_eval_pilot_cli_alcuin_deadlock_cert_flag(tmp_path: Path) -> None:
+    spec_path = tmp_path / "alcuin_k13.json"
+    prompts_path = tmp_path / "prompts.json"
+    report_path = tmp_path / "report.json"
+    spec_path.write_text(json.dumps(_alcuin_k13_spec()), encoding="utf-8")
+
+    assert (
+        main([
+            str(spec_path),
+            "--require-unsat-cert",
+            "--alcuin-deadlock-cert",
+            "--dump-prompts",
+            str(prompts_path),
+        ])
+        == 0
+    )
+    prompts = json.loads(prompts_path.read_text(encoding="utf-8"))
+    assert len(prompts) == 1
+    assert "csorba_bipartite_mincut" in prompts[0]["prompt"]
+
+    assert (
+        main([
+            str(spec_path),
+            "--oracle",
+            "--require-unsat-cert",
+            "--alcuin-deadlock-cert",
+            "--output",
+            str(report_path),
+        ])
+        == 0
+    )
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["require_unsat_cert"] is True
+    assert report["alcuin_deadlock_cert"] is True
+    assert report["summary"]["overall"]["passed_trials"] == 1
+    assert report["trials"][0]["unsat_cert_status"] == "verified"

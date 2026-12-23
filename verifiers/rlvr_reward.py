@@ -20,11 +20,11 @@ from theories.base import SolveResult, load_theory
 from theories.macro_dag import _unit_id_from_slug
 from theories.macro_dag_certified import CertifiedMacroDAGSpec
 from theories.unsat_grading import (
-    UNSAT_CERT_SCHEMA_HINTS,
     extract_oracle_unsat_certificate,
     required_upstream_sat_units,
     supports_unsat_certificate,
     translate_unsat_certificate,
+    unsat_cert_schema_hint,
     verify_unsat_certificate,
 )
 
@@ -273,6 +273,7 @@ def _build_single_theory_prompt(
     *,
     require_unsat_cert: bool,
     prompt_style: str = "json_only",
+    alcuin_deadlock_cert: bool = False,
 ) -> str:
     hint = _WITNESS_SCHEMA_HINTS.get(item.theory, "{...}")
     if not require_unsat_cert:
@@ -288,7 +289,9 @@ def _build_single_theory_prompt(
             "NOT a bare JSON list.\n\n"
             f"Problem:\n{item.prose}"
         )
-    unsat_hint = UNSAT_CERT_SCHEMA_HINTS.get(item.theory, "{...}")
+    unsat_hint = unsat_cert_schema_hint(
+        item.theory, alcuin_deadlock_cert=alcuin_deadlock_cert
+    )
     instr = _json_instruction_line('"sat", "witness", and "unsat_certificate"', prompt_style)
     return (
         "Solve the problem described below.\n"
@@ -310,6 +313,7 @@ def _build_macro_dag_prompt(
     diagnostic_trace: bool,
     require_unsat_cert: bool,
     prompt_style: str = "json_only",
+    alcuin_deadlock_cert: bool = False,
 ) -> str:
     unit_lines = [
         f"- {uid} ({item.unit_theories[uid]}): "
@@ -358,7 +362,7 @@ def _build_macro_dag_prompt(
 
     unit_unsat_lines = [
         f"- {uid} ({item.unit_theories[uid]}): "
-        f"{UNSAT_CERT_SCHEMA_HINTS.get(item.unit_theories[uid], '{...}')}"
+        f"{unsat_cert_schema_hint(item.unit_theories[uid], alcuin_deadlock_cert=alcuin_deadlock_cert)}"
         for uid in item.unit_order
     ]
     if not diagnostic_trace:
@@ -418,6 +422,7 @@ def build_receiver_prompt(
     diagnostic_trace: bool = False,
     require_unsat_cert: bool = False,
     prompt_style: str = "json_only",
+    alcuin_deadlock_cert: bool = False,
 ) -> str:
     """Build a zero-hint receiver evaluation prompt requesting a formal SAT/witness JSON."""
     _validate_prompt_style(prompt_style)
@@ -426,12 +431,14 @@ def build_receiver_prompt(
             item,
             require_unsat_cert=require_unsat_cert,
             prompt_style=prompt_style,
+            alcuin_deadlock_cert=alcuin_deadlock_cert,
         )
     return _build_macro_dag_prompt(
         item,
         diagnostic_trace=diagnostic_trace,
         require_unsat_cert=require_unsat_cert,
         prompt_style=prompt_style,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
 
 
@@ -690,9 +697,12 @@ def _grade_unit_unsat_cert(
     raw_cert: object,
     *,
     name_map: dict[str, str] | None = None,
+    alcuin_deadlock_cert: bool = False,
 ) -> tuple[bool, str | None, str]:
     """Validate, optionally de-theme, and verify an UNSAT certificate."""
-    supported = supports_unsat_certificate(theory_name, unit_spec)
+    supported = supports_unsat_certificate(
+        theory_name, unit_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
+    )
     if raw_cert is None:
         if not supported:
             return True, None, "out_of_scope"
@@ -708,7 +718,12 @@ def _grade_unit_unsat_cert(
         if trans_err is not None or translated is None:
             return False, trans_err or "invalid_unsat_certificate_type", "failed"
         cert = translated
-    ok, err = verify_unsat_certificate(theory_name, unit_spec, cert)
+    ok, err = verify_unsat_certificate(
+        theory_name,
+        unit_spec,
+        cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
+    )
     if not ok:
         return False, err or "unsat_cert_rejected", "failed"
     return True, None, "verified"
@@ -719,6 +734,7 @@ def grade_single_theory_response(
     raw_text: str,
     *,
     require_unsat_cert: bool = False,
+    alcuin_deadlock_cert: bool = False,
 ) -> GradeResult:
     """Grade a single-theory receiver response using Core Suite validate_witness()."""
     try:
@@ -739,6 +755,7 @@ def grade_single_theory_response(
             item.spec,
             parsed.get("unsat_certificate"),
             name_map=item.name_map,
+            alcuin_deadlock_cert=alcuin_deadlock_cert,
         )
         return GradeResult(
             passed=ok,
@@ -963,7 +980,12 @@ def _grade_macro_dag_unsat_upstream(
     )
 
 
-def _grade_macro_dag_unsat(item: EvalItem, parsed: dict[str, Any]) -> GradeResult:
+def _grade_macro_dag_unsat(
+    item: EvalItem,
+    parsed: dict[str, Any],
+    *,
+    alcuin_deadlock_cert: bool = False,
+) -> GradeResult:
     expected_unit_sat = _expected_unit_sat_map(item)
     unsat_units = [u for u in item.unit_order if not expected_unit_sat[u]]
     if len(unsat_units) != 1:
@@ -996,6 +1018,7 @@ def _grade_macro_dag_unsat(item: EvalItem, parsed: dict[str, Any]) -> GradeResul
         item.spec["unit_specs"][expected_unsat_uid],
         parsed.get("unsat_certificate"),
         name_map=item.unit_name_maps.get(expected_unsat_uid),
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
     unit_results[expected_unsat_uid] = cert_ok
     if not cert_ok:
@@ -1050,6 +1073,7 @@ def grade_macro_dag_response(
     *,
     diagnostic_trace: bool = False,
     require_unsat_cert: bool = False,
+    alcuin_deadlock_cert: bool = False,
 ) -> GradeResult:
     """Grade a MacroDAG receiver response across every unit using Core Suite replay validators."""
     parsed: dict[str, Any] | None = None
@@ -1075,7 +1099,9 @@ def grade_macro_dag_response(
                 unit_results={uid: True for uid in item.unit_order},
             )
         else:
-            result = _grade_macro_dag_unsat(item, parsed)
+            result = _grade_macro_dag_unsat(
+                item, parsed, alcuin_deadlock_cert=alcuin_deadlock_cert
+            )
     else:
         result = _grade_macro_dag_sat_units(item, parsed)
 
@@ -1090,6 +1116,7 @@ def grade_response(
     *,
     diagnostic_trace: bool = False,
     require_unsat_cert: bool = False,
+    alcuin_deadlock_cert: bool = False,
 ) -> GradeResult:
     """Dispatch deterministic grading for single-theory or MacroDAG receiver outputs."""
     if item.kind == "macro_dag":
@@ -1098,11 +1125,13 @@ def grade_response(
             raw_text,
             diagnostic_trace=diagnostic_trace,
             require_unsat_cert=require_unsat_cert,
+            alcuin_deadlock_cert=alcuin_deadlock_cert,
         )
     return grade_single_theory_response(
         item,
         raw_text,
         require_unsat_cert=require_unsat_cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
 
 
@@ -1139,12 +1168,21 @@ def _solve_and_translate_unit_witness(item: EvalItem, uid: str) -> dict[str, Any
     return _serialize_model_for_json(theory_name, model)
 
 
-def _build_single_theory_oracle(item: EvalItem, *, require_unsat_cert: bool) -> str:
+def _build_single_theory_oracle(
+    item: EvalItem,
+    *,
+    require_unsat_cert: bool,
+    alcuin_deadlock_cert: bool = False,
+) -> str:
     if not item.expected_sat:
         if not require_unsat_cert:
             return json.dumps({"sat": False, "witness": None}, ensure_ascii=True)
         with _SOLVE_LOCK:
-            cert = extract_oracle_unsat_certificate(item.theory, item.spec)
+            cert = extract_oracle_unsat_certificate(
+                item.theory,
+                item.spec,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
+            )
         if item.name_map and cert is not None:
             translated_cert, err = translate_unsat_certificate(
                 item.theory, cert, item.name_map, strict_keys=False
@@ -1186,6 +1224,7 @@ def _build_macro_dag_oracle(
     *,
     diagnostic_trace: bool,
     require_unsat_cert: bool,
+    alcuin_deadlock_cert: bool = False,
 ) -> str:
     if diagnostic_trace:
         from prose.macro_dag_render import resolve_macro_dag_bridge_values
@@ -1216,6 +1255,7 @@ def _build_macro_dag_oracle(
                 item.unit_theories[unsat_uid],
                 item.spec["unit_specs"][unsat_uid],
                 formal_record=formal_record,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
             )
         unit_map = item.unit_name_maps.get(unsat_uid, {})
         if unit_map and cert is not None:
@@ -1260,14 +1300,20 @@ def build_oracle_response(
     *,
     diagnostic_trace: bool = False,
     require_unsat_cert: bool = False,
+    alcuin_deadlock_cert: bool = False,
 ) -> str:
     """Produce a ground-truth receiver JSON response using Core Suite solvers."""
     if item.kind == "single_theory":
-        return _build_single_theory_oracle(item, require_unsat_cert=require_unsat_cert)
+        return _build_single_theory_oracle(
+            item,
+            require_unsat_cert=require_unsat_cert,
+            alcuin_deadlock_cert=alcuin_deadlock_cert,
+        )
     return _build_macro_dag_oracle(
         item,
         diagnostic_trace=diagnostic_trace,
         require_unsat_cert=require_unsat_cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
 
 
@@ -1508,6 +1554,23 @@ def _record_to_eval_item(
     )
 
 
+def _record_involves_pair_exclusion(record: dict[str, Any]) -> bool:
+    if record.get("theory") == "pair_exclusion":
+        return True
+    unit_theories = record.get("unit_theories")
+    if isinstance(unit_theories, dict) and "pair_exclusion" in unit_theories.values():
+        return True
+    spec = record.get("spec")
+    if isinstance(spec, dict):
+        unit_specs = spec.get("unit_specs")
+        if isinstance(unit_specs, dict) and any(
+            isinstance(u, dict) and u.get("theory") == "pair_exclusion"
+            for u in unit_specs.values()
+        ):
+            return True
+    return False
+
+
 def _is_cached_prompt_compatible(
     record: dict[str, Any],
     cached_prompt: str,
@@ -1515,6 +1578,7 @@ def _is_cached_prompt_compatible(
     require_unsat_cert: bool,
     diagnostic_trace: bool,
     prompt_style: str = "json_only",
+    alcuin_deadlock_cert: bool = False,
 ) -> bool:
     _validate_prompt_style(prompt_style)
     rec_style = record.get("prompt_style")
@@ -1528,6 +1592,9 @@ def _is_cached_prompt_compatible(
     rec_req = record.get("require_unsat_cert")
     if type(rec_req) is bool and rec_req != require_unsat_cert:
         return False
+    rec_alcuin = record.get("alcuin_deadlock_cert")
+    if type(rec_alcuin) is bool and rec_alcuin != alcuin_deadlock_cert:
+        return False
     rec_diag = record.get("diagnostic_trace")
     if type(rec_diag) is bool and rec_diag != diagnostic_trace:
         return False
@@ -1535,6 +1602,9 @@ def _is_cached_prompt_compatible(
     has_unsat_marker = '"unsat_certificate"' in cached_prompt
     if has_unsat_marker != require_unsat_cert:
         return False
+    if require_unsat_cert and _record_involves_pair_exclusion(record):
+        if ("csorba_bipartite_mincut" in cached_prompt) != alcuin_deadlock_cert:
+            return False
 
     spec = record.get("spec")
     is_macro_dag = (
@@ -1562,6 +1632,7 @@ def format_training_prompt(
     require_unsat_cert: bool = True,
     diagnostic_trace: bool = False,
     prompt_style: str = "json_only",
+    alcuin_deadlock_cert: bool = False,
 ) -> str:
     """Format a receiver training prompt from a record or EvalItem."""
     _validate_prompt_style(prompt_style)
@@ -1576,6 +1647,7 @@ def format_training_prompt(
                 require_unsat_cert=require_unsat_cert,
                 diagnostic_trace=diagnostic_trace,
                 prompt_style=prompt_style,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
             )
         ):
             return cached_prompt
@@ -1586,6 +1658,7 @@ def format_training_prompt(
         diagnostic_trace=diagnostic_trace,
         require_unsat_cert=require_unsat_cert,
         prompt_style=prompt_style,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
 
 
@@ -1623,6 +1696,8 @@ def _compute_macro_dag_unsat_fraction(
     item: EvalItem,
     parsed: dict[str, Any] | None,
     grade: GradeResult,
+    *,
+    alcuin_deadlock_cert: bool = False,
 ) -> float:
     reason = grade.reason or ""
     if reason in _ANTI_GAMING_REASONS or reason.startswith("unit_unsat_cert_failed:"):
@@ -1658,6 +1733,7 @@ def _compute_macro_dag_unsat_fraction(
     cert_verified = supports_unsat_certificate(
         item.unit_theories[expected_unsat_uid],
         unit_specs[expected_unsat_uid],
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
     n_req = len(required_upstream)
     if cert_verified:
@@ -1678,6 +1754,7 @@ def _compute_proof_credit(
     passed: bool,
     sat_ok: bool,
     require_unsat_cert: bool,
+    alcuin_deadlock_cert: bool = False,
 ) -> tuple[float, float | None]:
     is_macro = item.kind == "macro_dag"
     if passed:
@@ -1697,7 +1774,9 @@ def _compute_proof_credit(
         return frac, frac
     if not require_unsat_cert:
         return 0.0, 0.0
-    frac = _compute_macro_dag_unsat_fraction(item, parsed, grade)
+    frac = _compute_macro_dag_unsat_fraction(
+        item, parsed, grade, alcuin_deadlock_cert=alcuin_deadlock_cert
+    )
     return frac, frac
 
 
@@ -1707,6 +1786,7 @@ def score_completion(
     *,
     require_unsat_cert: bool = True,
     shaped: bool = False,
+    alcuin_deadlock_cert: bool = False,
 ) -> RewardResult:
     """Grade a receiver completion and return deterministic binary or shaped RLVR reward."""
     item = _record_to_eval_item(record, need_prose=False)
@@ -1714,6 +1794,7 @@ def score_completion(
         item,
         completion_text,
         require_unsat_cert=require_unsat_cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
     parsed: dict[str, Any] | None
     try:
@@ -1740,6 +1821,7 @@ def score_completion(
         passed=passed,
         sat_ok=sat_ok,
         require_unsat_cert=require_unsat_cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
 
     components: dict[str, float] = {
@@ -1801,6 +1883,7 @@ def to_rlvr_example(
     require_unsat_cert: bool = True,
     system_prompt: str | None = None,
     prompt_style: str = "json_only",
+    alcuin_deadlock_cert: bool = False,
 ) -> dict[str, Any]:
     """Convert a record or EvalItem into a JSON-serializable RLVR trainer example."""
     _validate_prompt_style(prompt_style)
@@ -1815,11 +1898,13 @@ def to_rlvr_example(
         diagnostic_trace=False,
         require_unsat_cert=require_unsat_cert,
         prompt_style=prompt_style,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
     oracle_response = build_oracle_response(
         item,
         diagnostic_trace=False,
         require_unsat_cert=require_unsat_cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
     return {
         "item_id": item.item_id,
@@ -1837,6 +1922,7 @@ def to_rlvr_example(
             "theme": item.theme,
             "motif": item.motif,
             "require_unsat_cert": require_unsat_cert,
+            "alcuin_deadlock_cert": alcuin_deadlock_cert,
         },
     }
 
@@ -1847,6 +1933,7 @@ def to_sft_chat_example(
     require_unsat_cert: bool = True,
     system_prompt: str | None = None,
     prompt_style: str = "json_only",
+    alcuin_deadlock_cert: bool = False,
 ) -> dict[str, Any]:
     """Convert a record or EvalItem into a JSON-serializable SFT chat training example."""
     _validate_prompt_style(prompt_style)
@@ -1861,11 +1948,13 @@ def to_sft_chat_example(
         diagnostic_trace=False,
         require_unsat_cert=require_unsat_cert,
         prompt_style=prompt_style,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
     oracle_response = build_oracle_response(
         item,
         diagnostic_trace=False,
         require_unsat_cert=require_unsat_cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
     )
     return {
         "item_id": item.item_id,
@@ -1882,5 +1971,6 @@ def to_sft_chat_example(
             "theme": item.theme,
             "motif": item.motif,
             "require_unsat_cert": require_unsat_cert,
+            "alcuin_deadlock_cert": alcuin_deadlock_cert,
         },
     }

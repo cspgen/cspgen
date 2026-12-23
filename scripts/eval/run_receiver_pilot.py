@@ -1204,6 +1204,7 @@ def dump_eval_prompts(
     diagnostic_trace: bool = False,
     require_unsat_cert: bool = False,
     prompt_style: str = "json_only",
+    alcuin_deadlock_cert: bool = False,
 ) -> list[dict[str, Any]]:
     """Serialize blind receiver evaluation prompts without ground-truth fields."""
     if prompt_style not in PROMPT_STYLE_SYSTEM_PROMPTS:
@@ -1221,6 +1222,7 @@ def dump_eval_prompts(
                 diagnostic_trace=diagnostic_trace,
                 require_unsat_cert=require_unsat_cert,
                 prompt_style=prompt_style,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
             ),
         }
         for item in items
@@ -1268,6 +1270,7 @@ def _grade_precollected_response(
     *,
     diagnostic_trace: bool = False,
     require_unsat_cert: bool = False,
+    alcuin_deadlock_cert: bool = False,
 ) -> tuple[GradeResult, _PrecollectedTelemetry]:
     if item.item_id not in responses:
         return (
@@ -1282,6 +1285,7 @@ def _grade_precollected_response(
                 entry,
                 diagnostic_trace=diagnostic_trace,
                 require_unsat_cert=require_unsat_cert,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
             ),
             _PrecollectedTelemetry(),
         )
@@ -1304,6 +1308,7 @@ def _grade_precollected_response(
                 raw_text,
                 diagnostic_trace=diagnostic_trace,
                 require_unsat_cert=require_unsat_cert,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
             ),
             telem,
         )
@@ -1324,6 +1329,7 @@ def _evaluate_item(
     max_tokens: int,
     responses: dict[str, Any] | None,
     prompt_style: str = "json_only",
+    alcuin_deadlock_cert: bool = False,
 ) -> TrialRecord:
     prompt_tok, completion_tok, total_tok, reasoning_tok = 0, 0, 0, 0
     cost, latency = 0.0, 0.0
@@ -1333,12 +1339,14 @@ def _evaluate_item(
             item,
             diagnostic_trace=diagnostic_trace,
             require_unsat_cert=require_unsat_cert,
+            alcuin_deadlock_cert=alcuin_deadlock_cert,
         )
         grade = grade_response(
             item,
             raw_text,
             diagnostic_trace=diagnostic_trace,
             require_unsat_cert=require_unsat_cert,
+            alcuin_deadlock_cert=alcuin_deadlock_cert,
         )
     elif responses is not None:
         grade, telem = _grade_precollected_response(
@@ -1346,6 +1354,7 @@ def _evaluate_item(
             responses,
             diagnostic_trace=diagnostic_trace,
             require_unsat_cert=require_unsat_cert,
+            alcuin_deadlock_cert=alcuin_deadlock_cert,
         )
         prompt_tok = telem.prompt_tokens
         completion_tok = telem.completion_tokens
@@ -1360,6 +1369,7 @@ def _evaluate_item(
             diagnostic_trace=diagnostic_trace,
             require_unsat_cert=require_unsat_cert,
             prompt_style=prompt_style,
+            alcuin_deadlock_cert=alcuin_deadlock_cert,
         )
         call_kwargs: dict[str, Any] = {
             "model": model,
@@ -1384,6 +1394,7 @@ def _evaluate_item(
                 raw_text,
                 diagnostic_trace=diagnostic_trace,
                 require_unsat_cert=require_unsat_cert,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
             )
         except Exception as err:  # noqa: BLE001 - isolate receiver API/network failure per trial
             grade = GradeResult(
@@ -1425,6 +1436,7 @@ def run_pilot(
     bridge_mode: str = "explicit",
     diagnostic_trace: bool = False,
     require_unsat_cert: bool = False,
+    alcuin_deadlock_cert: bool = False,
     theme: str | None = None,
     temperature: float = 0.0,
     max_tokens: int = 2048,
@@ -1454,6 +1466,7 @@ def run_pilot(
                     max_tokens=max_tokens,
                     responses=None,
                     prompt_style=prompt_style,
+                    alcuin_deadlock_cert=alcuin_deadlock_cert,
                 )
                 for item in items
             ]
@@ -1470,6 +1483,7 @@ def run_pilot(
                 max_tokens=max_tokens,
                 responses=responses,
                 prompt_style=prompt_style,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
             )
             for item in items
         ]
@@ -1482,6 +1496,7 @@ def run_pilot(
         "bridge_mode": bridge_mode,
         "diagnostic_trace": diagnostic_trace,
         "require_unsat_cert": require_unsat_cert,
+        "alcuin_deadlock_cert": alcuin_deadlock_cert,
         "theme": theme,
         "summary": compute_pilot_summary(trials),
         "trials": [asdict(t) for t in trials],
@@ -1544,6 +1559,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Require compact UNSAT proof certificates (plus required upstream MacroDAG SAT witnesses) on UNSAT trials.",
+    )
+    parser.add_argument(
+        "--alcuin-deadlock-cert",
+        action="store_true",
+        default=False,
+        help="Opt in to Csorba dual max-flow UNSAT certificates for pair_exclusion Alcuin deadlocks (capacity == tau).",
     )
     parser.add_argument(
         "--prompt-style",
@@ -1697,6 +1718,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 diagnostic_trace=args.diagnostic_trace,
                 require_unsat_cert=args.require_unsat_cert,
                 prompt_style=args.prompt_style,
+                alcuin_deadlock_cert=args.alcuin_deadlock_cert,
             ),
         )
         return 0
@@ -1720,6 +1742,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         bridge_mode=args.bridge_mode,
         diagnostic_trace=args.diagnostic_trace,
         require_unsat_cert=args.require_unsat_cert,
+        alcuin_deadlock_cert=args.alcuin_deadlock_cert,
         theme=args.theme,
         temperature=args.temperature,
         max_tokens=args.max_tokens,

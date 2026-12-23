@@ -22,20 +22,25 @@ from theories.base import load_theory
 from theories.dimensions import Dimension
 from theories.macro_dag import _edge_to_dim, _unit_id_from_slug
 from theories.pair_exclusion.prefilter import (
+    alcuin_deadlock_certificate,
     build_predation_graph,
     compute_tau,
     compute_tau_with_matching,
+    is_alcuin_deadlocked,
+    verify_alcuin_deadlock_certificate,
 )
 from theories.weighted_exclusion.certifying_verifier import (
     verify_candidate as verify_weighted_exclusion_candidate,
 )
 
 __all__ = [
+    "ALCUIN_DEADLOCK_CERT_SCHEMA_HINT",
     "UNSAT_CERT_SCHEMA_HINTS",
     "extract_oracle_unsat_certificate",
     "required_upstream_sat_units",
     "supports_unsat_certificate",
     "translate_unsat_certificate",
+    "unsat_cert_schema_hint",
     "verify_unsat_certificate",
 ]
 
@@ -78,6 +83,20 @@ UNSAT_CERT_SCHEMA_HINTS: dict[str, str] = {
     ),
 }
 
+ALCUIN_DEADLOCK_CERT_SCHEMA_HINT: str = (
+    '{"matching": [["<obj_u>", "<obj_v>"], ...]} '
+    "(Koenig matching with size > capacity when capacity < tau) or "
+    '{"algorithm": "csorba_bipartite_mincut", "tau": <int>, "threshold": <2*tau+1>, '
+    '"unique_mvc": ["<obj>", ...], "pair_certificates": ['
+    '{"y1": "<obj>", "y2": "<obj>", "flow_value": <int>, '
+    '"flow_edges": [[["<role>", "<obj_or_null>"], ["<role>", "<obj_or_null>"], <int>], ...]}]} '
+    "(dual max-flow certificate for Alcuin deadlocks when capacity == tau, "
+    "with roles in {__S__, __T__, A, B, C, D} and null payload for __S__/__T__)"
+)
+
+_ALCUIN_TERMINAL_ROLES: frozenset[str] = frozenset({"__S__", "__T__"})
+_ALCUIN_FLOW_NODE_ROLES: frozenset[str] = frozenset({"A", "B", "C", "D"})
+
 _CERTIFYING_THEORIES: frozenset[str] = frozenset(
     {
         "bipartite_vertex_cover",
@@ -96,6 +115,16 @@ _NEG_PREFIXES: tuple[str, ...] = ("~", "!", "\u00ac")
 def _require_known_theory(theory_name: str) -> None:
     if theory_name not in _SUPPORTED_THEORIES:
         raise ValueError(f"Unknown theory for UNSAT certificate handling: {theory_name!r}")
+
+
+def unsat_cert_schema_hint(
+    theory_name: str, *, alcuin_deadlock_cert: bool = False
+) -> str:
+    """Return receiver prompt schema hint for theory_name."""
+    _require_known_theory(theory_name)
+    if theory_name == "pair_exclusion" and alcuin_deadlock_cert:
+        return ALCUIN_DEADLOCK_CERT_SCHEMA_HINT
+    return UNSAT_CERT_SCHEMA_HINTS[theory_name]
 
 
 def _is_strict_int(val: object) -> TypeGuard[int]:
@@ -119,13 +148,70 @@ def _within_capacity(flow_sum: float, cap: float) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def supports_unsat_certificate(theory_name: str, spec: dict[str, Any]) -> bool:
+def _is_standard_alcuin_boundary(spec: dict[str, Any]) -> bool:
+    """Return True iff start/goal place every object on opposite banks (all L->R or R->L)."""
+    objects = spec.get("objects")
+    start = spec.get("start")
+    goal = spec.get("goal")
+    if (
+        not isinstance(objects, (list, tuple))
+        or not objects
+        or not isinstance(start, dict)
+        or not isinstance(goal, dict)
+    ):
+        return False
+    try:
+        obj_set = set(objects)
+    except TypeError:
+        return False
+    if set(start.keys()) != obj_set or set(goal.keys()) != obj_set:
+        return False
+    start_banks = set(start.values())
+    goal_banks = set(goal.values())
+    return (start_banks == {"L"} and goal_banks == {"R"}) or (
+        start_banks == {"R"} and goal_banks == {"L"}
+    )
+
+
+def _pair_exclusion_predation_context(
+    spec: dict[str, Any],
+) -> tuple[int, int, list[tuple[Any, Any]]] | None:
+    """Return (capacity, tau, predation_edges_without_escort), or None on invalid spec."""
+    cap = spec.get("capacity")
+    if not _is_strict_int(cap) or cap < 0:
+        return None
+    try:
+        pred_graph = build_predation_graph(spec)
+        tau = compute_tau(pred_graph)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return cap, tau, list(pred_graph.edges())
+
+
+def supports_unsat_certificate(
+    theory_name: str,
+    spec: dict[str, Any],
+    *,
+    alcuin_deadlock_cert: bool = False,
+) -> bool:
     """Return True if an UNSAT instance of theory_name carries a verifiable certificate."""
     _require_known_theory(theory_name)
     if theory_name in _CERTIFYING_THEORIES:
         return True
-    tau = compute_tau(build_predation_graph(spec))
-    return bool(spec["capacity"] < tau)
+    pred_graph = build_predation_graph(spec)
+    tau = compute_tau(pred_graph)
+    cap = spec["capacity"]
+    if cap < tau:
+        return True
+    if (
+        alcuin_deadlock_cert
+        and _is_strict_int(cap)
+        and cap == tau
+        and tau >= 1
+        and _is_standard_alcuin_boundary(spec)
+    ):
+        return is_alcuin_deadlocked(list(pred_graph.edges()), tau)
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +504,105 @@ def _translate_list_and_cycle_fields(
     return out, None
 
 
+def _translate_alcuin_flow_tag(
+    tag: object,
+    mapping: dict[str, str],
+    *,
+    strict_keys: bool,
+) -> tuple[list[Any] | None, str | None]:
+    if not isinstance(tag, (list, tuple)) or len(tag) != 2:
+        return None, "invalid_unsat_certificate_type"
+    role, payload = tag
+    if not isinstance(role, str):
+        return None, "invalid_unsat_certificate_type"
+    if role in _ALCUIN_TERMINAL_ROLES:
+        if payload is not None:
+            return None, "invalid_unsat_certificate_type"
+        return [role, None], None
+    if role in _ALCUIN_FLOW_NODE_ROLES:
+        mapped, err = _translate_token(payload, mapping, strict_keys=strict_keys)
+        if err is not None or mapped is None:
+            return None, err
+        return [role, mapped], None
+    return None, "invalid_unsat_certificate_type"
+
+
+def _translate_alcuin_pair_certificates(
+    pair_certs: object,
+    mapping: dict[str, str],
+    *,
+    strict_keys: bool,
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    if not isinstance(pair_certs, (list, tuple)):
+        return None, "invalid_unsat_certificate_type"
+    out: list[dict[str, Any]] = []
+    for entry in pair_certs:
+        if not isinstance(entry, dict):
+            return None, "invalid_unsat_certificate_type"
+        mapped_entry = dict(entry)
+        for key in ("y1", "y2"):
+            if entry.get(key) is not None:
+                mapped_tok, err = _translate_token(
+                    entry[key], mapping, strict_keys=strict_keys
+                )
+                if err is not None or mapped_tok is None:
+                    return None, err
+                mapped_entry[key] = mapped_tok
+        if entry.get("flow_edges") is not None:
+            raw_edges = entry["flow_edges"]
+            if not isinstance(raw_edges, (list, tuple)):
+                return None, "invalid_unsat_certificate_type"
+            mapped_edges: list[list[Any]] = []
+            for edge_entry in raw_edges:
+                if not isinstance(edge_entry, (list, tuple)) or len(edge_entry) != 3:
+                    return None, "invalid_unsat_certificate_type"
+                u_tag, err_u = _translate_alcuin_flow_tag(
+                    edge_entry[0], mapping, strict_keys=strict_keys
+                )
+                if err_u is not None or u_tag is None:
+                    return None, err_u
+                v_tag, err_v = _translate_alcuin_flow_tag(
+                    edge_entry[1], mapping, strict_keys=strict_keys
+                )
+                if err_v is not None or v_tag is None:
+                    return None, err_v
+                mapped_edges.append([u_tag, v_tag, edge_entry[2]])
+            mapped_entry["flow_edges"] = mapped_edges
+        out.append(mapped_entry)
+    return out, None
+
+
+def _translate_pair_exclusion_cert(
+    cert: dict[str, Any],
+    mapping: dict[str, str],
+    *,
+    strict_keys: bool,
+) -> tuple[dict[str, Any] | None, str | None]:
+    out = dict(cert)
+    if cert.get("matching") is not None:
+        mapped_m, err = _translate_pair_list(
+            cert["matching"], mapping, strict_keys=strict_keys
+        )
+        if err is not None or mapped_m is None:
+            return None, err
+        out["matching"] = mapped_m
+    if cert.get("unique_mvc") is not None:
+        mapped_mvc, err = _translate_token_list(
+            cert["unique_mvc"], mapping, strict_keys=strict_keys
+        )
+        if err is not None or mapped_mvc is None:
+            return None, err
+        out["unique_mvc"] = mapped_mvc
+    if cert.get("pair_certificates") is not None:
+        mapped_pairs, err = _translate_alcuin_pair_certificates(
+            cert["pair_certificates"], mapping, strict_keys=strict_keys
+        )
+        if err is not None or mapped_pairs is None:
+            return None, err
+        out["pair_certificates"] = mapped_pairs
+    return out, None
+
+
 def translate_unsat_certificate(
     theory_name: str,
     cert: dict[str, Any],
@@ -432,7 +617,7 @@ def translate_unsat_certificate(
     if not mapping:
         return dict(cert), None
 
-    if theory_name in ("bipartite_vertex_cover", "pair_exclusion"):
+    if theory_name == "bipartite_vertex_cover":
         out = dict(cert)
         if cert.get("matching") is not None:
             mapped_m, err = _translate_pair_list(
@@ -442,6 +627,9 @@ def translate_unsat_certificate(
                 return None, err
             out["matching"] = mapped_m
         return out, None
+
+    if theory_name == "pair_exclusion":
+        return _translate_pair_exclusion_cert(cert, mapping, strict_keys=strict_keys)
 
     if theory_name == "step_precedence":
         return _translate_list_and_cycle_fields(
@@ -551,8 +739,41 @@ def _verify_bipartite_vertex_cover(
 
 
 def _verify_pair_exclusion(
-    spec: dict[str, Any], cert: dict[str, Any]
+    spec: dict[str, Any],
+    cert: dict[str, Any],
+    *,
+    alcuin_deadlock_cert: bool = False,
 ) -> tuple[bool, str | None]:
+    if alcuin_deadlock_cert:
+        has_matching = cert.get("matching") is not None
+        has_alcuin_fields = any(
+            cert.get(k) is not None
+            for k in ("algorithm", "unique_mvc", "pair_certificates")
+        )
+        if has_matching and has_alcuin_fields:
+            return False, "ambiguous_pair_exclusion_certificate"
+        if has_alcuin_fields:
+            ctx = _pair_exclusion_predation_context(spec)
+            if ctx is None:
+                return False, "invalid_alcuin_deadlock_spec"
+            cap, tau, pred_edges = ctx
+            if not (tau >= 1 and cap == tau and _is_standard_alcuin_boundary(spec)):
+                return False, "alcuin_deadlock_cert_not_applicable"
+            if verify_alcuin_deadlock_certificate(pred_edges, tau, cert):
+                return True, None
+            return False, "invalid_alcuin_deadlock_certificate"
+        if not has_matching:
+            ctx = _pair_exclusion_predation_context(spec)
+            if (
+                ctx is not None
+                and ctx[1] >= 1
+                and ctx[0] == ctx[1]
+                and _is_standard_alcuin_boundary(spec)
+                and is_alcuin_deadlocked(ctx[2], ctx[1])
+            ):
+                return False, "missing_alcuin_deadlock_certificate"
+            return False, "missing_matching"
+
     escort = spec["escort"]
     non_escort = {str(o) for o in spec["objects"] if o != escort}
     edges = {
@@ -1120,11 +1341,17 @@ def verify_unsat_certificate(
     theory_name: str,
     spec: dict[str, Any],
     cert: object,
+    *,
+    alcuin_deadlock_cert: bool = False,
 ) -> tuple[bool, str | None]:
     """Verify a receiver-supplied UNSAT certificate against spec without raising on malformed cert."""
     _require_known_theory(theory_name)
     if not isinstance(cert, dict):
         return False, "invalid_unsat_certificate_type"
+    if theory_name == "pair_exclusion":
+        return _verify_pair_exclusion(
+            spec, cert, alcuin_deadlock_cert=alcuin_deadlock_cert
+        )
     return _VERIFIERS[theory_name](spec, cert)
 
 
@@ -1204,13 +1431,24 @@ def extract_oracle_unsat_certificate(
     spec: dict[str, Any],
     *,
     formal_record: dict[str, Any] | None = None,
+    alcuin_deadlock_cert: bool = False,
 ) -> dict[str, Any] | None:
     """Extract a receiver-schema UNSAT certificate from formal_record or solver."""
     _require_known_theory(theory_name)
     if theory_name == "pair_exclusion":
-        tau, matching = compute_tau_with_matching(build_predation_graph(spec))
-        if spec["capacity"] < tau:
+        pred_graph = build_predation_graph(spec)
+        tau, matching = compute_tau_with_matching(pred_graph)
+        cap = spec["capacity"]
+        if cap < tau:
             return {"matching": [list(pair) for pair in matching]}
+        if (
+            alcuin_deadlock_cert
+            and _is_strict_int(cap)
+            and cap == tau
+            and tau >= 1
+            and _is_standard_alcuin_boundary(spec)
+        ):
+            return alcuin_deadlock_certificate(list(pred_graph.edges()), tau)
         return None
 
     raw_cert: object = (

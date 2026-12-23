@@ -783,3 +783,195 @@ def test_snake_case_witness_normalization_aliases_conflicts_and_oracle_parity() 
                 assert conflict_grade.passed is False
                 assert conflict_grade.reason == "conflicting_key:model"
 
+
+@pytest.mark.parametrize("themed", [False, True])
+def test_alcuin_deadlock_macro_dag_rlvr_and_shaping(themed: bool) -> None:
+    alcuin_objects = ["Farmer", "A", "B", "C", "D"]
+    alcuin_spec = {
+        "theory": "pair_exclusion",
+        "objects": alcuin_objects,
+        "escort": "Farmer",
+        "start": {"Farmer": "L", "A": "L", "B": "L", "C": "L", "D": "L"},
+        "goal": {"Farmer": "R", "A": "R", "B": "R", "C": "R", "D": "R"},
+        "predation": [["A", "B"], ["A", "C"], ["A", "D"]],
+        "capacity": 1,
+    }
+    base_dag_spec = copy.deepcopy(
+        json.loads((_MACRO_DAG_DIR / "antichain_t22b_t12_unsat.json").read_text(encoding="utf-8"))
+    )
+    base_dag_spec["unit_specs"]["u2:T1.2"] = alcuin_spec
+    unit_name_maps = (
+        {"u2:T1.2": {obj: f"th_{obj}" for obj in alcuin_objects}}
+        if themed
+        else {}
+    )
+    alcuin_dag = EvalItem(
+        item_id=f"alcuin_macro_dag_{themed}",
+        kind="macro_dag",
+        theory="macro_dag",
+        level=0,
+        prose="Synthetic Alcuin MacroDAG.",
+        spec=base_dag_spec,
+        expected_sat=False,
+        unit_theories={"u1:T2.2b": "parallel_workflow_cover", "u2:T1.2": "pair_exclusion"},
+        unit_order=["u1:T2.2b", "u2:T1.2"],
+        unit_name_maps=unit_name_maps,
+    )
+    u1_model = load_theory("parallel_workflow_cover").solve(
+        base_dag_spec["unit_specs"]["u1:T2.2b"]
+    ).model
+
+    # Default mode (opt-in off): null cert + upstream witness passes as out_of_scope
+    default_resp = json.dumps(
+        {
+            "sat": False,
+            "unit_witnesses": {"u1:T2.2b": u1_model},
+            "unsat_unit": "u2:T1.2",
+            "unsat_certificate": None,
+        }
+    )
+    default_res = score_completion(
+        alcuin_dag, default_resp, require_unsat_cert=True, shaped=True
+    )
+    assert default_res.passed is True
+    assert default_res.unsat_cert_status == "out_of_scope"
+    assert default_res.reward == 1.0
+
+    # Opt-in mode: null cert fails with shaped reward 0.30
+    opt_null = score_completion(
+        alcuin_dag,
+        default_resp,
+        require_unsat_cert=True,
+        shaped=True,
+        alcuin_deadlock_cert=True,
+    )
+    assert opt_null.passed is False
+    assert opt_null.reason == "unit_unsat_cert_failed:u2:T1.2:missing_unsat_certificate"
+    assert opt_null.reward == pytest.approx(0.30)
+
+    # Opt-in oracle response passes with verified status and reward 1.0
+    oracle_raw = build_oracle_response(
+        alcuin_dag, require_unsat_cert=True, alcuin_deadlock_cert=True
+    )
+    oracle_res = score_completion(
+        alcuin_dag,
+        oracle_raw,
+        require_unsat_cert=True,
+        shaped=True,
+        alcuin_deadlock_cert=True,
+    )
+    assert oracle_res.passed is True
+    assert oracle_res.unsat_cert_status == "verified"
+    assert oracle_res.reward == 1.0
+
+    # Valid Alcuin cert without upstream witness gets shaped partial credit (0.65), binary 0.0
+    oracle_obj = json.loads(oracle_raw)
+    no_upstream = {**oracle_obj, "unit_witnesses": {}}
+    no_up_shp = score_completion(
+        alcuin_dag,
+        json.dumps(no_upstream),
+        require_unsat_cert=True,
+        shaped=True,
+        alcuin_deadlock_cert=True,
+    )
+    no_up_bin = score_completion(
+        alcuin_dag,
+        json.dumps(no_upstream),
+        require_unsat_cert=True,
+        shaped=False,
+        alcuin_deadlock_cert=True,
+    )
+    assert no_up_shp.passed is False
+    assert no_up_shp.unit_pass_fraction == pytest.approx(0.5)
+    assert no_up_shp.reward == pytest.approx(0.65)
+    assert no_up_bin.reward == 0.0
+
+    # Tampered Alcuin cert fails with shaped reward 0.30
+    tampered_obj = copy.deepcopy(oracle_obj)
+    tampered_obj["unsat_certificate"]["pair_certificates"][0]["flow_value"] -= 1
+    tampered_res = score_completion(
+        alcuin_dag,
+        json.dumps(tampered_obj),
+        require_unsat_cert=True,
+        shaped=True,
+        alcuin_deadlock_cert=True,
+    )
+    assert tampered_res.passed is False
+    assert tampered_res.reward == pytest.approx(0.30)
+
+
+def test_alcuin_deadlock_prompt_cache_and_export_round_trip() -> None:
+    alcuin_spec = {
+        "theory": "pair_exclusion",
+        "objects": ["Farmer", "A", "B", "C", "D"],
+        "escort": "Farmer",
+        "start": {"Farmer": "L", "A": "L", "B": "L", "C": "L", "D": "L"},
+        "goal": {"Farmer": "R", "A": "R", "B": "R", "C": "R", "D": "R"},
+        "predation": [["A", "B"], ["A", "C"], ["A", "D"]],
+        "capacity": 1,
+    }
+    item = EvalItem(
+        item_id="alcuin_cache_item",
+        kind="single_theory",
+        theory="pair_exclusion",
+        level=0,
+        prose="Synthetic Alcuin puzzle.",
+        spec=alcuin_spec,
+        expected_sat=False,
+    )
+    default_prompt = build_receiver_prompt(item, require_unsat_cert=True)
+    alcuin_prompt = build_receiver_prompt(
+        item, require_unsat_cert=True, alcuin_deadlock_cert=True
+    )
+    assert "csorba_bipartite_mincut" not in default_prompt
+    assert "csorba_bipartite_mincut" in alcuin_prompt
+
+    rec_with_default = _training_record_from_item(item)
+    rec_with_default["prompt"] = default_prompt
+    assert (
+        format_training_prompt(
+            rec_with_default, require_unsat_cert=True, alcuin_deadlock_cert=True
+        )
+        == alcuin_prompt
+    )
+
+    rec_with_alcuin = _training_record_from_item(item)
+    rec_with_alcuin["prompt"] = alcuin_prompt
+    assert (
+        format_training_prompt(
+            rec_with_alcuin, require_unsat_cert=True, alcuin_deadlock_cert=False
+        )
+        == default_prompt
+    )
+
+    rlvr_ex = to_rlvr_example(
+        item, require_unsat_cert=True, alcuin_deadlock_cert=True
+    )
+    assert json.dumps(rlvr_ex, ensure_ascii=True, allow_nan=False).isascii()
+    assert rlvr_ex["metadata"]["alcuin_deadlock_cert"] is True
+    assert "csorba_bipartite_mincut" in rlvr_ex["prompt"][1]["content"]
+    assert (
+        score_completion(
+            rlvr_ex["ground_truth"],
+            rlvr_ex["oracle_response"],
+            require_unsat_cert=True,
+            alcuin_deadlock_cert=True,
+        ).reward
+        == 1.0
+    )
+
+    sft_ex = to_sft_chat_example(
+        item, require_unsat_cert=True, alcuin_deadlock_cert=True
+    )
+    assert json.dumps(sft_ex, ensure_ascii=True, allow_nan=False).isascii()
+    assert sft_ex["metadata"]["alcuin_deadlock_cert"] is True
+    assert (
+        score_completion(
+            rlvr_ex["ground_truth"],
+            sft_ex["messages"][2]["content"],
+            require_unsat_cert=True,
+            alcuin_deadlock_cert=True,
+        ).reward
+        == 1.0
+    )
+
