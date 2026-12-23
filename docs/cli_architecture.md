@@ -51,7 +51,7 @@ python3 -m cspgen certify-prose specs/pair_exclusion/n6_tau2_lmin7.json --level 
 
 | Theory | `--n` / Spec Primary Size | Total Entities / Horizon Note |
 |---|---|---|
-| `pair_exclusion` (`T1.2a`) | prey count (non-escort) | `n + 1` total objects (escort added internally) |
+| `pair_exclusion` (`T1.2`) | prey count (non-escort) | `n + 1` total objects (escort added internally) |
 | `bipartite_vertex_cover` (`T1.1`) | left/right partition sizes (`n`, `m`) | exact `edges` bipartite graph |
 | `weighted_exclusion` (`T1.2b`) | weighted item count | integer weight budget `capacity` |
 | `step_precedence` (`T2.1`) | entity count (total) | target `N_ord` topological orderings |
@@ -77,7 +77,7 @@ All **8 Core Suite theories** (`bipartite_vertex_cover`, `pair_exclusion`, `weig
 | `certify-prose` | Yes (`L0`–`L2` deterministic template, `L3` `adapt()` + repair) | `n/a` (use `certify-prose-dag`) |
 | `certify-prose-dag` | `n/a` | Yes (`explicit` & `latent` causal bridges, `L0`–`L3`) |
 | `verify` | Yes (`THEORY_REGISTRY`) | Yes (`--check-nontriviality`, plus `--allow-unpaired` for standalone MacroDAG specs) |
-| `eval-pilot` | Yes (`--canonical-suite`, `--per-theory-pairs 10` -> `160` single-theory / `184` canonical / `204` all, `--require-unsat-cert`, `--concurrency`, `--oracle`, blind prompts) | Yes (included in `--canonical-suite`; `--eval-suite {canonical,advanced_motifs,all}`, `--diagnostic-trace`) |
+| `eval-pilot` | Yes (`--canonical-suite`, `--per-theory-pairs 10` -> `160` single-theory / `184` canonical / `204` all, `--require-unsat-cert`, `--alcuin-deadlock-cert`, `--concurrency`, `--oracle`, blind prompts) | Yes (included in `--canonical-suite`; `--eval-suite {canonical,advanced_motifs,all}`, `--diagnostic-trace`) |
 | `analyze-eval` | Yes (single-report forensics: twin-pair metrics, failure taxonomy, percentiles; multi-report McNemar + bootstrap CIs + Pareto table) | Yes (MacroDAG `by_motif`, `first_failing_hop`, $p^k$ yield shifts, `explicit_vs_latent` comparison) |
 | `batch-prose` | Yes (wraps `certify-prose` over directory) | `n/a` |
 | `build-training-batch` | Yes (stratified `L0`–`L2` shards + dedup; `--export-format {raw,rlvr,sft_chat}`, `--include-rlvr-fields`, `--twin-split {paired,shuffled,separate_shards}`, `--require-unsat-cert`; [Training Dataset Guide](guides/training_dataset_guide.md)) | Yes (all `9` topology motifs + `negative_scale` across `22` skeletons + legacy `linear`, `converging`) |
@@ -89,7 +89,7 @@ Only `pair_exclusion` also includes an optional extractor script (`python3 -m ge
 
 ## Template-First Cascade Prose Flags (`certify-prose` & `certify-prose-dag`)
 
-Deterministic levels `L0`–`L2` render via `prose/renderers/<theory>.py` (and `prose/macro_dag_render.py` for DAGs) with `$0` wrap cost. Level `3` invokes `adapt()` via `prose/adapt_prompts.py` + `prose/prompts/<theory>/adapt_exemplar.txt`, with bounded `P8 [prose-cert-loop]` semantic repair:
+Deterministic levels `L0`–`L2` render via `prose/renderers/<theory>.py` (and `prose/macro_dag_render.py` for DAGs) with `$0` wrap cost. Level `3` invokes `adapt()` via `prose/adapt_prompts.py` + `prose/prompts/<theory>/adapt_exemplar.txt`, with bounded semantic repair ([Code Audit Criteria](guides/code_audit_criteria.md)):
 
 - `--level {0,1,2,3}` / `--target-level {0,1,2,3}` -- difficulty level (`0`–`2` template, `3` LLM `adapt`)
 - `--wrap-mode {cascade,template,adapt}` -- `cascade` (default, degrades to `template-L0` floor on repair exhaustion), `template` (deterministic only), `adapt` (strict L3)

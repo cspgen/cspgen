@@ -32,7 +32,9 @@ Each temporal clause adds edges to the unrolled graph $G_T = (L_T, A_T)$ by the 
 | Atemporal (same step) | $x(t) \to y(t)$ | $x(t) \to y(t)$ and $\neg y(t) \to \neg x(t)$ |
 
 **Graph size.** $\lvert L_T \rvert = 2n(T+1)$; Let $m_s$ / $u_s$ be the number of step-specific binary clauses / unit assertions and $m_0$ / $u_0$ the stepless counts (each stepless item expands to $T+1$ copies at construction time). Binary clauses contribute 2 edges each; unit assertions contribute 1 edge each. The full edge count is:
+
 $$\lvert A_T \rvert = 2m_s + 2(T+1)m_0 + u_s + (T+1)u_0$$
+
 Tarjan SCC runs in $O(n(T+1) + m_s + (T+1)m_0 + u_s + (T+1)u_0)$, which is linear in the unrolled graph size. When all items are step-specific ($m_0 = 0, u_0 = 0$) this simplifies to $O(n(T+1) + m_s + u_s)$. The **node set** grows by a factor of $T+1$ relative to T3.1; step-specific edges ($2m_s + u_s$) do not grow with $T$, so the overall graph size factor is less than $T+1$ when $m_s + u_s > 0$.
 
 **Contrapositive symmetry is preserved.** The unrolling maps each binary temporal clause to two edges related by the contrapositive involution on time-stamped literals. $G_T$ is skew-symmetric: if a path $\ell_1(t_1) \to^* \ell_2(t_2)$ exists in $G_T$, a path $\overline{\ell_2(t_2)} \to^* \overline{\ell_1(t_1)}$ also exists. Structural consequence: any SCC of $G_T$ that spans multiple time steps must contain both forward-time edges (increasing $t$) and backward-time edges (decreasing $t$, from contrapositives of forward-time clauses or from explicit backward-time clauses in the specification). A purely forward-time path can never form a cycle on its own.
@@ -162,7 +164,7 @@ Generators should enforce $m_{\text{eff}} \le 60$ to guarantee that $G_T$ stays 
 
 **Active T3.2 -> T1.1 MacroDAG interlock.** `u1:T3.2.True_count -> u2:T1.1.k` (`POPULATION_CAPACITY`, `configs/macro_dag/linear_t32_t11.json` -> `generated/macro_dag/linear_t32_t11_{sat,unsat}.json`).
 
-**TC1 [prefilter] — unit propagation.** Inherited from T3.1: if conflicting unit clauses for the same variable appear, reject before building $G_T$. TC1 detects a contradiction if any proposition $x$ has an assertion of $x$ and an assertion of $\neg x$ in any of the following combinations:
+**Unit-propagation prefilter.** Inherited from T3.1: if conflicting unit clauses for the same variable appear, reject before building $G_T$. This prefilter detects a contradiction if any proposition $x$ has an assertion of $x$ and an assertion of $\neg x$ in any of the following combinations:
 1. **Both step-specific:** Unit $x(t)$ and unit $\neg x(t)$ with identical step $t$.
 2. **Both stepless:** Stepless unit $x$ and stepless unit $\neg x$ (contradicts at all steps $t \in \{0, \ldots, T\}$).
 3. **Mixed stepless / step-specific:** A stepless unit of one polarity and a step-specific unit of the opposite polarity for any $k \in \{0, \ldots, T\}$ (i.e., stepless $x$ with step-specific $\neg x(k)$, or stepless $\neg x$ with step-specific $x(k)$; contradicts at step $k$).
@@ -171,8 +173,8 @@ Any complex multi-clause contradictions beyond direct unit assertions are left t
 
 **Invariant 2 note.** UNSAT detection: `nx.strongly_connected_components` on the unrolled graph $G_T$ (component membership only). SAT assignment extraction additionally requires `nx.condensation(G_T)` followed by `nx.topological_sort` to obtain $\text{ord}(C)$ for the APT rule — `nx.strongly_connected_components` alone returns components in arbitrary order and cannot be used directly for assignment. No Z3, no BFS. T3.2 satisfies Invariant 2 at Level 2 — the time-horizon unrolling is a graph construction step, not a solver call.
 
-**Port naming (Macro-DAG interface).** Following the port schema in `theories/interlock_registry.py`:
-- Out-ports (UpperSnakeCase): `Model` (dict — time-indexed truth assignment, proposition → list of bools indexed by time step), `True_count` (int — count of True time-stamped variables across all propositions and time steps; `formal_record_key: "true_count"`; `None` on UNSAT)
+**Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py`:
+- Out-ports (UpperSnakeCase): `Model` (dict — time-indexed truth assignment, proposition -> list of bools indexed by time step), `True_count` (int — count of True time-stamped variables across all propositions and time steps; `formal_record_key: "true_count"`; `None` on UNSAT)
 - In-ports (snake_case): `propositions` (list), `clauses` (list), `horizon` (int)
 
 ---
@@ -198,7 +200,9 @@ When $n(T+1) > 16$, exact truth-table evaluation is replaced by mutual 2-CNF cla
    Two satisfiable 2-CNF formulas $\Phi_1$ and $\Phi_2$ are equivalent iff $\Phi_1 \models \Phi_2$ and $\Phi_2 \models \Phi_1$. Given the transitive reachability relation $R = \{ (u, v) \mid u \to^* v \text{ in } G_T \}$ computed via transitive closure:
    - A unit clause $(u)$ is entailed by $R$ iff $(\overline{u}, u) \in R$ (i.e., $\overline{u}$ reaches $u$, forcing $u = \text{True}$).
    - A binary clause $(u \vee v)$ is entailed by $R$ iff:
+
      $$u = \overline{v} \quad\lor\quad (\overline{u}, u) \in R \quad\lor\quad (\overline{v}, v) \in R \quad\lor\quad (\overline{u}, v) \in R$$
+
      (either the clause is a tautology, $u$ is forced True, $v$ is forced True, or $\overline{u}$ implies $v$).
 
 This check is mathematically exact for all 2-CNF formulas: it correctly collapses transitive shortcuts, alternative cycle bases, subsumed clauses from forced variables, and distinct UNSAT contradiction proofs without false negatives.

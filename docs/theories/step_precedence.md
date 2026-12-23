@@ -118,13 +118,13 @@ The transitive $K_3$ and cyclic $C_3$ share an identical undirected skeleton (3 
 
 **UNSAT back-edge.** The UNSAT twin adds one directed edge $(v_j, v_i)$ where a path $v_i \to \cdots \to v_j$ already exists in $G$, closing a cycle. The minimal certificate is a single back-edge on an existing path; `nx.find_cycle` returns the complete closed cycle. This is the direct analogue of setting $C = \tau(G) - 1$ in `pair_exclusion`: one targeted structural change makes the puzzle impossible, and the certificate is local and verifiable in $O(\lvert V \rvert + \lvert E \rvert)$.
 
-**Connection to Macro-DAG topology.** The same fan-out, fan-in, and diamond patterns appear at two levels in the pipeline: within a single `step_precedence` unit (as shapes in the dependency graph $G$) and across units in the Macro-DAG (as routing topologies between certified puzzle units - see [Macro-DAG Guide](../guides/macro_dag_guide.md)). The patterns are the same mathematical structure at different scales; the layer determines what is being ordered (steps within a puzzle vs. puzzle units within a chain).
+**Connection to MacroDAG topology.** The same fan-out, fan-in, and diamond patterns appear at two levels in the pipeline: within a single `step_precedence` unit (as shapes in the dependency graph $G$) and across units in the MacroDAG (as routing topologies between certified puzzle units - see [MacroDAG Guide](../guides/macro_dag_guide.md)). The patterns are the same mathematical structure at different scales; the layer determines what is being ordered (steps within a puzzle vs. puzzle units within a chain).
 
 **Excluded patterns.** Four additional topologies appear in the literature but are omitted from the table:
 
 | Pattern | Why excluded |
 |---|---|
-| $K_{2,2}$ bipartite cross: $\{a_1, a_2\} \to \{b_1, b_2\}$ | Series-parallel; decomposes as $(a_1 \| a_2) \cdot (b_1 \| b_2)$. $N_{\text{ord}} = 4$, same puzzle character as Hourglass without a cut vertex. Not a distinct canonical motif. |
+| $K_{2,2}$ bipartite cross: $\{a_1, a_2\} \to \{b_1, b_2\}$ | Series-parallel; decomposes as $(a_1 \parallel a_2) \cdot (b_1 \parallel b_2)$. $N_{\text{ord}} = 4$, same puzzle character as Hourglass without a cut vertex. Not a distinct canonical motif. |
 | Fence (alternating chain): $a_1 \to b_1 \leftarrow a_2 \to b_2 \leftarrow \cdots$ | Generates Euler zigzag numbers ($E_n$: $1, 1, 2, 5, 16, 61, \ldots$; André 1879) for $N_{\text{ord}}$; locally tight, globally loose. Correct structure but not a practical motif at the puzzle scales this theory targets ($n \le 20$). |
 | Crown $S_k^0$: $a_i \to b_j$ for all $i \ne j$ | Minimal poset of dimension $k$; relevant in dimension theory. $N_{\text{ord}} = 48$ for $k=3$. Out of scope for puzzle generation. |
 | Parallel chains: $(a_1 \to \cdots \to a_p) \parallel (b_1 \to \cdots \to b_q)$ | Disjoint union of two linear chains; $N_{\text{ord}} = \binom{p+q}{p}$. Representable as an antichain of two chains in the existing vocabulary - not a new canonical motif. |
@@ -142,11 +142,11 @@ The transitive $K_3$ and cyclic $C_3$ share an identical undirected skeleton (3 
 - **Pattern 1 (`verifier.py`):** `verify(spec, name="spec", require_cert=False)` cross-checks primary NetworkX (`StepPrecedenceTheory.solve`) against stdlib `solver_graphlib.solve_graphlib` (`graphlib.TopologicalSorter` + bitmask DP for `N_ord` + topological DP for `longest_path_hops`) on `sat`, `N_ord`, and `longest_path_hops`, plus $O(|V| + |E|)$ checks on stored `Order`, `N_ord`, `longest_path_hops`, and `unsat_certificate.cycle`.
 - **Pattern 3 (`replay_validator.py`):** `replay_validator(spec, model)` validates `model["Order"]` as a bijection over `entities` respecting all `dependencies` in pure Python (also serving the Pattern 2 `Order`-grading role directly without a separate `certifying_verifier.py`).
 
-**Port naming (Macro-DAG interface).** Following the port schema in `theories/interlock_registry.py`:
+**Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py`:
 - Out-ports (UpperSnakeCase): `Order` (list - topological ordering; `formal_record` uses key `Order`), `Ordering_count` (int - number of valid topological orderings; formal_record_key: "N_ord"), `Longest_path_hops` (int - longest path length $\ell(G)$; formal_record_key: "longest_path_hops")
 - In-ports (snake_case): `entities` (list), `dependencies` (list)
 
-Fan-in constraint: `entities` and `dependencies` are co-dependent (`dependencies` references entity names), so splitting injection across them from independent upstream units causes referential integrity errors without an orchestrator-level join. T2.1 is ineligible as a fan-in sink under the current dyadic scope (see [Macro-DAG Guide](../guides/macro_dag_guide.md)).
+Fan-in constraint: `entities` and `dependencies` are co-dependent (`dependencies` references entity names), so splitting injection across them from independent upstream units causes referential integrity errors without an orchestrator-level join. T2.1 is ineligible as a fan-in sink under the current dyadic scope (see [MacroDAG Guide](../guides/macro_dag_guide.md)).
 
 ---
 

@@ -1,6 +1,6 @@
 # MacroDAG Usage Guide
 
-How to wire multiple theory units into a pipeline, run it, and calibrate upstream generators using the backward sweep. Uses the `T1.2 -> T2.2a` (pair\_exclusion -> critical\_path\_scheduling) chain as an introductory walkthrough, and covers all 8 Core Suite theories (`T1.1`, `T1.2`, `T1.2b`, `T2.1`, `T2.2a`, `T2.2b`, `T3.1`, `T3.2`) and all 22 skeletons / 44 certified twin files across 9 topology motifs in `generated/macro_dag/`.
+How to wire multiple theory units into a pipeline, run it, and calibrate upstream generators using the backward sweep. Uses the `T1.2 -> T2.2a` (pair\_exclusion -> critical\_path\_scheduling) chain as an introductory walkthrough, and covers all 8 Core Suite theories (`T1.1`, `T1.2`, `T1.2b`, `T2.1`, `T2.2a`, `T2.2b`, `T3.1`, `T3.2`) and all 22 skeletons / 44 certified twin files across 9 topology motifs (10 training motifs including `negative_scale`) in `generated/macro_dag/`.
 
 See `theories/interlock_registry.py` and `theories/dimensions.py` for the topology contracts, `InjectContract`, dimensional typing, and `ThresholdProtocol`. For the architectural rationale behind these invariants, see [Design Rationale](../design_rationale.md).
 
@@ -220,7 +220,7 @@ u1 must produce `Min_solution_steps >= 3` for `2 * Min_solution_steps + 1 >= 7` 
 
 ### Formal Verification (Lean 4)
 
-The Wave S3 integer affine calibration and TC4 isolation logic are machine-checked in a companion Lean 4 / Mathlib `v4.36.0` proof (`MacroDAGCalibration.lean`, `914` lines, `0 sorry`, `0 native_decide`, standard axioms `[propext, Classical.choice, Quot.sound]`, maintained in the companion formal-proofs repository):
+The integer affine calibration and single-UNSAT-core (TC4) isolation logic are machine-checked in a companion Lean 4 / Mathlib `v4.36.0` proof (`MacroDAGCalibration.lean`, `914` lines, `0 sorry`, `0 native_decide`, standard axioms `[propext, Classical.choice, Quot.sound]`, maintained separately as external formal-proof work):
 
 - **Exact integer inversion (`_solve_for_x`, `_solve_unsat_x`):** `solveForX_pos_iff`, `solveForX_neg_iff`, `solveForX_eq_fdiv`, `solveUnsatX_pos_iff`, `solveUnsatX_neg_iff`, and `solveUnsatXPy_eq_solveUnsatX` prove exact ceiling/floor equivalence with Python's `//` and single-step UNSAT adjustment.
 - **Mixed-sign fan-out interval calibration & sibling guard (`_resolve_unit_bounds`, `_compute_backward_bounds`, `_compute_unsat_source_target`, `_verify_fanout_sibling_safety`):** `exists_sat_fanout_iff`, `exists_unsat_fanout_iff`, `BoundInterval.resolveWitness_mem`, `pickUnsatWitness_sound`, `pickUnsatWitness_complete`, `waveS3Guard_sound`, and `waveS3Guard_complete_same_sign` certify interval existence, completeness, and sibling-margin preservation.
@@ -466,7 +466,7 @@ Rules:
 - `"units"` keys are unit IDs (e.g. `"u1:T1.2"`), not full slugs.
 - `"synthesizer_params"` keys match the keyword arguments of each theory's `synthesize()` function.
 - **`fixed_spec`/`fixed_spec_unsat` (alternative to `synthesizer_params`):** All 8 Core Suite theories in `_FIXED_SPEC_THEORIES` (`binary_clause_logic`, `bipartite_vertex_cover`, `critical_path_scheduling`, `pair_exclusion`, `parallel_workflow_cover`, `step_precedence`, `temporal_clause_logic`, `weighted_exclusion`) support verbatim fixed-spec authoring: `"fixed_spec"` is the SAT puzzle spec and `"fixed_spec_unsat"` is the UNSAT twin spec (or paired with `"fixed_spec"` alone for converging supergraphs whose UNSAT comes from an upstream diff). `synthesize-dag` uses them directly without calling backward calibration. `synthesizer_params` is forbidden when `fixed_spec` is present. (T3.1 `binary_clause_logic` and T3.2 `temporal_clause_logic` require `fixed_spec`/`fixed_spec_unsat` because they have no backward-calibrated synthesizer.)
-- **Optional Stage 4 UNSAT control metadata:** Top-level `"unsat_target_unit"` designates the single unit holding the UNSAT defect in multi-sink or branching DAGs (fan-out, parallel chains, n-shape, hourglass) under `TC4 [single-unsat-core]`. Optional `"unsat_pattern"` (`"sink_local"` vs `"upstream_induced"`) selects upstream-induced UNSAT where upstream units remain SAT, the downstream sink spec is unchanged, and upstream outputs violate the sink bound across the bridge.
+- **Optional UNSAT control metadata:** Top-level `"unsat_target_unit"` designates the single unit holding the UNSAT defect in multi-sink or branching DAGs (fan-out, parallel chains, n-shape, hourglass) under `TC4 [single-unsat-core]`. Optional `"unsat_pattern"` (`"sink_local"` vs `"upstream_induced"`) selects upstream-induced UNSAT where upstream units remain SAT, the downstream sink spec is unchanged, and upstream outputs violate the sink bound across the bridge.
 - **Source units** (in-degree = 0): do not include the target output value (e.g. no `target_L_min`). `synthesize-dag` computes it from `backward_targets()` and injects it. Exception: fixed-spec source units bypass this entirely.
 - **Sink units** (out-degree = 0, e.g. T2.2a): must include `target_critical_path_min` and `target_critical_path_max` - they are required by the T2.2a synthesizer and cannot come from backward sweep.
 
@@ -557,7 +557,7 @@ PROSE_MODEL=openrouter/google/gemini-2.5-flash \
 Runs **Template-First Cascade** (`prose/macro_dag_render.py` + `scripts/macro_dag/certify_prose_dag.py`) for any N-unit MacroDAG SAT spec:
 
 1. Validate the input spec with `CertifiedMacroDAGSpec.model_validate(spec)` and require `sat is True`.
-2. Order all units deterministically in topological order (`nx.lexicographical_topological_sort`), supporting all `9` Stage-4 topology motifs across 2-to-5+ unit DAGs.
+2. Order all units deterministically in topological order (`nx.lexicographical_topological_sort`), supporting all `9` topology motifs (`10` training motifs including `negative_scale`) across 2-to-5+ unit DAGs.
 3. Render each unit via `render_deterministic()` (using `supergraph_unit_specs` on `ENTITY_SET` targets in `latent` mode so downstream phases stay byte-identical across SAT/UNSAT twins) and compose causal bridge sentences keyed by `causal_primitive` (`TIME_CONSUMPTION`, `BUDGET_CONSUMPTION`, `CAPACITY_ALLOCATION`, `POPULATION_CAPACITY`, `SEQUENTIAL_HANDOFF`, `SUBSET_ACTIVATION`, `CRITICAL_SUBSET`) incorporating exact `scale`/`offset` or active subset projections. Units linked by an `ENTITY_SET` edge share coupled themed entity names via `build_macro_dag_unit_themes()`, while scalar-only units receive strictly disjoint theme slices.
 4. Run `prose_checks.check()` with aggregated `constraint_leak_patterns()` across all units; any `CRITICAL` finding short-circuits extraction with zero LLM calls.
 5. Call greedy extraction (`temperature=0.0`) using `prose/prompts/macro_dag/extractor.txt` populated with each unit's `extractor_schema()`.
@@ -593,7 +593,7 @@ Exits `0` on certified pass at `--target-level`, `2` on degraded certification (
 
 ## Skeleton catalog
 
-22 skeletons (`configs/macro_dag/*.json`, producing 44 certified twin files in `generated/macro_dag/`) span all 8 Core Suite theories across 9 topology motifs (`12` canonical linear + `5` scalar multi-branch + `5` converging `ENTITY_SET` skeletons):
+22 skeletons (`configs/macro_dag/*.json`, producing 44 certified twin files in `generated/macro_dag/`) span all 8 Core Suite theories across 9 topology motifs (10 training motifs including `negative_scale`; `12` canonical linear + `5` scalar multi-branch + `5` converging `ENTITY_SET` skeletons):
 
 | Skeleton | Motif | Edge chain | Causal primitive(s) | Scale / offset | Synthesis mode |
 |---|---|---|---|---|---|
@@ -657,11 +657,11 @@ A single edge touching a node that is active on SAT and inactive on UNSAT can br
 
 ### 4. Frontier Difficulty Calibration Checklist (Beyond `T1.2`)
 
-In the Stage 3 receiver pilots, `flash`-tier models (`gemini-4-hydrogen-tiered-high`) solved small canonical single-theory `T1.1`, `T2.1`, and `T2.2a` instances at `10/10` (`100%`). When generating new non-`T1.2` MacroDAG data intended to challenge frontier models:
+In earlier receiver pilot evaluations, fast/flash-tier models solved small canonical single-theory `T1.1`, `T2.1`, and `T2.2a` instances at `10/10` (`100%`). When generating new non-`T1.2` MacroDAG data intended to challenge frontier models:
 
 - **Scale beyond tiny unit-duration lines:** Prefer `10-16` supergraph nodes (`5-8` active nodes), branching active DAGs (`N_ord > 1` with decoy near-critical branches), non-unit durations/weights (`1..5`), and non-identity bridge transforms (`scale != 1`, `offset != 0`, or negative `BUDGET_CONSUMPTION` scales) over 4-node unit-duration paths.
 - **Respect theme pool headroom:** Coupled `ENTITY_SET` chains inherit entity names across units via `build_macro_dag_unit_themes()`. All three Core Suite themes (`logistics`, `lab_protocol`, `server_ops`) currently map up to `16` unique entities cleanly for `T1.1`, `T2.1`, and `T2.2a`; verify `load_theme_data(..., strict=True)` if scaling above `16`.
-- **Keep `ENTITY_SET` suppliers strictly unique:** Every `ENTITY_SET` supplier (`T1.1.Vertex_cover`, `T2.2b.Antichain_members`, `T2.2a.Critical_path`) must maintain `count == 1` optimal witness under `assert_unique_entity_set_witnesses()` on both SAT and UNSAT twins (a bipartite comb with an unmatched leaf forces a unique minimum vertex cover via Konig propagation).
+- **Keep `ENTITY_SET` suppliers strictly unique:** Every `ENTITY_SET` supplier (`T1.1.Vertex_cover`, `T2.2b.Antichain_members`, `T2.2a.Critical_path`) must maintain `count == 1` optimal witness under `assert_unique_entity_set_witnesses()` on both SAT and UNSAT twins (a bipartite comb with an unmatched leaf forces a unique minimum vertex cover via Koenig propagation).
 - **Remember exact witness grading:** `run_receiver_pilot.py` validates every SAT witness against the **projected** `unit_specs[uid]` (`T2.2a` expects `{"Order": [...], "critical_path": [...], "critical_path_length": <int>}`, not a `schedule` map), so leaking any inactive supergraph entity into `Order` or `critical_path` also fails `validate_witness()`.
 
 Detailed motif walkthroughs for the primary `T1.2 -> T2.2a`, `T2.1 -> T2.2a`, and `T3.1 -> T2.2b` pairs follow below.

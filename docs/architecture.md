@@ -6,7 +6,7 @@ Two independent stages. The certified spec is a valid terminal output of Stage 1
 
 ## Stage 1 -- Symbolic Scaffolding
 
-The two build phases share one pipeline. The **1-unit baseline** certifies a single theory unit on its own -- it exercises every layer except the interlock. The **N-unit `MacroDAG` expansion** reuses the same `TheoryBase` units and chains arbitrary acyclic DAGs of theories (`22` skeletons / `44` benchmark twins across `9` topology motifs in `configs/macro_dag/` and `generated/macro_dag/`) via typed `InjectContract` edges. See [Macro-DAG Guide](guides/macro_dag_guide.md) and [Design Rationale](design_rationale.md).
+The two build phases share one pipeline. The **1-unit baseline** certifies a single theory unit on its own -- it exercises every layer except the interlock. The **N-unit `MacroDAG` expansion** reuses the same `TheoryBase` units and chains arbitrary acyclic DAGs of theories (`22` skeletons / `44` benchmark twins across `9` topology motifs, or `10` training motifs including `negative_scale`, in `configs/macro_dag/` and `generated/macro_dag/`) via typed `InjectContract` edges. See [MacroDAG Guide](guides/macro_dag_guide.md) and [Design Rationale](design_rationale.md).
 
 ### Baseline -- 1-unit (pair-exclusion)
 
@@ -52,8 +52,8 @@ flowchart TB
 | Component | pair_exclusion (bipartite) | non-bipartite theory |
 |---|---|---|
 | tau(G) pre-filter | Polynomial -- Koenig / bipartite matching | Unavailable -- vertex cover is NP-hard on general graphs |
-| `is_alcuin_deadlocked` | Exact polynomial-time Csorba §7.2 bipartite $s$-$t$ min-cut check in `theories/pair_exclusion/prefilter.py` (`0 FP`, `0 FN` for all `tau >= 1` and all `n`), plus dual max-flow UNSAT certificate helpers (`alcuin_deadlock_certificate`, `verify_alcuin_deadlock_certificate`), verified across all `7,037` `tau >= 1` `annotated_n4..n10.json` entries, `63/63` E32 Tier-1 FNs, and seeded `solve_nx` sweeps (`tests/theories/pair_exclusion/test_csorba_deadlock.py`). Companion Lean 4 proofs formalize Theorem 3.1 + bipartite algebraic reductions for all `tau >= 1` and unconditional soundness of historical v3 Tiers 1-3. | No equivalent; solver must decide UNSAT |
-| Slack Ladder Principle | Confirmed exact classifier for ¬deadlocked entries (n<=10); reduced in Lean 4 to `FwdNonempty` (modulo §7.2 step 3 `Safe G left` spec fix) | Depends on tau(G) pre-filter; loses all confirmed tiers |
+| `is_alcuin_deadlocked` | Exact polynomial-time Csorba §7.2 bipartite $s$-$t$ min-cut check in `theories/pair_exclusion/prefilter.py` (`0 FP`, `0 FN` for all `tau >= 1` and all `n`), plus dual max-flow UNSAT certificate helpers (`alcuin_deadlock_certificate`, `verify_alcuin_deadlock_certificate`), verified across all `7,037` `tau >= 1` `annotated_n4..n10.json` entries, `63` previously missed Tier-1 deadlock cases, and seeded `solve_nx` sweeps (`tests/theories/pair_exclusion/test_csorba_deadlock.py`). Companion Lean 4 proofs formalize Theorem 3.1 + bipartite algebraic reductions for all `tau >= 1` and unconditional soundness of the prior 3-tier heuristic. | No equivalent; solver must decide UNSAT |
+| Slack Ladder Principle | Confirmed exact classifier for $\neg\text{deadlocked}$ entries ($n \le 10$); reduced in Lean 4 to `FwdNonempty` (modulo §7.2 step 3 `Safe G left` spec fix) | Depends on tau(G) pre-filter; loses all confirmed tiers |
 | Classification table | Complete for n<=9; certified for most entries at n<=10 | Must be rebuilt from scratch |
 | Three-solver pipeline, gates, BFS, Z3 | -- | Retained unchanged -- all theory-agnostic |
 
@@ -84,7 +84,7 @@ Gate 3 is the minimal-defect check: the capacity must be the *only* constraint s
 
 The `MacroDAG` pipeline (`theories/macro_dag.py`, `theories/interlock.py`, `theories/dimensions.py`) reuses the same `TheoryBase` units and adds typed `InjectContract` edges so arbitrary acyclic DAGs of theories compose without changing individual theory solvers. Each edge either transforms a scalar out-port via an integer affine map (`y = scale * x + offset`, `scale != 0`) or projects an `ENTITY_SET` induced subgraph (`scale=1, offset=0`).
 
-`INTERLOCK_REGISTRY` (`theories/interlock_registry.py`) covers all **8 Core Suite theories** (`T1.1`, `T1.2`, `T1.2b`, `T2.1`, `T2.2a`, `T2.2b`, `T3.1`, `T3.2`). Arbitrary N-unit chains, fan-in/fan-out, diamond, and hourglass motifs are built and verified across `22` skeletons (`configs/macro_dag/`) and `44` benchmark twins (`generated/macro_dag/`). See [Macro-DAG Guide](guides/macro_dag_guide.md) for the full contract table and backward calibration math.
+`INTERLOCK_REGISTRY` (`theories/interlock_registry.py`) covers all **8 Core Suite theories** (`T1.1`, `T1.2`, `T1.2b`, `T2.1`, `T2.2a`, `T2.2b`, `T3.1`, `T3.2`). Arbitrary N-unit chains, fan-in/fan-out, diamond, and hourglass motifs are built and verified across `22` skeletons (`configs/macro_dag/`) and `44` benchmark twins (`generated/macro_dag/`). See [MacroDAG Guide](guides/macro_dag_guide.md) for the full contract table and backward calibration math.
 
 ### Module abstraction
 
@@ -175,7 +175,7 @@ The two `theories/` nodes are separate instances of the same base class (`theori
 All **8 Core Suite theories** have consensus verifiers registered in `theories/registry.py` (`THEORY_REGISTRY`), dispatched automatically by `python3 -m cspgen verify` and `tools/verify_puzzle.py`. Six of the eight theories also ship standalone `certifying_verifier.py` modules (`verify_candidate`) implementing independent pure-Python verification layers. See [Verifier Patterns Guide](guides/verifier_patterns_guide.md).
 
 Independent multi-solver cross-checks are implemented for:
-- **`pair_exclusion` (`T1.2a`):** Z3+BFS (primary, every `solve()` call), Koenig `tau(G)` structural UNSAT proof, NetworkX state-graph solver (`theories/pair_exclusion/solver_nx.py`, `--cross-check`), and Clingo/ASP solver (`theories/pair_exclusion/solver_asp.py`, `--cross-check-asp`). Disagreement is a hard rejection, never a silent pass.
+- **`pair_exclusion` (`T1.2`):** Z3+BFS (primary, every `solve()` call), Koenig `tau(G)` structural UNSAT proof, NetworkX state-graph solver (`theories/pair_exclusion/solver_nx.py`, `--cross-check`), and Clingo/ASP solver (`theories/pair_exclusion/solver_asp.py`, `--cross-check-asp`). Disagreement is a hard rejection, never a silent pass.
 - **`step_precedence` (`T2.1`):** NetworkX topological sort (primary) and stdlib `graphlib` + bitmask DP (`theories/step_precedence/solver_graphlib.py`, `--cross-check`).
 
 ```mermaid
@@ -253,7 +253,7 @@ The equivalence check is a theory-supplied contract: `equivalence_check(spec_ori
 ## Current Scope & Related Docs
 
 - **Core Suite (`8 / 8` theories):** `bipartite_vertex_cover`, `pair_exclusion`, `weighted_exclusion`, `step_precedence`, `critical_path_scheduling`, `parallel_workflow_cover`, `binary_clause_logic`, `temporal_clause_logic`.
-- **MacroDAG (`22` skeletons / `44` twins):** Full contract table and calibration workflow in [Macro-DAG Guide](guides/macro_dag_guide.md).
+- **MacroDAG (`22` skeletons / `44` twins):** Full contract table and calibration workflow in [MacroDAG Guide](guides/macro_dag_guide.md).
 - **CLI & manifest (`12` subcommands):** [CLI Architecture](cli_architecture.md) and `python3 -m cspgen --schema`.
 - **Prose cascade (`L0`-`L3`):** [Two-Path Prose Guide](guides/two_path_prose_guide.md).
 - **Training datasets & RLVR auditing:** [Training Dataset Guide](guides/training_dataset_guide.md).

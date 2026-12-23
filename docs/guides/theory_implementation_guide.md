@@ -64,7 +64,7 @@ docs/
 
 **Sibling module convention.** The file structure above matches the pair_exclusion reference implementation, which delegates `valid_state`, `prefilter`, and `replay_validator` to sibling modules and imports them into `solver.py`. This is organisational convention, not a framework requirement. A new theory can be implemented entirely in `solver.py` if preferred. The framework only looks for the `TheoryBase` subclass - it does not inspect the other files.
 
-**Spec contract.** Every spec dict passed to `run_gates` must carry `'theory': 'your_theory'` as a framework-level key. This is how `load_theory()` (in `theories/base.py`) and Phase 1 validation know which module to load. All other required keys are theory-defined and checked via `solve_required_fields()` (§2i).
+**Spec contract.** Every spec dict passed to `run_gates` must carry `'theory': 'your_theory'` as a framework-level key. This is how `load_theory()` (in `theories/base.py`) and the initial `'theory'` check know which module to load. All other required keys are theory-defined and checked via `solve_required_fields()` (§2i).
 
 ---
 
@@ -182,7 +182,7 @@ Called by `run_gates` at the pre-gate, before any solver runs. Raises `TheoryBou
 
 The default no-op is correct for theories whose solvability is structural (acyclicity, satisfiability) rather than state-reachability. Do not override unless your theory has explicit `start`/`goal` states.
 
-**pair_exclusion pattern:** delegate to `valid_state` for start and goal. `valid_state` internally calls `_require_spec`, which performs deeper schema checks (capacity type, escort membership, start/goal key-set consistency against objects) that Phase 2's top-level key-presence check does not cover. Errors from `_require_spec` are schema violations - re-raise as `SpecContractError` so they hard-abort the pipeline rather than masking as a soft gate=0 re-propose signal:
+**pair_exclusion pattern:** delegate to `valid_state` for start and goal. `valid_state` internally calls `_require_spec`, which performs deeper schema checks (capacity type, escort membership, start/goal key-set consistency against objects) that the top-level key-presence check does not cover. Errors from `_require_spec` are schema violations - re-raise as `SpecContractError` so they hard-abort the pipeline rather than masking as a soft gate=0 re-propose signal:
 
 ```python
 def validate_boundary_conditions(self, spec):
@@ -214,15 +214,15 @@ def has_scalar_bound(self) -> bool:
     return False
 ```
 
-**T4 note.** For T4 (`disjoint_paths`, dual edge-cut budget K), return `True` and implement `make_unconstrained` to relax K (`K = |E|`) - the Gate 3 structural question is identical: is UNSAT caused by the K-constraint alone?
+**Illustrative future-theory note (not implemented in `theories/`).** For a scalar-bounded edge-cut budget theory with upper threshold $K$, return `True` and implement `make_unconstrained` to relax $K$ (`K = |E|`) so Gate 3 still asks whether UNSAT is caused by the $K$-constraint alone.
 
 ---
 
 ### 2i. `solve_required_fields() -> frozenset` and `required_fields() -> frozenset`
 
-**Always implement both in the solver pipeline.** `required_fields()` is the canonical Macro-DAG in-port declaration - implement it with the frozenset of keys your theory needs in the spec. `solve_required_fields()` defaults to `required_fields()` in `TheoryBase`; leave the delegation in place unless the solve contract differs from the equivalence-gate contract (e.g. the solver needs a field the prose pipeline does not).
+**Always implement both in the solver pipeline.** `required_fields()` is the canonical MacroDAG in-port declaration - implement it with the frozenset of keys your theory needs in the spec. `solve_required_fields()` defaults to `required_fields()` in `TheoryBase`; leave the delegation in place unless the solve contract differs from the equivalence-gate contract (e.g. the solver needs a field the prose pipeline does not).
 
-`run_gates` calls `solve_required_fields()` at Phase 2 (after confirming `'theory'` is present) to check that the spec carries all required fields before any method is called. Raises `SpecContractError` if any are missing - hard abort.
+`run_gates` calls `solve_required_fields()` (after confirming `'theory'` is present) to check that the spec carries all required fields before any method is called. Raises `SpecContractError` if any are missing - hard abort.
 
 `tests/meta/test_theory_doc_contracts.py` calls `required_fields()` directly and asserts it matches the In-ports block in `docs/theories/your_theory.md`. Leaving `required_fields()` unimplemented when the theory doc exists causes this test to fail.
 
@@ -246,7 +246,7 @@ def solve_required_fields(self) -> frozenset:
 
 **Always override this in the solver pipeline.** Return the frozenset of UpperSnakeCase port names this theory emits in `formal_record` (e.g. `CriticalPathTheory.out_port_keys()` returns `frozenset({"Critical_path_length", "Critical_path", "Order"})`).
 
-`tests/meta/test_theory_doc_contracts.py` asserts `out_port_keys()` matches the Out-ports block in `docs/theories/your_theory.md`. Implement this alongside `required_fields()` - the two form the Macro-DAG port contract for your theory.
+`tests/meta/test_theory_doc_contracts.py` asserts `out_port_keys()` matches the Out-ports block in `docs/theories/your_theory.md`. Implement this alongside `required_fields()` - the two form the MacroDAG port contract for your theory.
 
 ```python
 def out_port_keys(self) -> frozenset:

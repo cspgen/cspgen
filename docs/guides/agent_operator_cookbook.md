@@ -13,7 +13,7 @@ Always invoke `python3 -m cspgen` from the repository root and pass `--json` on 
 python3 -m cspgen doctor --json
 ```
 
-Proceed only when `"ok": true` (`8/8` registries, `22` Macro-DAG skeletons, `44` benchmark twins, `10`-pair held-out catalogs across all `8` theories).
+Proceed only when `"ok": true` (`8/8` registries, `22` MacroDAG skeletons, `44` benchmark twins, `10`-pair held-out catalogs across all `8` theories).
 
 ### Recipe 2: Synthesize & Cross-Verify a Spec (`$0` offline)
 
@@ -34,7 +34,7 @@ python3 -m cspgen audit-dataset /tmp/training_batch --verify-oracles --strict --
 ### Recipe 4: Offline Oracle & Blind Sandboxed Evaluation (`$0` offline)
 
 ```bash
-# Deterministic oracle sanity check across all 8 theories + Macro-DAGs
+# Deterministic oracle sanity check across all 8 theories + MacroDAGs
 python3 -m cspgen eval-pilot --canonical-suite --per-theory-pairs 10 --eval-suite all --level 2 --bridge-mode latent --oracle --require-unsat-cert -o /tmp/oracle_report.json
 
 # Blind prompt export + external responses grading
@@ -70,7 +70,7 @@ python3 -m cspgen eval-pilot --canonical-suite --model openai/<served-model> --c
 | Exit `0` (`ok: true`) | Stage succeeded | `n/a` | Continue to next pipeline stage |
 | Exit `2` (`certify-prose*`) | Degraded below `--target-level` | `false` | Accept fallback with `--accept-degraded` or widen model config |
 | `BUDGET_EXHAUSTED` | Synthesis hit `--budget` or `--max-retries` | `true` | Increment `--seed`, increase `--budget` / `--max-retries`, or widen bounds |
-| `GATE_REJECTED` | Spec failed Gate 4 cliff, TC4, or `verify` check | `true` / `false` | Widen `--slack-range` / `--deficit-range` or re-synthesize with a new `--seed` |
+| `GATE_REJECTED` | Spec failed Gate 4 cliff, single-UNSAT-core isolation (TC4), or `verify` check | `true` / `false` | Widen `--slack-range` / `--deficit-range` or re-synthesize with a new `--seed` |
 | `INVALID_ARGS` | Bad CLI flags, missing path, or invalid JSON config | `false` | Inspect `python3 -m cspgen <stage> --schema` and fix arguments |
 | `MISSING_MODEL_CONFIG` | Missing model var/API key or `--check-endpoint` failed | `false` / `true` | Set `LLM_API_BASE` or model env vars (`PROSE_MODEL`, `RECEIVER_MODEL`) |
 | `AUDIT_FAILED` | Dataset integrity, held-out leak, oracle, or `doctor` offline failure | `false` | Inspect `findings` / `issues` and rebuild artifacts from clean inputs |

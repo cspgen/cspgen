@@ -1,6 +1,6 @@
 # cspgen
 
-Certified constraint-satisfaction puzzle generator with multi-solver verification, typed Macro-DAG composition, deterministic-first prose rendering, and RLVR/SFT dataset auditing.
+Certified constraint-satisfaction puzzle generator with multi-solver verification, typed MacroDAG composition, deterministic-first prose rendering, and RLVR/SFT dataset auditing.
 
 > [!NOTE]
 > **Public alpha (`v0.2.x`).** For authoritative live CLI contracts and JSON stage schemas, run `python3 -m cspgen --help` and `python3 -m cspgen --schema`.
@@ -8,10 +8,10 @@ Certified constraint-satisfaction puzzle generator with multi-solver verificatio
 ## What's Inside
 
 - **8 Core Suite CSP theories** across 3 orthogonal dyadic axes:
-  - `T1` (exclusion / vertex cover): `bipartite_vertex_cover` (`T1.1`), `pair_exclusion` (`T1.2a`), `weighted_exclusion` (`T1.2b`)
+  - `T1` (exclusion / vertex cover): `bipartite_vertex_cover` (`T1.1`), `pair_exclusion` (`T1.2`), `weighted_exclusion` (`T1.2b`)
   - `T2` (precedence / scheduling): `step_precedence` (`T2.1`), `critical_path_scheduling` (`T2.2a`), `parallel_workflow_cover` (`T2.2b`)
   - `T3` (signed implication / 2-SAT): `binary_clause_logic` (`T3.1`), `temporal_clause_logic` (`T3.2`)
-- **N-unit `MacroDAG` composition** across 22 skeletons / 44 certified twin files and 9 topology motifs, with compile-time dimensional port typing (`theories/dimensions.py`), `InjectContract` affine transfers, `ENTITY_SET` projection, and TC4 single-UNSAT-core isolation.
+- **N-unit `MacroDAG` composition** across 22 skeletons / 44 certified twin files and 9 topology motifs (10 training motifs including `negative_scale`), with compile-time dimensional port typing (`theories/dimensions.py`), `InjectContract` affine transfers, `ENTITY_SET` projection, and single-UNSAT-core isolation (TC4).
 - **Multi-solver verification & certificates:** Pure-Python replay validators, polynomial Min-Max dual UNSAT certificates, Gate 1-3 minimal-defect checks, opt-in Gate 4 non-triviality cliffs, and cross-solver agreement (`Z3+BFS`, `NetworkX`, `Clingo/ASP`, `graphlib`).
 - **Template-First prose cascade (`L0`-`L3`):** Deterministic `$0` rendering for `L0`-`L2` and optional LLM `adapt()` + round-trip equivalence gating at `L3` (requires `.[llm]`).
 - **Training & evaluation pipelines:** Stratified `raw` / `rlvr` / `sft_chat` batch generation, SHA-256 & leakage auditing, oracle completion scoring, and paired evaluation reports across 12 CLI subcommands.
@@ -69,7 +69,7 @@ CSPGEN_REQUIRE_EXTERNAL_CATALOGS=1 .venv/bin/python -m pytest -m catalog
 - [Glossary](docs/glossary.md) -- canonical terminology
 
 ### Guides
-- [Macro-DAG Guide](docs/guides/macro_dag_guide.md) -- wiring, backward calibration, motifs, and training mode
+- [MacroDAG Guide](docs/guides/macro_dag_guide.md) -- wiring, backward calibration, motifs, and training mode
 - [Training Dataset Guide](docs/guides/training_dataset_guide.md) -- `build-training-batch`, export formats, RLVR scoring, and `audit-dataset`
 - [Agent Operator Cookbook](docs/guides/agent_operator_cookbook.md) -- `--json` envelopes, error codes, and automation recipes
 - [Two-Path Prose Guide](docs/guides/two_path_prose_guide.md) -- Template-First Cascade (`L0`-`L2` template, `L3` `adapt()`)
@@ -78,7 +78,7 @@ CSPGEN_REQUIRE_EXTERNAL_CATALOGS=1 .venv/bin/python -m pytest -m catalog
 - [Spec Model Guide](docs/guides/spec_model_guide.md) | [Verifier Patterns Guide](docs/guides/verifier_patterns_guide.md) | [Static Analysis Guide](docs/guides/static_analysis_guide.md) | [Test Suite Guide](docs/guides/test_suite_guide.md) | [Code Audit Criteria](docs/guides/code_audit_criteria.md)
 
 ### Theory References
-- `T1`: [bipartite_vertex_cover](docs/theories/bipartite_vertex_cover.md) (`T1.1`) | [pair_exclusion](docs/theories/pair_exclusion.md) (`T1.2a`) | [weighted_exclusion](docs/theories/weighted_exclusion.md) (`T1.2b`)
+- `T1`: [bipartite_vertex_cover](docs/theories/bipartite_vertex_cover.md) (`T1.1`) | [pair_exclusion](docs/theories/pair_exclusion.md) (`T1.2`) | [weighted_exclusion](docs/theories/weighted_exclusion.md) (`T1.2b`)
 - `T2`: [step_precedence](docs/theories/step_precedence.md) (`T2.1`) | [critical_path_scheduling](docs/theories/critical_path_scheduling.md) (`T2.2a`) | [parallel_workflow_cover](docs/theories/parallel_workflow_cover.md) (`T2.2b`)
 - `T3`: [binary_clause_logic](docs/theories/binary_clause_logic.md) (`T3.1`) | [temporal_clause_logic](docs/theories/temporal_clause_logic.md) (`T3.2`)
 

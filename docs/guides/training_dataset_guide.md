@@ -1,8 +1,8 @@
 # Curriculum Training Dataset & Train/Eval Deduplication Guide
 
-**Status:** Active (Wave C1 Slice C1.2 + Wave C2 Slice C2.1) | **Builder:** `scripts/training/build_curriculum_dataset.py` | **Auditor:** `scripts/training/audit_dataset.py` | **Adapters:** `scripts/training/_macro_dag_training_adapters.py` | **Dedup:** `theories/dedup.py` | **CLI:** `python3 -m cspgen build-training-batch`, `python3 -m cspgen audit-dataset`
+**Status:** Active | **Builder:** `scripts/training/build_curriculum_dataset.py` | **Auditor:** `scripts/training/audit_dataset.py` | **Adapters:** `scripts/training/_macro_dag_training_adapters.py` | **Dedup:** `theories/dedup.py` | **CLI:** `python3 -m cspgen build-training-batch`, `python3 -m cspgen audit-dataset`
 
-This guide documents how to generate deterministic, non-trivial, deduplicated `L0`-`L2` raw, RLVR, and SFT-chat training batches across all 8 Core Suite single theories and all 10 MacroDAG motifs (`22` skeletons, plus legacy aliases `linear` and `converging`) at `$0` LLM cost.
+This guide documents how to generate deterministic, non-trivial, deduplicated `L0`-`L2` raw, RLVR, and SFT-chat training batches across all 8 Core Suite single theories and all 10 MacroDAG training motifs (the 9 topology motifs plus `negative_scale`, across `22` skeletons, plus legacy aliases `linear` and `converging`) at `$0` LLM cost.
 
 ---
 

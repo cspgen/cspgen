@@ -1,7 +1,7 @@
 """
 Contract test: theory doc port declarations must match solver method contracts.
 
-For every docs/theories/*.md that contains a "Port naming (Macro-DAG interface)"
+For every docs/theories/*.md that contains a "Port naming (MacroDAG interface)"
 block, asserts that:
 
   1. theory.required_fields() == in-ports declared in the block
@@ -29,7 +29,7 @@ from theories.base import load_theory
 
 _THEORIES_DOC_DIR = Path(__file__).resolve().parents[2] / "docs" / "theories"
 
-_PORT_NAMING_HEADER = re.compile(r'\*\*Port naming \(Macro-DAG interface\)\.\*\*')
+_PORT_NAMING_HEADER = re.compile(r'\*\*Port naming \(Macro-?DAG interface\)\.\*\*')
 # Capture a port bullet as a block until the next bullet or blank line (handles wrapping).
 _OUT_PORT_BLOCK  = re.compile(r'^- Out-ports \(UpperSnakeCase\):\s*(.*?)(?=\n- |\n\n|\Z)', re.DOTALL | re.MULTILINE)
 _IN_PORT_BLOCK   = re.compile(r'^- In-ports \(snake_case\):\s*(.*?)(?=\n- |\n\n|\Z)',      re.DOTALL | re.MULTILINE)
@@ -109,7 +109,7 @@ def test_port_contracts(theory_name: str, doc_path: Path) -> None:
 def test_parse_doc_ports_crlf_immunity(tmp_path: Path) -> None:
     """R7 [boundary-validation]: CRLF line endings must not bleed trailing paragraphs into ports."""
     doc_content = (
-        "**Port naming (Macro-DAG interface).**\r\n"
+        "**Port naming (MacroDAG interface).**\r\n"
         "- Out-ports (UpperSnakeCase): `Out_port` (int)\r\n"
         "- In-ports (snake_case): `in_port` (int)\r\n"
         "\r\n"
@@ -126,7 +126,7 @@ def test_parse_doc_ports_crlf_immunity(tmp_path: Path) -> None:
 def test_parse_doc_ports_raises_on_missing_out_ports_block(tmp_path: Path) -> None:
     """R10 [multistate-propagation]: Missing Out-ports bullet must raise ValueError, not return empty frozenset."""
     doc_content = (
-        "**Port naming (Macro-DAG interface).**\n"
+        "**Port naming (MacroDAG interface).**\n"
         # Out-ports line deliberately omitted
         "- In-ports (snake_case): `in_port` (int)\n"
     )
@@ -140,7 +140,7 @@ def test_parse_doc_ports_raises_on_missing_out_ports_block(tmp_path: Path) -> No
 def test_parse_doc_ports_raises_on_missing_in_ports_block(tmp_path: Path) -> None:
     """R10 [multistate-propagation]: Missing In-ports bullet must raise ValueError, not return empty frozenset."""
     doc_content = (
-        "**Port naming (Macro-DAG interface).**\n"
+        "**Port naming (MacroDAG interface).**\n"
         "- Out-ports (UpperSnakeCase): `Out_port` (int)\n"
         # In-ports line deliberately omitted
     )

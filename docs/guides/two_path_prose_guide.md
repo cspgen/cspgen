@@ -2,7 +2,7 @@
 
 **Status:** Active (8/8 Core Suite parity at L0-L3) · **Code:** `prose/certify_prose.py`, `prose/template_render.py`, `prose/renderers/`, `prose/macro_dag_render.py`, `prose/adapt_invariants.py`
 
-Stage 2 replaces the legacy LLM-wrap retry loop (`spec_to_prose.py`, `--wrap-mode llm`) with **Template-First Cascade**:
+**Template-First Cascade** renders deterministic prose at `L0`-`L2` and supports LLM-adapted narrative prose at `L3`:
 - **`template` mode (`run_template_phase()`, L0-L2, `$0` wrap cost):** Deterministic per-theory rendering via `prose/renderers/<theory>.py`, deterministic `prose_checks.check()`, greedy LLM extraction (`prose_to_spec.extract(..., temperature=0.0)`), and `equivalence_gate.check()`.
 - **`adapt` mode (`run_adapt_phase()`, L3+, LLM):** Deterministic `L0_THEMED_PRESET` draft -> LLM `adapt()` into a three-paragraph narrative -> `prose_checks.check()` -> `_run_pre_extract_invariants()` -> `extract()` -> `equivalence_gate.check()`.
 - **`cascade` mode (CLI default):** Tries the highest supported tier for `--target-level` and degrades cleanly down to `template-L0` floor without propagating operational errors across phases.

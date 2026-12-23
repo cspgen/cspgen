@@ -10,7 +10,7 @@ For operational details and CLI contracts, prefer live code, `python3 -m cspgen 
 
 ### Jo-block composability
 
-`cspgen` follows a gauge-block ("Jo-block") composability model: every theory unit is individually certified in polynomial time (or bounded cross-checked verification), and units compose through an acyclic [Macro-DAG](guides/macro_dag_guide.md) whose certification survives composition. A composed puzzle carries both end-to-end parameter replay and single-unit-flip UNSAT isolation (TC4): flipping one targeted unit provably flips the composite verdict without hidden second defects.
+`cspgen` follows a gauge-block ("Jo-block") composability model: every theory unit is individually certified in polynomial time (or bounded cross-checked verification), and units compose through an acyclic [MacroDAG](guides/macro_dag_guide.md) whose certification survives composition. A composed puzzle carries both end-to-end parameter replay and single-unit-flip UNSAT isolation (TC4): flipping one targeted unit provably flips the composite verdict without hidden second defects.
 
 ### The accepted P-time trade-off
 
@@ -33,7 +33,7 @@ The same round-trip certification loop (`wrap -> extract -> equivalence_check`) 
 
 The target operating boundary is: **the AI composes, the verifier certifies, and humans own the trust base and target distribution.**
 
-- Automated callers may compose Macro-DAGs, run generators, and invoke certification loops because verification is cheap and deterministic.
+- Automated callers may compose MacroDAGs, run generators, and invoke certification loops because verification is cheap and deterministic.
 - Changes to the trust base (`theories/`, `verifiers/`, golden fixtures, catalog integrity) require human review -- a certificate proves consistency with the checker, not that the checker is sound.
 - Target distributions, coverage goals, and non-triviality bounds stay human-specified to prevent yield-driven mode collapse toward trivially easy instances.
 
@@ -51,7 +51,7 @@ The Core Suite spans three fundamental dyadic (arity-2) edge topologies -- the t
 
 | Axis | Topology | Mathematical core | Level 1 (atomic basis) | Level 2 (operational composites) |
 |---|---|---|---|---|
-| `T1` | Unoriented (symmetric) | Bipartite exclusion / vertex cover | `T1.1` [`bipartite_vertex_cover`](theories/bipartite_vertex_cover.md) | `T1.2a` [`pair_exclusion`](theories/pair_exclusion.md), `T1.2b` [`weighted_exclusion`](theories/weighted_exclusion.md) |
+| `T1` | Unoriented (symmetric) | Bipartite exclusion / vertex cover | `T1.1` [`bipartite_vertex_cover`](theories/bipartite_vertex_cover.md) | `T1.2` [`pair_exclusion`](theories/pair_exclusion.md), `T1.2b` [`weighted_exclusion`](theories/weighted_exclusion.md) |
 | `T2` | Oriented (asymmetric) | DAG precedence / partial order | `T2.1` [`step_precedence`](theories/step_precedence.md) | `T2.2a` [`critical_path_scheduling`](theories/critical_path_scheduling.md), `T2.2b` [`parallel_workflow_cover`](theories/parallel_workflow_cover.md) |
 | `T3` | Signed-involutive | Skew-symmetric implication graph | `T3.1` [`binary_clause_logic`](theories/binary_clause_logic.md) | `T3.2` [`temporal_clause_logic`](theories/temporal_clause_logic.md) |
 
@@ -61,7 +61,7 @@ Orthogonal axes compose multiplicatively rather than additively (yielding six di
 
 Across all three axes, stepping from dyadic (arity-2) to ternary (arity-3) constraints crosses the tractability cliff: 2-SAT -> 3-SAT, bipartite matching / 2-coloring -> 3D matching / 3-coloring, DAG precedence -> disjunctive scheduling. Each axis preserves polynomial tractability at Level 2 through a distinct algebraic buffer:
 
-- **`T1`:** Total unimodularity and bipartite structure (Konig's theorem equating minimum vertex cover and maximum matching).
+- **`T1`:** Total unimodularity and bipartite structure (Koenig's theorem equating minimum vertex cover and maximum matching).
 - **`T2`:** Acyclicity (topological sorting, longest-path DP, and Dilworth's theorem via comparability bipartite matching).
 - **`T3`:** Contrapositive involution (if `A -> B` then `not B -> not A`), keeping 2-SAT linear-time via Tarjan SCC.
 
@@ -79,7 +79,7 @@ A **distinctness guard** rejects syntactic reformulations of an existing theory 
 ### Naming and framing rationale
 
 - **`binary_clause_logic` (`T3.1`):** Avoids "implication logic" (risks collapsing to Horn clauses without bare disjunctions) and avoids "knights and knaves" (reduces to XOR-SAT / parity and drops general disjunctive clauses).
-- **`pair_exclusion` (`T1.2a`):** Retained as a stable module/CLI identifier; conceptually it models *constrained reachability / reconfiguration exclusion* where a bipartite conflict graph bounds legal state transitions.
+- **`pair_exclusion` (`T1.2`):** Retained as a stable module/CLI identifier; conceptually it models *constrained reachability / reconfiguration exclusion* where a bipartite conflict graph bounds legal state transitions.
 
 ### Suite boundary and negative exemplars
 
@@ -89,11 +89,11 @@ A **distinctness guard** rejects syntactic reformulations of an existing theory 
 
 ---
 
-## 3. Why Macro-DAG Interlock Contracts Are Designed This Way
+## 3. Why MacroDAG Interlock Contracts Are Designed This Way
 
 ### Inline typed slug IR
 
-Macro-DAG edges use compact inline slugs of the form `u{id}:T{axis}.{level}{variant?}.{port?}` (see [Macro-DAG Guide](guides/macro_dag_guide.md)). Slugs live in a finite static type space, stay readable on a single line for diffs and ablations, allow unambiguous `split(".")` parsing, and encode port direction directly via casing: **`UpperSnakeCase`** for out-ports (`Min_solution_steps`, `Antichain_size`) and **`snake_case`** for in-ports (`deadline`, `capacity`, `workers`). Mnemonic-axis validation ensures the slot matches the registered theory.
+MacroDAG edges use compact inline slugs of the form `u{id}:T{axis}.{level}{variant?}.{port?}` (see [MacroDAG Guide](guides/macro_dag_guide.md)). Slugs live in a finite static type space, stay readable on a single line for diffs and ablations, allow unambiguous `split(".")` parsing, and encode port direction directly via casing: **`UpperSnakeCase`** for out-ports (`Min_solution_steps`, `Antichain_size`) and **`snake_case`** for in-ports (`deadline`, `capacity`, `workers`). Mnemonic-axis validation ensures the slot matches the registered theory.
 
 ### Compile-time dimensional typing
 
@@ -119,7 +119,7 @@ Python types (`int`, `float`) cannot distinguish a crossing count from a worker 
 `validate_inline_edge_list()` enforces 7 structural checks (slug syntax, type consistency, port casing, mnemonic-axis alignment, registry membership, port existence, and dimension compatibility + unit `ENTITY_SET` transform). At the graph level:
 
 - **In-port disjointness:** Incoming fan-in edges at a node must target distinct in-ports, preventing implicit arity-3 collisions on a single parameter.
-- **Acyclic Macro-DAG:** Verified via `nx.is_directed_acyclic_graph`, keeping execution linear in the unit graph.
+- **Acyclic MacroDAG:** Verified via `nx.is_directed_acyclic_graph`, keeping execution linear in the unit graph.
 - **Single-pass interlock:** An inject adapter must run in one pass without search or backtracking; otherwise it hides an NP-time unit and belongs in `theories/`.
 - **TC4 single-UNSAT-core isolation:** Each UNSAT twin isolates one defect. Motifs prone to ambiguous multi-core failures (such as Crown/W-shape patterns) are excluded from the benchmark suite policy, and `fixed_spec` twins share identical upstream specs outside the target path.
 - **Graph-intrinsic vs. `None`-sentinel UNSAT out-ports:** Some ports remain well-defined even when a unit fails its scalar bound (e.g., `T1.1.Vertex_cover_size`), while UNSAT-gated ports (e.g., `T1.2.Min_solution_steps`, `T1.2b.Cut_weight`) emit `None` and raise `UpstreamUnsatError` to halt forward evaluation cleanly.
@@ -191,7 +191,7 @@ Forward random sampling wastes budget in trivial or unsolvable regions. Backward
 Operational details and export formats live in the [Training Dataset Guide](guides/training_dataset_guide.md). Five principles guide dataset generation:
 
 - **Tight, verifiable structure:** Pair every task with deterministic SAT/UNSAT certificates rather than bare binary labels.
-- **Orthogonal multi-theory diversity:** Cover all 8 Core Suite theories and 9 MacroDAG motifs so models cannot overfit a single puzzle family.
+- **Orthogonal multi-theory diversity:** Cover all 8 Core Suite theories and 9 topology motifs (10 training motifs including `negative_scale`) so models cannot overfit a single puzzle family.
 - **Decomposable curriculum:** Scale from single-unit `L0` templates to multi-unit `MacroDAG` compositions with controlled `slack` and `deficit` calibrated via Gate 4 cliffs.
 - **Separate SFT formatting from RLVR generalization:** Use SFT shards to stabilize structured reasoning/output format; rely on RLVR certificate scoring (`verifiers/rlvr_reward.py`) and non-adjacent twin splits (`shuffled`, `separate_shards`) to eliminate shortcutting.
 - **Evaluate transfer outside synthetic templates:** Track capability curves across instance coordinates and treat template-level memorization separately from instance-level contamination.

@@ -178,7 +178,7 @@ Because `ge=0` silently admits booleans under Pydantic lax parsing, `BaseSpec` p
 
 Bare parameter names (`capacity`, `dependencies`, `budget`, `horizon`) are operationally ambiguous without explicit semantic flags (the "Simulator Problem": e.g., whether `capacity` counts the escort, whether `[u, v]` means `u` before `v` or vice versa, or whether `horizon` is `0..T` inclusive).
 
-To eliminate ambiguity without breaking existing JSON specs, Wave 4 theories pair a Pydantic `*Semantics` sub-model with a pure-Python `validate_semantics()` helper:
+To eliminate ambiguity without breaking existing JSON specs, theories implementing explicit `*Semantics` sub-models pair a Pydantic sub-model with a pure-Python `validate_semantics()` helper:
 
 1. **Backwards-compatible optional `semantics` block in `BaseSpec`:**
    ```python
@@ -191,7 +191,7 @@ To eliminate ambiguity without breaking existing JSON specs, Wave 4 theories pai
 2. **Pure-Python `validate_semantics(spec)` at non-Pydantic boundaries:**
    Defined in `theories/<theory>/valid_state.py` and invoked by `solver.py`, `prefilter.py`, `verifier.py`, `certifying_verifier.py`, `replay_validator.py`, and `solver_*.py`. It allows `"semantics"` to be absent, and fails fast with `ValueError` (or `(False, reason)` in Pattern 2 `verify_candidate`) on any unknown key or non-canonical flag.
 
-**Wave 4 `*Semantics` models:**
+**Registered `*Semantics` models:**
 
 | Theory | Sub-model | Canonical fields (`extra="forbid"`) |
 |---|---|---|
@@ -318,6 +318,7 @@ These three checks are independent - a sequence can be non-empty but fail simpli
 When boundary specs define scalar metrics derived from graph relations or collection cardinality (e.g. `longest_path_hops`, `critical_path_length`, `duration`, `cost`, `path_count`), boundary validation must enforce bidirectional consistency against container cardinality:
 
 $$\text{len}(E) = 0 \iff \text{metric} = 0$$
+
 $$\text{len}(E) > 0 \implies \text{metric} \ge 1$$
 
 *(unless zero-weight transitions or vertex-weight baselines are explicitly defined by the theory — e.g. in `critical_path_scheduling`, an empty dependency graph has `critical_path_length == max(durations.values()) >= 1`).*
@@ -627,7 +628,7 @@ This is not optional. Catalog entries are produced by older pipeline versions. N
 1. Update `Certified*Spec` and `*UnitResult` in `theories/<theory>/spec_models.py` (and `solver.py` `formal_record` if solver outputs changed).
 2. Regenerate both JSON schemas: `python -m theories.<theory>.spec_models input --write` and `python -m theories.<theory>.spec_models certified --write` (always writing `schemas/<theory>/certified_puzzle_spec.json`).
 3. Update `generators/<theory>/build_annotated_catalog.py` and `backward_synthesizer.py` to emit the updated fields and validate through `verify_candidate` and `Certified*Spec.model_validate`.
-4. Regenerate `catalogs/<theory>/canonical.json` (or `catalogs/pair_exclusion/annotated_n4..10.json` via `build_annotated_catalog.py`) and run `test_spec_models.py`, `test_certifying_verifier.py` / `test_verifiers.py`, and `tests/meta/test_spec_model_contracts.py`.
+4. Regenerate `catalogs/<theory>/canonical.json` (or `catalogs/pair_exclusion/annotated_n4..10.json` via `build_annotated_catalog.py`; `annotated_n4..8.json` are bundled while `annotated_n9.json` and `annotated_n10.json` are externalized in `cspgen/cspgen-datasets` and fetched via `make fetch-catalogs`) and run `test_spec_models.py`, `test_certifying_verifier.py` / `test_verifiers.py`, and `tests/meta/test_spec_model_contracts.py`.
 
 ---
 

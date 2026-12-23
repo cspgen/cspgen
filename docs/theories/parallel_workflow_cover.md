@@ -58,7 +58,7 @@ DAG notation ($G$, $n$, $(A,B) \in E$, $\text{topo}(G)$, $N_{\text{ord}}$, $\ell
 | $K$ | Worker budget - maximum number of chains permitted; $K \ge 1$ |
 | $\alpha(G)$ | Maximum antichain size; equals $\gamma(G)$ by Dilworth's theorem; $\alpha(G) \ge 1$ for any non-empty $G$ |
 | $\gamma(G)$ | Minimum chain cover size; $\gamma(G) = \alpha(G)$ |
-| $\mu$ | Maximum matching size in the comparability bipartite graph $B$; $\alpha(G) = |V| - \mu$ |
+| $\mu$ | Maximum matching size in the comparability bipartite graph $B$; $\alpha(G) = \lvert V\rvert - \mu$ |
 | $G^*$ | Transitive closure of $G$ - directed graph on $V$ with edge $(u,v)$ iff a directed path from $u$ to $v$ exists in $G$ |
 | $B = (V_L \cup V_R, F)$ | Comparability bipartite graph derived from $G^*$ |
 | $A^*$ | A maximum antichain - a set of steps realising $\alpha(G)$; the UNSAT certificate |
@@ -80,7 +80,7 @@ Universal field (`theory`) and certified output fields are defined in [Spec Mode
 | `dependencies` | `[[str, str]]` | Inherited from T2.1 - edge list of $G$; each `[A, B]` means $A$ must precede $B$ |
 | `workers` | `int` | Worker budget $K \ge 1$; SAT iff $\alpha(G) \le K$ |
 
-The SAT twin sets `workers = alpha(G) + slack` (default `slack = 0`, generalized `slack >= 0`). The UNSAT twin sets `workers = alpha(G) - deficit` via `make_twin(spec, *, deficit=1)` (canonical tightest infeasible budget at `deficit = 1`; integer `deficit >= 1` requiring `alpha(G) - deficit >= 1`). This is the direct analogue of `deadline = CP(G, w) - deficit` in `critical_path_scheduling` (T2.2a) and `capacity = τ(G) - deficit` in `pair_exclusion` (where $\tau(G)$ is the minimum vertex cover size - see [`pair_exclusion` §2](pair_exclusion.md)): one targeted scalar change makes the puzzle impossible, and the certificate is local and verifiable without re-running the solver.
+The SAT twin sets `workers = alpha(G) + slack` (default `slack = 0`, generalized `slack >= 0`). The UNSAT twin sets `workers = alpha(G) - deficit` via `make_twin(spec, *, deficit=1)` (canonical tightest infeasible budget at `deficit = 1`; integer `deficit >= 1` requiring `alpha(G) - deficit >= 1`). This is the direct analogue of `deadline = CP(G, w) - deficit` in `critical_path_scheduling` (T2.2a) and `capacity = tau(G) - deficit` in `pair_exclusion` (where $\tau(G)$ is the minimum vertex cover size - see [`pair_exclusion` §2](pair_exclusion.md)): one targeted scalar change makes the puzzle impossible, and the certificate is local and verifiable without re-running the solver.
 
 **Transitive closure note.** Prose may make implied ordering constraints explicit (if the original spec has $\{A \to B,\, B \to C\}$, an extractor may add $A \to C$). The equivalence check normalises both sides via transitive reduction before comparing edge sets; `workers` is matched by value after reduction (see §7). The comparability bipartite graph $B$ is always built from the transitive closure of $G$ - not from the raw (possibly redundant) edge set - so the matching is computed on the canonical DAG regardless of prose expansion.
 
@@ -105,7 +105,7 @@ $$\forall\, i \ne j :\quad \text{no directed path from } v_i \text{ to } v_j \te
 | Minimal budget UNSAT: $n = 2$ independent steps, $K = 1$ | $A^* = \{v_1, v_2\}$, $\alpha(G) = 2 > 1$; tightest domain-valid UNSAT instance under $K \ge 1$. (For $n = 1$, $\alpha(G) = 1$, so no budget UNSAT twin exists within the valid domain.) |
 | $\alpha(G) = K + 1$ | Tightest infeasible case - canonical UNSAT twin configuration (`deficit = 1`) |
 | $\alpha(G) = K + \delta$ ($\delta \ge 1$) | Multi-deficit UNSAT twin (`make_twin(spec, deficit=delta)`, requiring $K \ge L_{\text{triv}}(G)$ for Gate 4b non-triviality) |
-| $A^*$ consists entirely of sources | $|A^*|$ steps with no in-edges and no paths between them; comparability check is trivially $O(|A^*|^2)$ |
+| $A^*$ consists entirely of sources | $\lvert A^*\rvert$ steps with no in-edges and no paths between them; comparability check is trivially $O(\lvert A^*\rvert^2)$ |
 
 **Worked example.** Three steps in a fan-in: $A \xrightarrow{} C$, $B \xrightarrow{} C$. No path between $A$ and $B$.
 
@@ -127,8 +127,8 @@ $\alpha(G) = 2$ (antichain $\{A, B\}$). Matching: the bipartite graph has edges 
 
 **Cliff interface, opt-in Gate 4, & greedy-trap synthesizer (`solver.py`, `backward_synthesizer.py`).** `ParallelWorkflowCoverTheory.has_scalar_bound()` returns `True`, `scalar_bound(spec) = spec["workers"]`, `trivial_sat_bound(spec)` computes $U_{\text{triv}}(G) = \min(|V| - H(G) + 1,\; w_{\text{greedy}}(G))$ via deterministic longest-chain peeling (`_greedy_chain_peeling`, using `nx.lexicographical_topological_sort` DP), and `trivial_unsat_bound(spec)` computes $L_{\text{triv}}(G) = \max(2, |\text{sources}(G)|, |\text{sinks}(G)|)$ if $\alpha(G) \ge 3$ else $1$. Opt-in Gate 4 enforces $\alpha(G) \le K_{\text{SAT}} < U_{\text{triv}}(G)$ and $L_{\text{triv}}(G) \le K_{\text{UNSAT}} < \alpha(G)$. `synthesize` and `synthesize_pair` accept `*, target_antichain_size: int | None = None, slack: int = 0, deficit: int = 1, check_nontriviality: bool = False`: defaults preserve legacy random-DAG / targeted behavior, while `slack > 0` or `check_nontriviality=True` uses planted multi-chain greedy-trap construction (`_build_multi_chain_trap_dag`, `_synthesize_core_targeted_nontrivial`) nesting width-2 trap pairs (`_TRAP_DEPTH_NODES`) with a universal source/sink bottleneck whenever $\alpha(G) \ge 3$.
 
-**Port naming (Macro-DAG interface).** Following the port schema in `theories/interlock_registry.py`:
-- Out-ports (UpperSnakeCase): `Antichain_size` (int), `Antichain_members` (list), `Chain_cover` (list), `Order` (list - the Macro-DAG port name for the topological ordering; the solver's `formal_record` uses the lowercase key `ordering` internally)
+**Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py`:
+- Out-ports (UpperSnakeCase): `Antichain_size` (int), `Antichain_members` (list), `Chain_cover` (list), `Order` (list - the MacroDAG port name for the topological ordering; the solver's `formal_record` uses the lowercase key `ordering` internally)
 - In-ports (snake_case): `workers` (int), `entities` (list), `dependencies` (list)
 
 **Active interlock edge (T2.2b -> T1.1).** The certified `Antichain_size` out-port feeds the downstream `bipartite_vertex_cover` unit. Dilworth's theorem can be proved constructively via reduction to Koenig matching on the comparability bipartite graph (Fulkerson 1956); passing `Antichain_size` from T2.2b to the capacity parameter `k` of T1.1 couples the two theories via this shared min-max duality framework, making `u1:T2.2b.Antichain_size -> u2:T1.1.k` a structurally grounded injection rather than an arbitrary parameter pass. This edge is the T2->T1 direction complement to the active T1->T2 edge `u1:T1.2.Min_solution_steps -> u2:T2.2a.deadline`. T1.1 is registered in `INTERLOCK_REGISTRY` with a `k` in-port; `Antichain_members` is a companion set port available for injection into `entities` if the downstream unit selects a subgraph.

@@ -84,7 +84,7 @@ Certified fields (`CertifiedWeightedExclusionSpec` in `theories/weighted_exclusi
 
 **Why `budget` not `capacity`.** T1.1 uses `capacity` for the integer count budget $K$. T1.2b uses `budget` for the real-valued weight threshold $W$. The field name change signals the shift from cardinality to metric — both are in-ports on the same axis, but they are type-incompatible (`int` vs. `float`) and semantically distinct.
 
-The SAT twin sets `budget = τ_w(G) + slack` (default `slack = 0.0`). The UNSAT twin via `make_twin(spec, *, deficit=1.0)` sets `budget = τ_w(G) - deficit` for any finite positive `deficit <= τ_w(G)` satisfying strict IEEE-754 inequality `cut_weight - deficit < cut_weight` (canonical integer-weight twin: `deficit = 1.0`, `budget = τ_w(G) - 1`); when $E = \emptyset$, $\tau_w(G) = 0$ and no UNSAT twin exists. Both `spec_models.py` and the verifiers (`verifier.py`, `certifying_verifier.py`) enforce general `budget < cut_weight`.
+The SAT twin sets `budget = tau_w(G) + slack` (default `slack = 0.0`). The UNSAT twin via `make_twin(spec, *, deficit=1.0)` sets `budget = tau_w(G) - deficit` for any finite positive `deficit <= tau_w(G)` satisfying strict IEEE-754 inequality `cut_weight - deficit < cut_weight` (canonical integer-weight twin: `deficit = 1.0`, `budget = tau_w(G) - 1`); when $E = \emptyset$, $\tau_w(G) = 0$ and no UNSAT twin exists. Both `spec_models.py` and the verifiers (`verifier.py`, `certifying_verifier.py`) enforce general `budget < cut_weight`.
 
 ---
 
@@ -92,7 +92,7 @@ The SAT twin sets `budget = τ_w(G) + slack` (default `slack = 0.0`). The UNSAT 
 
 **Condition.** $\tau_w(G) > W$.
 
-**Precondition.** $G$ is bipartite (established by TC1 prefilter, §6). The bipartition $V_L / V_R$ is required to construct $N$; without it the flow network is undefined and the equality min-cut$(N) = \tau_w(G)$ does not hold.
+**Precondition.** $G$ is bipartite (established by the bipartiteness prefilter, §6). The bipartition $V_L / V_R$ is required to construct $N$; without it the flow network is undefined and the equality min-cut$(N) = \tau_w(G)$ does not hold.
 
 **Certificate.** The min-cut partition $(S, T)$ in $N$ with cut weight $= \tau_w(G) > W$. The cut encodes the minimum weighted cover $C^*$:
 
@@ -128,17 +128,17 @@ $$C^* = \{u \in V_L \mid u \in T\} \cup \{v \in V_R \mid v \in S\}$$
 - **Pattern 2 (`certifying_verifier.py`):** Standalone `verify_candidate(spec) -> tuple[bool, str]` checks bipartition, conflict crossing, cover/cut validity, capacity/flow conservation, and strong duality $|f^*| = \text{cut\_weight}$ in $O(|V| + |E|)$ without `pydantic`, `spec_models`, or solver calls (swept over `catalogs/weighted_exclusion/canonical.json`).
 - **Pattern 3 (`replay_validator.py`):** `validate_witness(spec, model)` validates `model["cover"]` feasibility (`sum(weights[v]) <= budget` and edge coverage) in pure Python.
 
-**TC1 [prefilter] — bipartiteness check and partition extraction.** Use `nx.bipartite.color(G)`, which checks bipartiteness and returns the 2-coloring in one pass ($O(\lvert V \rvert + \lvert E \rvert)$); derive $(V_L, V_R)$ from the coloring dict directly. Do not use `nx.bipartite.sets(G)` — it raises `AmbiguousSolution` on disconnected graphs. Do not use `nx.is_bipartite(G)` alone — it provides no partition, requiring a separate coloring call.
+**Prefilter — bipartiteness check and partition extraction.** Use `nx.bipartite.color(G)`, which checks bipartiteness and returns the 2-coloring in one pass ($O(\lvert V \rvert + \lvert E \rvert)$); derive $(V_L, V_R)$ from the coloring dict directly. Do not use `nx.bipartite.sets(G)` — it raises `AmbiguousSolution` on disconnected graphs. Do not use `nx.is_bipartite(G)` alone — it provides no partition, requiring a separate coloring call.
 
 **Infinity capacity.** Conflict-pair edges use `float('inf')` as capacity; NetworkX flow algorithms accept this directly. A finite approximation $M > \sum_{v \in V} w(v)$ is also sufficient — no min-cut saturates a conflict-pair edge (doing so would exceed total source-side capacity).
 
 **Cover uniqueness.** When multiple minimum cuts exist, `nx.minimum_cut` returns one implementation-determined cut; the resulting cover $C^*$ may differ across NetworkX versions. The certified `cover` is a valid minimum-weight cover, not necessarily unique.
 
-**Invariant 2 note.** `nx.minimum_cut` (SAT) and `nx.maximum_flow` (UNSAT) are pure NetworkX. T1.2b satisfies Invariant 2 at Level 2 — no Z3, no external solver. Unlike `pair_exclusion` (T1.2a), the operational layer here is a polynomial network flow, not a state-space search.
+**Invariant 2 note.** `nx.minimum_cut` (SAT) and `nx.maximum_flow` (UNSAT) are pure NetworkX. T1.2b satisfies Invariant 2 at Level 2 — no Z3, no external solver. Unlike `pair_exclusion` (T1.2), the operational layer here is a polynomial network flow, not a state-space search.
 
 **Cliff interface & opt-in Gate 4 (`solver.py`, `backward_synthesizer.py`).** `WeightedExclusionTheory.has_scalar_bound()` returns `True`, `scalar_bound(spec) = float(spec["budget"])`, `trivial_sat_bound(spec)` computes the per-component 2-coloring upper cliff $U_{\text{triv}}(G_w) = \sum_{C \in \text{cc}(G)} \min(w(L_C), w(R_C))$ (isolated vertices contribute `0.0`), and `trivial_unsat_bound(spec)` computes the single-edge lower cliff $L_{\text{triv}}(G_w) = \max_{(u,v) \in E} \min(w(u), w(v))$ (raising `ValueError` on empty conflicts). Opt-in Gate 4 enforces $\tau_w(G) \le W_{\text{SAT}} < U_{\text{triv}}(G_w)$ and $L_{\text{triv}}(G_w) \le W_{\text{UNSAT}} < \tau_w(G)$. `backward_synthesizer.py` accepts `slack: float = 0.0`, `deficit: float = 1.0`, `check_nontriviality: bool = False` in `_synthesize_core`, `synthesize`, and `synthesize_pair`, filtering candidates via `_passes_nontrivial_window`.
 
-**Port naming (Macro-DAG interface).** Following the port schema in `theories/interlock_registry.py`:
+**Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py`:
 - Out-ports (UpperSnakeCase): `Cut_weight` (float — $\tau_w(G)$, the minimum weighted cover weight)
 - In-ports (snake_case): `entities` (list), `conflicts` (list), `weights` (dict), `budget` (float)
 
