@@ -1,4 +1,19 @@
-# cspgen
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/header-dark.svg">
+    <img src="docs/assets/header-light.svg" alt="cspgen" width="480">
+  </picture>
+</p>
+
+<p align="center">Jo-blocks for AI relational reasoning: composable puzzles with P-time certificates</p>
+
+<p align="center">
+  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="#documentation">Documentation</a> &nbsp;·&nbsp;
+  <a href="#theory-references">Theories</a> &nbsp;·&nbsp;
+  <a href="AGENTS.md">Contributing</a> &nbsp;·&nbsp;
+  <a href="#license">License</a>
+</p>
 
 Certified constraint-satisfaction puzzle generator with multi-solver verification, typed MacroDAG composition, deterministic-first prose rendering, and RLVR/SFT dataset auditing.
 
