@@ -3,7 +3,7 @@
 Certified constraint-satisfaction puzzle generator with multi-solver verification, typed Macro-DAG composition, deterministic-first prose rendering, and RLVR/SFT dataset auditing.
 
 > [!NOTE]
-> **Public alpha (`v0.1.x`).** For authoritative live CLI contracts and JSON stage schemas, run `python3 -m cspgen --help` and `python3 -m cspgen --schema`.
+> **Public alpha (`v0.2.x`).** For authoritative live CLI contracts and JSON stage schemas, run `python3 -m cspgen --help` and `python3 -m cspgen --schema`.
 
 ## What's Inside
 

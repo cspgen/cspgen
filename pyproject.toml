@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cspgen"
-version = "0.1.0"
+version = "0.2.0"
 description = "Certified constraint-satisfaction puzzle generator with multi-solver verification and blind evaluation prose."
 readme = "README.md"
 license = "MIT"
