@@ -225,7 +225,7 @@ flowchart TB
 - **`L0`-`L2` (deterministic, offline, `$0` wrap cost):** Template renderers generate domain-themed prose (`--theme`) and optional identifier substitution (`--vocab` on `step_precedence`) across all 8 Core Suite theories and N-unit `MacroDAG`s (`explicit` and `latent` causal bridges).
 - **`L3` (optional LLM `adapt()`):** `run_adapt_phase()` adapts the deterministic base prose via `prose/adapt_prompts.py` and `prose/prompts/<theory>/adapt_exemplar.txt`, with bounded semantic repair (`--max-adapt-attempts`, default `2`). In default `--wrap-mode cascade`, exhausting retries degrades cleanly to the deterministic `L0` floor (exit code `2`, or `0` with `--accept-degraded`).
 - **Entry points:** `run_cascade()`, `run_template_phase()`, `run_adapt_phase()`, and CLI stages `certify-prose`, `certify-prose-dag`, and `batch-prose`.
-- **Single-spec certification & future tiers:** Stage 2 certifies individual specs; UNSAT twins are derived analytically in Stage 1. Implicit dyad wrapping and higher distribution levels (`L4`-`L8` with two-pass slot assignment and CoT extraction scratchpads) remain future design scope.
+- **Single-spec certification & future tiers:** Stage 2 certifies individual specs; UNSAT twins are derived analytically in Stage 1. Implicit dyad wrapping and higher distribution levels (`L4`-`L8` with exception propagation, implicit entailment, conditional constraints, and multi-document overrides) remain future design scope; see [Prose Difficulty](prose_difficulty.md).
 
 #### Equivalence check
 The equivalence check is a theory-supplied contract: `equivalence_check(spec_orig, spec_extr) -> bool`. For `pair_exclusion` it is **conflict-graph isomorphism plus capacity equality plus role verification under the isomorphism** -- `nx.is_isomorphic` on the two predation graphs, `k_extr == k_orig`, and -- under the bijection witnessing the isomorphism -- `escort`, `start`, and `goal` roles match. Isomorphism absorbs naming drift while role checks catch permutations that preserve topology but change the puzzle. Other theories apply their corresponding solver-free normalizations (transitive reduction for `T2`, propositional renaming for `T3`). No solver runs in Stage 2.
@@ -255,7 +255,8 @@ The equivalence check is a theory-supplied contract: `equivalence_check(spec_ori
 - **Core Suite (`8 / 8` theories):** `bipartite_vertex_cover`, `pair_exclusion`, `weighted_exclusion`, `step_precedence`, `critical_path_scheduling`, `parallel_workflow_cover`, `binary_clause_logic`, `temporal_clause_logic`.
 - **MacroDAG (`22` skeletons / `44` twins):** Full contract table and calibration workflow in [MacroDAG Guide](guides/macro_dag_guide.md).
 - **CLI & manifest (`12` subcommands):** [CLI Architecture](cli_architecture.md) and `python3 -m cspgen --schema`.
-- **Prose cascade (`L0`-`L3`):** [Two-Path Prose Guide](guides/two_path_prose_guide.md).
+- **Prose cascade (`L0`-`L3`):** [Two-Path Prose Guide](guides/two_path_prose_guide.md) and [Prose Difficulty](prose_difficulty.md) (`L4`-`L8` conceptual roadmap).
+- **Receiver evaluation & forensics:** [Receiver Evaluation Guide](guides/receiver_eval_guide.md).
 - **Training datasets & RLVR auditing:** [Training Dataset Guide](guides/training_dataset_guide.md).
 - **Enduring architectural reasoning:** [Design Rationale](design_rationale.md).
 - **`_prose_evaluation: false` marker:** Marks canonical memorized puzzles in `specs/` so evaluation suites separate recall from extraction fidelity.

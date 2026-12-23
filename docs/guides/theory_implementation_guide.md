@@ -281,10 +281,11 @@ def equivalence_check(spec_orig: dict, spec_extr: dict) -> bool | None:
     return canonical_or_bijection_equal(spec_orig, spec_extr)
 ```
 
-### 2l. Cliff bounds (`scalar_bound`, `trivial_sat_bound`, `trivial_unsat_bound`)
+### 2l. `ThresholdProtocol` and cliff bounds (`target_threshold`, `scalar_bound`, `trivial_sat_bound`, `trivial_unsat_bound`)
 
-**Defined for scalar-bounded theories (`has_scalar_bound() == True`).** Enables opt-in Gate 4 non-triviality checks in `verifiers/gates.py` and `tools/verify_puzzle.py --check-nontriviality` without branching on theory-specific field names:
+**Defined for scalar-bounded theories (`has_scalar_bound() == True`).** Enables `MacroDAG.backward_bounds()` / `backward_targets()` and opt-in Gate 4 non-triviality checks in `verifiers/gates.py` and `tools/verify_puzzle.py --check-nontriviality` without branching on theory-specific field names:
 
+- `target_threshold(in_port) -> int | float`: returns the cached structural threshold for the theory's scalar in-port (set during `solve()`, including on metric UNSAT). Raise `NotImplementedError` for any other `in_port`, raise `ValueError` if called before `solve()`, and clear any prior cached value on structural failure (e.g., cycles or non-bipartite graphs) so reused solver instances never leak stale thresholds. See the per-theory table in [MacroDAG Guide](macro_dag_guide.md#step-5---backward-targets-generator-calibration).
 - `scalar_bound(spec) -> int | float`: returns the active scalar budget/bound carried by `spec` (e.g. `capacity`, `deadline`, `budget`, `workers`, `k`).
 - `trivial_sat_bound(spec) -> int | float`: returns the tightest trivial SAT upper cliff $U_{\mathrm{triv}}(G)$ above/at which `spec` becomes trivially SAT (`scalar_bound(spec) < U_triv(G)` fails Gate 4a when violated).
 - `trivial_unsat_bound(spec) -> int | float`: returns the tightest trivial UNSAT lower cliff $L_{\mathrm{triv}}(G)$ below which an UNSAT twin becomes trivially UNSAT (`scalar_bound(twin_spec) >= L_triv(twin_spec)` fails Gate 4b when `twin_spec` is provided and violated).

@@ -77,8 +77,8 @@ All **8 Core Suite theories** (`bipartite_vertex_cover`, `pair_exclusion`, `weig
 | `certify-prose` | Yes (`L0`–`L2` deterministic template, `L3` `adapt()` + repair) | `n/a` (use `certify-prose-dag`) |
 | `certify-prose-dag` | `n/a` | Yes (`explicit` & `latent` causal bridges, `L0`–`L3`) |
 | `verify` | Yes (`THEORY_REGISTRY`) | Yes (`--check-nontriviality`, plus `--allow-unpaired` for standalone MacroDAG specs) |
-| `eval-pilot` | Yes (`--canonical-suite`, `--per-theory-pairs 10` -> `160` single-theory / `184` canonical / `204` all, `--require-unsat-cert`, `--alcuin-deadlock-cert`, `--concurrency`, `--oracle`, blind prompts) | Yes (included in `--canonical-suite`; `--eval-suite {canonical,advanced_motifs,all}`, `--diagnostic-trace`) |
-| `analyze-eval` | Yes (single-report forensics: twin-pair metrics, failure taxonomy, percentiles; multi-report McNemar + bootstrap CIs + Pareto table) | Yes (MacroDAG `by_motif`, `first_failing_hop`, $p^k$ yield shifts, `explicit_vs_latent` comparison) |
+| `eval-pilot` | Yes (`--canonical-suite`, `--per-theory-pairs 10` -> `160` single-theory / `184` canonical / `204` all, `--require-unsat-cert`, `--alcuin-deadlock-cert`, `--prompt-style`, `--concurrency`, `--oracle`, blind prompts; [Receiver Evaluation Guide](guides/receiver_eval_guide.md)) | Yes (included in `--canonical-suite`; `--eval-suite {canonical,advanced_motifs,all}`, `--diagnostic-trace`) |
+| `analyze-eval` | Yes (single-report forensics: twin-pair metrics, failure taxonomy, percentiles; multi-report McNemar + bootstrap CIs + Pareto table; [Receiver Evaluation Guide](guides/receiver_eval_guide.md)) | Yes (MacroDAG `by_motif`, `first_failing_hop`, $p^k$ yield shifts, `explicit_vs_latent` comparison) |
 | `batch-prose` | Yes (wraps `certify-prose` over directory) | `n/a` |
 | `build-training-batch` | Yes (stratified `L0`–`L2` shards + dedup; `--export-format {raw,rlvr,sft_chat}`, `--include-rlvr-fields`, `--twin-split {paired,shuffled,separate_shards}`, `--require-unsat-cert`; [Training Dataset Guide](guides/training_dataset_guide.md)) | Yes (all `9` topology motifs + `negative_scale` across `22` skeletons + legacy `linear`, `converging`) |
 | `audit-dataset` | Yes (manifest/shard SHA-256 & schema integrity, held-out & intra-batch dedup, Gate 4 cliffs, `--verify-oracles`, `--strict`, `--json`; [Training Dataset Guide](guides/training_dataset_guide.md)) | Yes (validates MacroDAG specs, unit Gate 4 cliffs, and oracle completions) |
@@ -128,7 +128,7 @@ For the theory module implementation (`solver`, `valid_state`, `prefilter`, `spe
 ## Stage Surface
 
 All `12` core stages are exposed directly via `python3 -m cspgen <subcommand>` (`cspgen/_manifest.py`):
-`doctor`, `explore`, `synthesize`, `certify-prose`, `synthesize-dag`, `certify-prose-dag`, `verify`, `eval-pilot`, `analyze-eval`, `batch-prose`, `build-training-batch`, and `audit-dataset` (see [Agent Operator Cookbook](guides/agent_operator_cookbook.md) and [Training Dataset Guide](guides/training_dataset_guide.md)).
+`doctor`, `explore`, `synthesize`, `certify-prose`, `synthesize-dag`, `certify-prose-dag`, `verify`, `eval-pilot`, `analyze-eval`, `batch-prose`, `build-training-batch`, and `audit-dataset` (see [Agent Operator Cookbook](guides/agent_operator_cookbook.md), [Receiver Evaluation Guide](guides/receiver_eval_guide.md), and [Training Dataset Guide](guides/training_dataset_guide.md)).
 
 For `pair_exclusion` corpus maintenance (not CLI pipeline stages), use `make catalog` and `python3 -m generators.pair_exclusion.extract_graded_puzzles`.
 

@@ -66,11 +66,13 @@ CSPGEN_REQUIRE_EXTERNAL_CATALOGS=1 .venv/bin/python -m pytest -m catalog
 - [Pipeline Architecture](docs/architecture.md) -- Stage 1 symbolic scaffolding, gates, solver verification, and Stage 2 prose cascade
 - [Design Rationale](docs/design_rationale.md) -- enduring principles: P-time trade-off, theory admission, interlocks, slack/deficit, and synthesizer lessons
 - [CLI Architecture](docs/cli_architecture.md) -- manifest invariants, stage matrix, `N` semantics, and composable patterns
+- [Prose Difficulty](docs/prose_difficulty.md) -- distribution levels (`L0`-`L3` implemented; `L4`-`L8` conceptual) and wrapper design constraints
 - [Glossary](docs/glossary.md) -- canonical terminology
 
 ### Guides
 - [MacroDAG Guide](docs/guides/macro_dag_guide.md) -- wiring, backward calibration, motifs, and training mode
-- [Training Dataset Guide](docs/guides/training_dataset_guide.md) -- `build-training-batch`, export formats, RLVR scoring, and `audit-dataset`
+- [Training Dataset Guide](docs/guides/training_dataset_guide.md) -- `build-training-batch`, export formats, RLVR scoring, calibration recipes, and `audit-dataset`
+- [Receiver Evaluation Guide](docs/guides/receiver_eval_guide.md) -- `eval-pilot`, blind prompts, witness/UNSAT cert contracts, and `analyze-eval`
 - [Agent Operator Cookbook](docs/guides/agent_operator_cookbook.md) -- `--json` envelopes, error codes, and automation recipes
 - [Two-Path Prose Guide](docs/guides/two_path_prose_guide.md) -- Template-First Cascade (`L0`-`L2` template, `L3` `adapt()`)
 - [Synthesizer Workflow](docs/synthesizer_workflow.md) -- explore -> calibrate -> config workflow and multi-core scale limits

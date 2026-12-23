@@ -122,6 +122,9 @@ All flags match `cspgen/_manifest.py` (`python3 -m cspgen build-training-batch -
 | `--export-format` | `raw` | Record export schema (`raw`, `rlvr`, or `sft_chat`) |
 | `--twin-split` | `paired` | SAT/UNSAT twin arrangement (`paired`, `shuffled`, or `separate_shards`) |
 | `--require-unsat-cert` / `--no-require-unsat-cert` | `--require-unsat-cert` | Require `unsat_certificate` in RLVR/SFT prompts and oracle responses |
+| `--prompt-style` | `json_only` | System/user prompt framing for RLVR/SFT exports (`json_only` or `reasoning_json`) |
+| `--size-profile` | `eval_matched` | Single-theory graph size profile (`default` or `eval_matched`) |
+| `--max-prompt-chars` | `None` | Optional hard upper bound on rendered user prompt character count per single-theory twin |
 
 ---
 
@@ -300,6 +303,15 @@ assert reward_res.reward == 1.0 and reward_res.passed
 rlvr_res = score_completion(rlvr_row["ground_truth"], completion_text, require_unsat_cert=True)
 ```
 
+### RLVR Trainer Integration Contract
+
+- **Prompt styles (`--prompt-style {json_only, reasoning_json}`):** `json_only` uses `DEFAULT_SYSTEM_PROMPT` (direct JSON output). `reasoning_json` uses `REASONING_JSON_SYSTEM_PROMPT` (step-by-step reasoning followed by a fenced `json` code block with no trailing text).
+- **3-stage JSON extraction (`_parse_json_object()`):** Parses completions by trying (1) direct `json.loads`, (2) Markdown fenced code blocks searched last-to-first (`json`-tagged blocks first, then generic fenced blocks), and (3) outer `{` to `rindex("}")` searched backward from the last `{`.
+- **Shaped reward breakdown (`score_completion(..., shaped=True)`):** By default (`shaped=False`), `score_completion()` returns binary `1.0` / `0.0`. With `shaped=True`, `components` allocates `format` (`0.10`), `sat` (`0.20`), and `proof` (`0.70 * proof_credit`), capped at `0.999999` on any non-passing completion. Bare-verdict guesses without a valid witness or UNSAT certificate therefore cap at `<= 0.30`.
+- **Concurrency & `_SOLVE_LOCK`:** `verifiers/rlvr_reward.py` guards `theory.solve()` with a process-local `threading.Lock` (`_SOLVE_LOCK`) because Z3's C++ global context is not thread-safe. For parallel reward evaluation across a batch, use `ProcessPoolExecutor` rather than `ThreadPoolExecutor`.
+- **MacroDAG prompt-length tail sizing:** Multi-unit `MacroDAG` prompts (especially `hourglass`, `chain4`, and `latent` supergraphs) have a heavier token tail than single-theory prompts. Size trainer `max_prompt_length` and `max_completion_length` for the MacroDAG tail, and pass `--max-prompt-chars` when you need a strict cap on single-theory prompts.
+- **Shared 3-theme caveat:** All 8 Core Suite theories share 3 universal narrative themes (`lab_protocol`, `logistics`, `server_ops`; `3 x 8 = 24` files, plus `2` `pair_exclusion`-only themes `river` and `space_station` = `26` total under `prose/prompts/*/themes/`). Large deterministic training draws therefore cycle a compact surface grammar; pair synthetic shards with broader mixtures or `L3` adaptation to limit template overfitting.
+
 ---
 
 ## 7. Verification & Dataset Auditing
@@ -333,3 +345,61 @@ To verify generated specs directly with the Core Suite verifiers and Gate 4 clif
 - **Oracle Verification (`--verify-oracles`):** Re-verifies every `spec` via `THEORY_REGISTRY` or `_check_macro_dag_spec(..., allow_unpaired=True)` and grades every present `oracle_response` via `verifiers.rlvr_reward.score_completion(..., require_unsat_cert=...)`. Missing `oracle_response` records increment `oracles_skipped` and emit `oracle_response_missing` warning.
 
 **Exit semantics:** Exits `0` iff `ok` is `True` (zero `"error"` findings, and zero `"warning"` findings under `--strict`), else exits `1` (printing pure-ASCII JSON to stdout when `--json` is passed).
+
+---
+
+## 8. Calibration & Research Recipes
+
+Pair training runs with [Receiver Evaluation Guide](receiver_eval_guide.md) (`eval-pilot` and `analyze-eval`).
+
+### Baseline difficulty gate (30%-70% band)
+
+Run `eval-pilot` on the target checkpoint **before** training:
+- **`< 10%` pass rate:** high risk of GRPO zero-gradient collapse (all-fail groups). Step down to single-theory `L0`-`L1`, `--bridge-mode explicit`, or `--prompt-style reasoning_json`.
+- **`30%`-`70%` pass rate:** target RLVR training band with strong reward variance.
+- **`> 90%` pass rate:** saturation. Escalate to `--bridge-mode latent`, `--eval-suite all`, or tighter `slack` / `deficit` bounds.
+
+### Four core research targets
+
+1. **Hallucination Rescue:** Reduce `false_sat_rate` and `cert_gaming_delta` on UNSAT twins under `--require-unsat-cert`.
+2. **Token Efficiency:** Shift the accuracy-vs-token/cost frontier tracked in `analyze-eval`'s `pareto_table`.
+3. **Compositional $p^k$ Resilience:** Close the gap between observed composed accuracy and independent $p^k$ baseline (`yield_ratio_vs_pk`, `explicit_vs_latent`).
+4. **Tool-Armed Formalization:** Compare extraction + symbolic solver delegation against direct in-weights solving.
+
+### Five pre-run scoping questions
+
+1. Which slice puts the baseline model in the 30%-70% band?
+2. What single-theory vs. `MacroDAG` ratio matches the target capability without stalling throughput?
+3. Does the model require `reasoning_json` (and what `max_prompt_length` / `max_completion_length` covers the MacroDAG tail)?
+4. Are anti-shortcut controls active (`--require-unsat-cert`, `--twin-split separate_shards` or `shuffled`, and `audit-dataset --verify-oracles --strict`)?
+5. Which external OOD reasoning benchmarks will measure transfer beyond `cspgen` templates?
+
+### 3-arm Hallucination Rescue ablation recipe
+
+- **Arm A (Baseline):** Evaluate the base checkpoint directly (no RLVR).
+- **Arm B (Verdict-only RLVR):** Build shards with `python3 -m cspgen build-training-batch --export-format rlvr --no-require-unsat-cert` and score with binary verdict grading.
+- **Arm C (Certificate-gated RLVR):** Build shards with:
+  ```bash
+  python3 -m cspgen build-training-batch \
+    --seed 42 \
+    --pairs-per-theory 20 \
+    --pairs-per-motif 10 \
+    --export-format rlvr \
+    --require-unsat-cert \
+    --twin-split separate_shards \
+    --prompt-style reasoning_json \
+    --output-dir /tmp/training_arm_c
+  ```
+- **Evaluate & compare all three arms** with identical held-out settings:
+  ```bash
+  python3 -m cspgen eval-pilot \
+    --canonical-suite --eval-suite all --per-theory-pairs 10 \
+    --level 2 --bridge-mode latent --require-unsat-cert \
+    --model "$ARM_MODEL" -o /tmp/eval_arm.json
+
+  python3 -m cspgen analyze-eval \
+    /tmp/eval_arm_a.json /tmp/eval_arm_b.json /tmp/eval_arm_c.json \
+    --bootstrap-samples 2000 --seed 0 \
+    --markdown-output /tmp/ablation_summary.md
+  ```
+  Primary decision metrics: `pair_accuracy`, `false_sat_rate`, `cert_gaming_delta`, and exact two-sided binomial McNemar `exact_p_value`.

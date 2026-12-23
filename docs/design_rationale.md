@@ -195,3 +195,11 @@ Operational details and export formats live in the [Training Dataset Guide](guid
 - **Decomposable curriculum:** Scale from single-unit `L0` templates to multi-unit `MacroDAG` compositions with controlled `slack` and `deficit` calibrated via Gate 4 cliffs.
 - **Separate SFT formatting from RLVR generalization:** Use SFT shards to stabilize structured reasoning/output format; rely on RLVR certificate scoring (`verifiers/rlvr_reward.py`) and non-adjacent twin splits (`shuffled`, `separate_shards`) to eliminate shortcutting.
 - **Evaluate transfer outside synthetic templates:** Track capability curves across instance coordinates and treat template-level memorization separately from instance-level contamination.
+
+### Five operational pitfalls
+
+1. **Template overfitting:** Repeatedly training on a small deterministic template grammar causes models to memorize surface phrasing rather than general constraint solving. Keep synthetic `cspgen` shards to a bounded slice (typically 5%-20%) of a broader reasoning mixture.
+2. **GRPO zero-gradient collapse:** When a prompt group produces all-fail (`< 10%` pass rate) or all-pass (`> 90%`) completions, group-relative advantage vanishes and training stalls. Run `eval-pilot` first and calibrate difficulty into the 30%-70% band (see [Training Dataset Guide](guides/training_dataset_guide.md#8-calibration--research-recipes)).
+3. **Bare-verdict gaming:** Verdict-only SAT/UNSAT labels reward 50% guessing. Enable `--require-unsat-cert` for RLVR; under `score_completion(..., shaped=True)`, bare-verdict guesses lacking a valid witness or UNSAT certificate cap at `<= 0.30`.
+4. **Single-theory or UNSAT polarity imbalance:** Over-representing one theory family or polarity skews learned heuristics. Inspect `audit-dataset` slice histograms and treat `sat_unsat_imbalance` warnings as calibration gates.
+5. **In-distribution vs. external OOD evaluation:** `DedupIndex` prevents instance-level leakage against held-out specs, not surface-template memorization. Always verify downstream gains on external OOD reasoning suites alongside `cspgen eval-pilot`.

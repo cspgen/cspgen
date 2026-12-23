@@ -42,6 +42,21 @@ Port direction is encoded by case: **out-ports start with uppercase** (`Min_solu
 
 Unit IDs used in `unit_specs` keys must match the unit-ID portion of the slugs in the edge list (everything up to and including the level/variant - e.g. `"u1:T1.2"`, `"u2:T2.2a"`).
 
+`validate_inline_edge_list()` (`theories/interlock.py`) parses slugs with:
+
+```python
+SLUG_REGEX = re.compile(
+    r"^u(?P<id>\d+):"
+    r"T(?P<axis>\d+)"
+    r"(?:_(?P<axis_name>[a-z]{3,6}))?\."
+    r"(?P<level>\d+)"
+    r"(?P<variant>[a-z])?"
+    r"(?:\.(?P<port>[A-Za-z0-9_]+))?$"
+)
+```
+
+Because none of the capture groups allow `.`, `slug.split(".")` is guaranteed unambiguous: `parts[0] + "." + parts[1]` is always the unit ID and optional `parts[2]` is always the port name.
+
 ---
 
 ## Step 1 - Write unit specs
@@ -113,7 +128,7 @@ dag = MacroDAG.from_edge_list(edges, unit_specs)
 
 `from_edge_list()` runs these checks in order before returning:
 
-1. **Edge-list structural validation** (`validate_inline_edge_list()`): slug syntax, type consistency, port casing, mnemonic-axis, registry membership, dimension compatibility, scale constraints.
+1. **Edge-list structural validation** (`validate_inline_edge_list()`): `scale` / `offset` integer checks (rejecting `bool` and `scale == 0`), slug syntax, type consistency, port casing, mnemonic-axis consistency, registry membership, port existence (Check 5b -> `UnregisteredPortError`), dimension compatibility, and unit `ENTITY_SET` transform (`scale=1, offset=0`).
 2. **Unit completeness**: every unit ID in the edge list must appear in `unit_specs`.
 3. **Registry membership**: every bare type (e.g. `T1.2`, `T2.2a`) must be in `INTERLOCK_REGISTRY`.
 4. **Acyclicity**: raises `MacroDAGValidationError` (topology) if the unit graph has a directed cycle.
@@ -166,6 +181,23 @@ Different theories use different keys:
 | `binary_clause_logic` (T3.1) | `sat_certificate is not None`, `Model is not None` | `unsat_certificate` populated, `Model is None`, `contradiction_var` populated |
 | `temporal_clause_logic` (T3.2) | `sat_certificate is not None`, `Model is not None` | `unsat_certificate` populated, `Model is None`, `contradiction_var`/`contradiction_step` populated |
 
+### Graph-intrinsic vs. `None`-sentinel UNSAT out-ports
+
+`MacroDAG.run()` halts with `UpstreamUnsatError` **only** when an injected upstream port resolves to `None`:
+
+- **`None`-sentinel (UNSAT-gated) ports:** `T1.2.Min_solution_steps` (`L_min=None`), `T1.2b.Cut_weight` (`None` on UNSAT), `T1.1.Vertex_cover` (`None`), `T2.2b.Order` (`None`), `T3.1` / `T3.2` `Model` (`None`). Edges reading these ports raise `UpstreamUnsatError` when the upstream unit fails.
+- **Graph-intrinsic ports:** `T1.1.Vertex_cover_size` (`tau`) and acyclic `T2.2b.Antichain_size` / `Antichain_members` remain well-defined even when the unit fails its own scalar bound, so `MacroDAG.run()` continues executing downstream units without raising `UpstreamUnsatError`.
+
+### Runtime `inject()` validation checks
+
+`inject()` (`theories/interlock.py`) is pure (non-mutating) and checks inputs fail-fast before applying `scale * value + offset` (there is no separate `TypeMismatchError`):
+
+- `contract.scale` / `contract.offset` must be `int` and not `bool` (`ScaleConstraintError`).
+- `contract.from_record_key` must be non-empty (`ValueError`; `MacroDAG.run()` populates it from `INTERLOCK_REGISTRY`).
+- `from_key` must exist in `source_record` (`KeyError`) and not be `None` (`UpstreamUnsatError`).
+- Scalar values must be finite `int` or `float` and not `bool` (rejecting `NaN` / `inf` with `ValueError`).
+- `ENTITY_SET` targets require `scale == 1, offset == 0` (`ScaleConstraintError`) and a non-empty `list[str]` of declared entity IDs (`ValueError`).
+
 ---
 
 ## Step 5 - Backward targets (generator calibration)
@@ -186,6 +218,22 @@ backward_targets = {'u1:T1.2': 7}
 Pass `target_L_min=targets["u1:T1.2"]` to u1's backward synthesizer for the SAT twin. For the UNSAT twin, use `targets["u1:T1.2"] - 2` (not `-1`) - T1.2 `L_min` is always odd, so subtracting 1 would land on an even value that is infeasible. See T1.2 parity note in the CLI section below.
 
 `backward_targets()` returns point targets **only for source units** (in-degree=0) unless `include_intermediates=True` is passed, corresponding to `lo` from `backward_bounds()` (falling back to `hi` on negative-scale-only fan-out). Intermediate relays are computed internally and returned only if `include_intermediates=True`.
+
+### `ThresholdProtocol` per-theory contract
+
+All 5 scalar-bounded theories (`has_scalar_bound() == True`) implement `target_threshold(in_port)` (`theories/base.py`; tested in `tests/orchestration/test_threshold_protocol.py`):
+
+| Slug | Theory | Accepted `in_port` | Returned threshold (type) |
+|---|---|---|---|
+| `T1.1` | `bipartite_vertex_cover` | `"k"` | `tau` (`int`) |
+| `T1.2` | `pair_exclusion` | `"capacity"` | `tau` (`int`) |
+| `T1.2b` | `weighted_exclusion` | `"budget"` | `cut_weight` (`float`) |
+| `T2.2a` | `critical_path_scheduling` | `"deadline"` | `critical_path_length` (`int`) |
+| `T2.2b` | `parallel_workflow_cover` | `"workers"` | `antichain_size` (`int`) |
+
+- Structural theories (`T2.1`, `T3.1`, `T3.2`) and any other `in_port` raise `NotImplementedError`.
+- Calling `target_threshold()` before `solve()` raises `ValueError`.
+- Metric UNSAT (bound below threshold) still populates the structural threshold. Structural failure (e.g., cyclic `T2.2a` / `T2.2b` or non-bipartite error) clears any prior cached value so a reused solver instance raises `ValueError`.
 
 ### Controlled sink slack (`sink_slack`) and validation guards
 
@@ -238,10 +286,14 @@ The integer affine calibration and single-UNSAT-core (TC4) isolation logic are m
 | `PortDirectionError` | `from_edge_list()` | Out-port starts lowercase, or in-port starts uppercase |
 | `MnemonicAxisMismatchError` | `from_edge_list()` | Mnemonic tag contradicts axis index (e.g. `T1_prec`) |
 | `UnregisteredTheoryError` | `from_edge_list()` | Bare type not in `INTERLOCK_REGISTRY` |
+| `UnregisteredPortError` | `from_edge_list()` | Out-port or in-port not declared in `INTERLOCK_REGISTRY[bare_type]` |
 | `DimensionMismatchError` | `from_edge_list()` | Port pair not in `DIMENSION_COMPATIBILITY` (e.g. `MULTIPLICITY -> TEMPORAL_BUDGET`) |
-| `ScaleConstraintError` | `from_edge_list()` | `scale=0` (severs causal dependency; `scale<0` is permitted for `BUDGET_CONSUMPTION` and other upper-bound primitives) |
-| `theories.macro_dag.MacroDAGValidationError` | `from_edge_list()` | Directed cycle in unit graph |
-| `UpstreamUnsatError` | `run()` | Upstream unit was UNSAT (`formal_record[port] is None`) |
+| `ScaleConstraintError` | `from_edge_list()` / `inject()` | `scale=0`, non-int/`bool` `scale` or `offset`, or non-identity `(scale, offset)` on an `ENTITY_SET` target (`scale<0` is permitted on scalar edges for upper-bound primitives) |
+| `theories.macro_dag.MacroDAGValidationError` | `from_edge_list()` | Missing `unit_specs` entry, unregistered unit type, or directed cycle in unit graph |
+| `UpstreamUnsatError` | `run()` / `inject()` | Upstream unit was UNSAT (`formal_record[port] is None`) |
+
+> [!NOTE]
+> **Dual `MacroDAGValidationError` inheritance roots:** `theories.interlock.MacroDAGValidationError` subclasses `ValueError` (parse-time edge-list structural errors), whereas `theories.macro_dag.MacroDAGValidationError` subclasses `Exception` directly (topology/completeness errors). Catch both classes explicitly when handling all `from_edge_list()` validation failures.
 
 `DimensionMismatchError` is a common one to hit when wiring new chains. Check `DIMENSION_COMPATIBILITY` in `theories/dimensions.py` for the permitted bindings.
 
@@ -352,6 +404,8 @@ Current `INTERLOCK_REGISTRY` entries (`theories/interlock_registry.py`):
 | `T3.2` | `temporal_clause_logic` | Fixed-spec unit (`_FIXED_SPEC_THEORIES`; `fixed_spec`/`fixed_spec_unsat` required) | `True_count` (CARDINALITY) - `formal_record_key: "true_count"`, `Model` (dim=None) | `propositions` (dim=None), `clauses` (dim=None), `horizon` (dim=None) |
 
 Ports annotated with `formal_record_key` store their value under that key in `formal_record`, not under the port name. `MacroDAG.run()` resolves the key automatically - callers do not need to set `"from_record_key"` on edges using these ports.
+
+**Why `T1.2b.Cut_weight` omits `formal_record_key`:** `weighted_exclusion` stores lowercase `"cut_weight"` as a non-null `float` even on UNSAT (for diagnostics and duality certificates), whereas uppercase `"Cut_weight"` is set to `None` on UNSAT. Omitting `formal_record_key` in `INTERLOCK_REGISTRY` makes `MacroDAG.run()` read `"Cut_weight"` so upstream UNSAT still triggers `UpstreamUnsatError`.
 
 Ports with `dim=None` (structured or domain-specific ports: `vertices`, `edges`, `entities` on T1.2b, `conflicts`, `weights`, `horizon`, `dependencies`, `durations`, `escort`, `predation`, `Chain_cover`, `Max_matching`, `propositions`, `clauses`, `Model`) are not scalar inject candidates and are skipped by the dimension check.
 
@@ -465,7 +519,7 @@ Rules:
 - `"edges"` is the same format as in a spec file. All edges must carry a non-empty `"causal_primitive"` before the prose stage can run.
 - `"units"` keys are unit IDs (e.g. `"u1:T1.2"`), not full slugs.
 - `"synthesizer_params"` keys match the keyword arguments of each theory's `synthesize()` function.
-- **`fixed_spec`/`fixed_spec_unsat` (alternative to `synthesizer_params`):** All 8 Core Suite theories in `_FIXED_SPEC_THEORIES` (`binary_clause_logic`, `bipartite_vertex_cover`, `critical_path_scheduling`, `pair_exclusion`, `parallel_workflow_cover`, `step_precedence`, `temporal_clause_logic`, `weighted_exclusion`) support verbatim fixed-spec authoring: `"fixed_spec"` is the SAT puzzle spec and `"fixed_spec_unsat"` is the UNSAT twin spec (or paired with `"fixed_spec"` alone for converging supergraphs whose UNSAT comes from an upstream diff). `synthesize-dag` uses them directly without calling backward calibration. `synthesizer_params` is forbidden when `fixed_spec` is present. (T3.1 `binary_clause_logic` and T3.2 `temporal_clause_logic` require `fixed_spec`/`fixed_spec_unsat` because they have no backward-calibrated synthesizer.)
+- **`fixed_spec`/`fixed_spec_unsat` (alternative to `synthesizer_params`):** All 8 Core Suite theories in `_FIXED_SPEC_THEORIES` (`binary_clause_logic`, `bipartite_vertex_cover`, `critical_path_scheduling`, `pair_exclusion`, `parallel_workflow_cover`, `step_precedence`, `temporal_clause_logic`, `weighted_exclusion`) support verbatim fixed-spec authoring. `_validate_skeleton_units()` requires `"fixed_spec_unsat"` whenever `"fixed_spec"` is present for schema uniformity, even for passive intermediate units or converging supergraphs whose UNSAT comes from an upstream diff: during UNSAT twin generation, non-target fixed units and passive intermediates reuse `"fixed_spec"` unchanged so both twins share identical specs outside the designated defect unit (TC4). `synthesizer_params` is forbidden when `fixed_spec` is present. (T3.1 `binary_clause_logic` and T3.2 `temporal_clause_logic` require `fixed_spec`/`fixed_spec_unsat` because they have no backward-calibrated synthesizer.)
 - **Optional UNSAT control metadata:** Top-level `"unsat_target_unit"` designates the single unit holding the UNSAT defect in multi-sink or branching DAGs (fan-out, parallel chains, n-shape, hourglass) under `TC4 [single-unsat-core]`. Optional `"unsat_pattern"` (`"sink_local"` vs `"upstream_induced"`) selects upstream-induced UNSAT where upstream units remain SAT, the downstream sink spec is unchanged, and upstream outputs violate the sink bound across the bridge.
 - **Source units** (in-degree = 0): do not include the target output value (e.g. no `target_L_min`). `synthesize-dag` computes it from `backward_targets()` and injects it. Exception: fixed-spec source units bypass this entirely.
 - **Sink units** (out-degree = 0, e.g. T2.2a): must include `target_critical_path_min` and `target_critical_path_max` - they are required by the T2.2a synthesizer and cannot come from backward sweep.
@@ -506,6 +560,7 @@ Default `--mode benchmark` uses `slack = 0`, `deficit = 1` (odd-aligned to `2` f
 
 - **T1.2 (`pair_exclusion`), `scale > 0`:** enforce odd-parity `L_min >= 3` (`_align_pair_exclusion_sat_target` shifts SAT upward to odd when needed; UNSAT steps down to odd `L_min` so `scale * x + offset <= k_unsat`).
 - **T1.2 (`pair_exclusion`), `scale < 0`:** align SAT downward to odd `L_min` and step UNSAT upward to odd `L_min`.
+- **T1.2 minimal-edit UNSAT search (`TC5`):** before falling back to independent synthesis, `_synthesize_unsat_pair_exclusion_source()` runs bounded local edge-edit search (`_minimize_twin_edit`: `max_depth=2`, `edit_budget=1000`, bipartite-preserving via `nx.is_bipartite`, evaluated with `_bfs_solve`, and checked against `trivial_sat_bound` when `check_nontriviality=True`) starting from `G_sat`. The symmetric edge difference is recorded in `formal_records[unit_id]["edit_distance"]` (`PairExclusionUnitResult.edit_distance`) as an informational field, not a hard gate.
 - **T2.1 (`step_precedence`), `scale > 0`:** set `target_n = x_unsat + 1` (produces `hops = x_unsat`). T2.1 hop counts have no odd-parity constraint.
 - **T2.1 (`step_precedence`), `scale < 0`:** set `target_n = x_unsat + 1` where `x_unsat` steps above `x_star`.
 - **T1.1 (`bipartite_vertex_cover`) / T1.2b (`weighted_exclusion`):** solve upstream source for `target_tau = x_unsat` (`target_cut_weight = float(x_unsat)`). Under `"upstream_induced"` with `edge_scale > 0`, anti-shortcut calibration pins the UNSAT source's own feasibility bound to `x_sat` (`spec["k"] = x_sat` for T1.1 or `spec["budget"] = float(x_sat)` for T1.2b, matching the SAT twin rather than `x_star`) so the source stays SAT (`<= x_sat`) while injecting an infeasible bound downstream (TC4 [`single-unsat-core`] isolation). `_verify_fanout_sibling_safety()` further verifies every direct non-target sibling branch $w$ from source $u$ satisfies $y_w^{\mathrm{UNSAT}} \ge k_w^*$ (with full multi-hop isolation confirmed by `_verify_unsat_core_isolation()`). See the companion Lean 4 proof (`MacroDAGCalibration.lean`) for machine-checked proofs of `_solve_unsat_x()`, `_solve_upstream_x()`, `_verify_fanout_sibling_safety()`, TC4 passive-relay isolation, and `T1.2` odd-parity alignment.
