@@ -1,7 +1,7 @@
 """
 Independent cross-check solver for critical_path_scheduling (T2.2a).
 
-Orthogonality properties (per auditor evaluation, Candidate B):
+Orthogonality properties:
   - No NetworkX calls; zero external dependencies - pure Python stdlib only
   - Builds own adjacency dict directly from spec["entities"] / spec["dependencies"]
     (bypasses build_dependency_graph entirely)
@@ -10,8 +10,7 @@ Orthogonality properties (per auditor evaluation, Candidate B):
   - Cycle detection via DFS active-stack back-edge check, not nx.is_directed_acyclic_graph
   - Deadline comparison: critical_path_length <= deadline (SAT) / critical_path_length > deadline (UNSAT)
 
-Intended use: offline certification via --cross-check flag in build_annotated_catalog.py
-and `make catalog-verify THEORY=critical_path_scheduling`.
+Intended use: offline certification via --cross-check flag in build_annotated_catalog.py.
 
 Time complexity: O(paths * V), exponential in the worst case.
 Practical for n <= ~12; the catalog has n <= 4.

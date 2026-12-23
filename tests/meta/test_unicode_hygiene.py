@@ -83,7 +83,7 @@ def _discover_python_files() -> list[Path]:
 
 
 def test_python_discovery_is_non_empty():
-    """Guard against path misconfiguration or silent discovery bypass (R4)."""
+    """Guard against path misconfiguration or silent discovery bypass."""
     assert len(_discover_python_files()) > 0, f"No Python files discovered under {_REPO_ROOT}"
 
 
@@ -122,7 +122,7 @@ def _discover_json_files() -> list[Path]:
 
 
 def test_json_discovery_is_non_empty():
-    """Guard against path misconfiguration (R4)."""
+    """Guard against path misconfiguration."""
     assert len(_discover_json_files()) > 0, f"No JSON files discovered under {_JSON_ROOTS}"
 
 

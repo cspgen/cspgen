@@ -1,5 +1,5 @@
 """
-Unit tests for Wave P2 Core Suite template-prose parity:
+Unit tests for Core Suite template-prose parity:
 bipartite_vertex_cover, weighted_exclusion, parallel_workflow_cover,
 binary_clause_logic, and temporal_clause_logic.
 """
@@ -323,7 +323,7 @@ def test_diagnose_temporal_clause_logic():
 
 
 _SHARED_THEMES = ("logistics", "lab_protocol", "server_ops")
-_P6_THEMED_SPECS: list[tuple[str, dict]] = [
+_MULTI_THEMED_SPECS: list[tuple[str, dict]] = [
     (
         "pair_exclusion",
         {
@@ -425,13 +425,13 @@ _P6_THEMED_SPECS: list[tuple[str, dict]] = [
     "theory_name,spec,theme_name,preset",
     [
         (theory_name, spec, theme_name, preset)
-        for theory_name, spec in _P6_THEMED_SPECS
+        for theory_name, spec in _MULTI_THEMED_SPECS
         for theme_name in _SHARED_THEMES
         for preset in (L0_THEMED_PRESET, L1_PRESET, L2_PRESET)
     ],
     ids=[
         f"{theory_name}-{theme_name}-L{preset.distribution_level}{'-themed' if preset == L0_THEMED_PRESET else ''}"
-        for theory_name, _ in _P6_THEMED_SPECS
+        for theory_name, _ in _MULTI_THEMED_SPECS
         for theme_name in _SHARED_THEMES
         for preset in (L0_THEMED_PRESET, L1_PRESET, L2_PRESET)
     ],
@@ -485,8 +485,8 @@ _RELATION_FIELD: dict[str, str] = {
 
 @pytest.mark.parametrize(
     "theory_name,spec",
-    _P6_THEMED_SPECS,
-    ids=[t for t, _ in _P6_THEMED_SPECS],
+    _MULTI_THEMED_SPECS,
+    ids=[t for t, _ in _MULTI_THEMED_SPECS],
 )
 def test_crc32_constraint_permutation_is_input_order_invariant(
     theory_name: str,

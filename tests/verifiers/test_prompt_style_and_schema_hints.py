@@ -1,4 +1,4 @@
-"""Unit tests for Option B prompt_style parity and UNSAT_CERT_SCHEMA_HINTS."""
+"""Unit tests for prompt_style parity and UNSAT_CERT_SCHEMA_HINTS."""
 
 from __future__ import annotations
 

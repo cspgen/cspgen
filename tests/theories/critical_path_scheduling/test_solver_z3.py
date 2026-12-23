@@ -435,7 +435,7 @@ class TestValidateSpec:
 
 
 # ---------------------------------------------------------------------------
-# P6.6 boundary parity -- primary and Z3 must agree on boundary rejection
+# Boundary parity -- primary and Z3 must agree on boundary rejection
 # ---------------------------------------------------------------------------
 
 _PARITY_REJECTION_CASES = [

@@ -161,7 +161,7 @@ STAGES: list[dict[str, Any]] = [
                 "adapt_model":       {"type": "string",  "description": "litellm string for L3 adapt step (overrides --model / ADAPT_MODEL / PROSE_MODEL)"},
                 "extract_model":     {"type": "string",  "description": "litellm string for extract step (overrides --model / EXTRACT_MODEL / PROSE_MODEL)"},
                 "adapt_temperature": {"type": "number",  "description": "Adapt step sampling temperature (default: 0.4)"},
-                "max_adapt_attempts": {"type": "integer", "default": 2, "description": "Max L3 adapt attempts with P8 semantic repair diffs (1..3, default: 2)."},
+                "max_adapt_attempts": {"type": "integer", "default": 2, "description": "Max L3 adapt attempts with structured semantic repair diffs (1..3, default: 2)."},
                 "output":            {"type": "string",  "description": "Output path. Omit to print JSON to stdout."},
                 "format":            {"type": "string",  "enum": ["cert", "training", "eval"], "description": "cert=full provenance; training=minimal {level,spec,prose} exits-1-on-fail; eval=metrics always-exits-0"},
                 "theme":             {"type": "string",  "description": "Narrative theme (default: river). Config at prose/prompts/{theory}/themes/{theme}.json"},
@@ -295,7 +295,7 @@ STAGES: list[dict[str, Any]] = [
             "Source units have their target output value injected via backward_targets(); do not put target_L_min etc. in the skeleton.",
             "Terminal sink units (T2.2a) require target_critical_path_min and target_critical_path_max in synthesizer_params.",
             "T1.2 parity: L_min is always odd; even backward targets are odd-aligned (up for scale > 0, down for scale < 0 on SAT; opposite on UNSAT).",
-            "Training mode (--mode training): applies sink_slack at terminal sinks before _solve_for_x, calibrates sink-side UNSAT deficits (with |scale| > 1 stepping, TC4 sibling margin safety, x_sat anti-shortcut bounds, and T1.2 non-passive intermediate rejection), and emits optional curriculum_metadata.",
+            "Training mode (--mode training): applies sink_slack at terminal sinks before _solve_for_x, calibrates sink-side UNSAT deficits (with |scale| > 1 stepping, single-UNSAT-core (TC4) sibling margin safety, x_sat anti-shortcut bounds, and T1.2 non-passive intermediate rejection), and emits optional curriculum_metadata.",
             "Output JSON is printed to stdout; output file paths are printed to stderr.",
         ],
         "examples": [
@@ -358,7 +358,7 @@ STAGES: list[dict[str, Any]] = [
                 "max_adapt_attempts": {
                     "type": "integer",
                     "default": 2,
-                    "description": "Max L3 adapt attempts with P8 semantic repair diffs (1..3, default: 2).",
+                    "description": "Max L3 adapt attempts with structured semantic repair diffs (1..3, default: 2).",
                 },
                 "theme": {
                     "type": "string",
@@ -527,7 +527,7 @@ STAGES: list[dict[str, Any]] = [
                 "per_theory_pairs": {"type": "integer", "default": 1,     "description": "SAT/UNSAT pairs per theory when --canonical-suite is set (default: 1)."},
                 "allow_shortfall":  {"type": "boolean", "default": False, "description": "Warn instead of erroring when a theory has fewer than --per-theory-pairs pairs."},
                 "no_macro_dag":     {"type": "boolean", "default": False, "description": "Exclude generated/macro_dag/*.json when using --canonical-suite."},
-                "eval_suite":       {"type": "string",  "enum": ["canonical", "advanced_motifs", "all"], "default": "canonical", "description": "MacroDAG slice when --canonical-suite is set: canonical (12 Stage-3), advanced_motifs (10 Stage-4), or all (22)."},
+                "eval_suite":       {"type": "string",  "enum": ["canonical", "advanced_motifs", "all"], "default": "canonical", "description": "MacroDAG slice when --canonical-suite is set: canonical (12 core motifs), advanced_motifs (10 extended motifs), or all (22)."},
                 "bridge_mode":      {"type": "string",  "enum": ["explicit", "latent"], "default": "explicit", "description": "MacroDAG bridge rendering mode."},
                 "diagnostic_trace": {"type": "boolean", "default": False, "description": "Opt-in MacroDAG triage flag requesting bridge_values and unit_sat."},
                 "require_unsat_cert": {"type": "boolean", "default": False, "description": "Require compact UNSAT proof certificates (plus positive-scale upstream MacroDAG witnesses) on UNSAT trials."},

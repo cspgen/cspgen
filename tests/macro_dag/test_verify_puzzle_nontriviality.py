@@ -1,4 +1,4 @@
-"""Tests for tools/verify_puzzle.py --check-nontriviality and --allow-unpaired (Wave S3)."""
+"""Tests for tools/verify_puzzle.py --check-nontriviality and --allow-unpaired."""
 from __future__ import annotations
 
 import copy
@@ -31,7 +31,7 @@ def test_default_verify_puzzle_accepts_benchmark_twins_without_nontriviality() -
     bench_sat = _BENCH_DIR / "linear_t11_t12b_sat.json"
     spec = json.loads(bench_sat.read_text(encoding="utf-8"))
     assert _verify_macro_dag(spec, bench_sat) is True
-    # Confirm this pre-S2 benchmark twin indeed hits U_triv under opt-in Gate 4
+    # Confirm this benchmark twin hits U_triv under opt-in Gate 4
     with pytest.raises(RuntimeError, match="Gate 4a failed"):
         _check_macro_dag_spec(spec, bench_sat, check_nontriviality=True)
 

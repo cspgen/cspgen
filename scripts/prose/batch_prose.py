@@ -3,12 +3,12 @@ Run prose certification on all puzzle specs in a directory and report pass/fail 
 
 Usage:
     python3 scripts/prose/batch_prose.py generated/pair_exclusion/ --level 3
-    python3 scripts/prose/batch_prose.py puzzles/pair_exclusion/ --level 3 --output-dir generated/prose/batch/
+    python3 scripts/prose/batch_prose.py generated/pair_exclusion/ --level 3 --output-dir generated/prose/batch/
     python3 scripts/prose/batch_prose.py generated/pair_exclusion/ --level 3 --min-grade A --json
 
     PROSE_MODEL=anthropic/claude-sonnet-4-6 python3 scripts/prose/batch_prose.py ... --level 3
 
-    # Phase 2/2b feasibility gate: template mode (no LLM wrap, only extract+gate)
+    # Pre-rendering feasibility gate: template mode (no LLM adapt, only extract+gate)
     PROSE_MODEL=<model> python3 scripts/prose/batch_prose.py specs/pair_exclusion/ --level 0 --wrap-mode template
     PROSE_MODEL=<model> python3 scripts/prose/batch_prose.py specs/pair_exclusion/ --level 2 --wrap-mode template
 

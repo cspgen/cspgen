@@ -1,5 +1,5 @@
 """
-Wave S2.6 regression tests: structural theories skip the Gate 4 cliff check.
+Regression tests: structural theories skip the Gate 4 cliff check.
 
 Covers the three structural core-suite theories (has_scalar_bound() == False):
 - T2.1 step_precedence       (StepPrecedenceTheory)

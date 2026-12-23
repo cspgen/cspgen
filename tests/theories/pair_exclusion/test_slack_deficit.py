@@ -1,4 +1,4 @@
-"""Wave S2.5 tests for pair_exclusion cliff bounds, multi-deficit twins, Gate 4, and slack synthesis."""
+"""Tests for pair_exclusion cliff bounds, multi-deficit twins, Gate 4, and slack synthesis."""
 
 from __future__ import annotations
 

@@ -558,7 +558,8 @@ class MacroDAG:
     ) -> dict[str, int]:
         """Return required out-port target for each source unit (in-degree=0).
 
-        Implements the reverse topological sweep from interlock_design_notes.md §3.
+        Implements the reverse topological sweep described in
+        docs/guides/macro_dag_guide.md.
         Valid only for passive metric relay nodes (critical_path_scheduling,
         step_precedence) and metric-overlay sources (pair_exclusion,
         parallel_workflow_cover).

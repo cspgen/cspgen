@@ -1,4 +1,4 @@
-"""Meta-tests enforcing Stage 4 MacroDAG corpus & topology suite policy."""
+"""Meta-tests enforcing MacroDAG corpus & topology suite policy."""
 from __future__ import annotations
 
 import json
@@ -226,8 +226,8 @@ def test_generated_specs_certified_and_tc4_single_unsat_core(gen_path: Path) -> 
         )
 
 
-def test_all_nine_stage4_motifs_covered() -> None:
-    """The generated MacroDAG suite must cover all 9 Stage-4 topology motifs."""
+def test_all_nine_topology_motifs_covered() -> None:
+    """The generated MacroDAG suite must cover all 9 topology motifs."""
     found = {
         classify_macro_dag_motif(_load_json(path))
         for path in sorted(_GENERATED_DIR.glob("*_sat.json"))

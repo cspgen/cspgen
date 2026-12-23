@@ -164,11 +164,11 @@ def test_no_gate_l3_forwards_adapt_model_temperature_and_theme(tmp_path, capsys)
 
 
 # ===========================================================================
-# P8.5 [prose-cert-loop]: Greedy decoding - temperature=0.0 at provider boundary
+# Greedy decoding - temperature=0.0 at provider boundary
 # ===========================================================================
 
-def test_p8_5_extract_calls_completion_with_temperature_zero():
-    """P8.5 [prose-cert-loop]: extract() must pass temperature=0.0 to litellm.completion."""
+def test_extract_calls_completion_with_temperature_zero():
+    """extract() must pass temperature=0.0 to litellm.completion."""
     from prose.prose_to_spec import extract
 
     mock_choice = MagicMock()

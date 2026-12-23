@@ -4,12 +4,12 @@ Unit tests for theories/pair_exclusion/verifier.py (Pattern 1 multi-solver conse
 Covers:
   - 3-solver consensus agreement (SAT and UNSAT)
   - Single-engine inconclusive fallback (ASP HorizonExhaustedError, Primary RuntimeError/Z3Exception)
-  - All-engines inconclusive RuntimeError (R10/P6)
-  - SAT, tau, L_min (including None sentinel preservation), and N_paths disagreements (P6.5)
-  - Tri-state require_cert behavior (SKIPPED vs PASS vs FAIL) on SAT and UNSAT specs (P6.2/P6.4)
-  - P7 sat_certificate enum validation and P5 non-raising candidate witness/UNSAT cert checks
-  - R7 boundary validation (missing keys, bool-as-int, unhashables, extra/missing bank keys)
-  - R6 presentation crash immunity with integer object IDs
+  - All-engines inconclusive RuntimeError
+  - SAT, tau, L_min (including None sentinel preservation), and N_paths disagreements
+  - Tri-state require_cert behavior (SKIPPED vs PASS vs FAIL) on SAT and UNSAT specs
+  - sat_certificate enum validation and non-raising candidate witness/UNSAT cert checks
+  - Boundary validation (missing keys, bool-as-int, unhashables, extra/missing bank keys)
+  - Presentation crash immunity with integer object IDs
 """
 
 from __future__ import annotations
@@ -124,7 +124,7 @@ def test_verify_unsat_star_consensus_agrees():
 
 
 # ---------------------------------------------------------------------------
-# Single-engine inconclusive fallback & total exhaustion (P6 / R10)
+# Single-engine inconclusive fallback & total exhaustion
 # ---------------------------------------------------------------------------
 
 
@@ -154,7 +154,7 @@ def test_verify_all_engines_inconclusive_raises_runtime_error():
 
 
 # ---------------------------------------------------------------------------
-# Disagreement detection & metric sentinel preservation (P6.5)
+# Disagreement detection & metric sentinel preservation
 # ---------------------------------------------------------------------------
 
 
@@ -197,7 +197,7 @@ def test_verify_detects_tau_disagreement():
 
 
 # ---------------------------------------------------------------------------
-# Tri-state require_cert & certificate checks (P5 / P6.2 / P6.4 / P7)
+# Tri-state require_cert & certificate checks
 # ---------------------------------------------------------------------------
 
 
@@ -231,7 +231,7 @@ def test_verify_require_cert_true_accepts_star_deadlock_unsat():
 
 
 @pytest.mark.parametrize("bad_cert", ["UNKNOWN", "sat", "INVALID"])
-def test_verify_p7_invalid_sat_certificate_raises_value_error(bad_cert):
+def test_verify_invalid_sat_certificate_raises_value_error(bad_cert):
     with pytest.raises(ValueError, match="invalid sat_certificate"):
         verify({**_WGC, "sat_certificate": bad_cert})
 
@@ -304,7 +304,7 @@ def test_verify_rejects_invalid_unsat_certificate_without_raising(bad_cert):
 
 
 # ---------------------------------------------------------------------------
-# R7 boundary validation & R6 presentation safety
+# Boundary validation & presentation safety
 # ---------------------------------------------------------------------------
 
 

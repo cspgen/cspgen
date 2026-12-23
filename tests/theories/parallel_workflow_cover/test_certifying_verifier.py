@@ -9,7 +9,7 @@ Covers:
   - Tampered antichain (comparable pair, size <= workers, cyclic graph spoofing antichain)
   - Tampered cycle (non-edge, broken continuity, repeated vertex)
   - Cross-modality contamination
-  - Malformed / unhashable P5 inputs returning (False, reason) without raising
+  - Malformed / unhashable inputs returning (False, reason) without raising
 """
 
 from __future__ import annotations
@@ -146,7 +146,7 @@ def test_accepts_valid_unsat_cycle() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Canonical catalog validation (R4 non-emptiness + dual check)
+# Canonical catalog validation (non-emptiness + dual check)
 # ---------------------------------------------------------------------------
 
 def test_catalog_discovery_is_non_empty() -> None:
@@ -365,7 +365,7 @@ def test_rejects_cross_modality_contamination() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Malformed / unhashable P5 inputs (must return (False, reason), never raise)
+# Malformed / unhashable inputs (must return (False, reason), never raise)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(

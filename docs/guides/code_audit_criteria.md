@@ -284,7 +284,7 @@ These constraints apply to this codebase only. Apply them in addition to R1-R12 
 `verifiers/gates.py` must acquire all theory behaviour through `theories/base.py:load_theory` dynamic dispatch only. Any direct import from concrete theory packages (such as `theories/pair_exclusion/`) in `gates.py` is CRITICAL. Verify that `load_theory` handles: module not found or no `TheoryBase` subclass defined in `theories.<name>.solver` (raises `ImportError`, never silently returns `None`), and module found with multiple `TheoryBase` subclasses (raises `ImportError`, strict error with no tie-breaking).
 
 **P2 [`z3-tristate`] - Z3 three-state propagation (extends R10).**
-`Solver.check()` (and `Optimize.check()`) returns `z3.sat`, `z3.unsat`, or `z3.unknown`; `_z3_incremental` (and Z3 solver wrappers like `solve_z3`) handles all three states and raises `RuntimeError` on `unknown`. All three outcomes must be handled at every call site. Specifically:
+`Solver.check()` (and `Optimize.check()`) returns `z3.sat`, `z3.unsat`, or `z3.unknown`; `_solve_z3_incremental` (and Z3 solver wrappers like `solve_z3`) handles all three states and raises `RuntimeError` on `unknown`. All three outcomes must be handled at every call site. Specifically:
 - `unknown` must raise `RuntimeError`, never fall through to UNSAT treatment.
 - Z3/BFS SAT disagreement must be a hard `ValueError`.
 - Z3/BFS L_min mismatch must be a hard `ValueError`.

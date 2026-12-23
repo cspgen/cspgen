@@ -230,7 +230,7 @@ def test_rejects_cross_modality_contamination_and_sat_flag_mismatch() -> None:
         {"propositions": ["A"], "clauses": [{"type": "assertion", "lit": {"var": "A", "negated": False}}], "sat": "yes"},
     ],
 )
-def test_p5_malformed_and_unhashable_inputs_never_raise(bad_input: object) -> None:
+def test_malformed_and_unhashable_inputs_never_raise(bad_input: object) -> None:
     ok, reason = verify_candidate(bad_input)  # type: ignore[arg-type]
     assert ok is False
     assert isinstance(reason, str) and len(reason) > 0

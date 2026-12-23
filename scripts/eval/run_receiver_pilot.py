@@ -1,5 +1,5 @@
 """
-Empirical receiver pilot evaluation harness (Wave P4).
+Empirical receiver pilot evaluation harness.
 
 Evaluates target receiver models (or --oracle offline verification) on certified
 single-theory (L0-L3) and MacroDAG (L0-L2) prose, grades witnesses

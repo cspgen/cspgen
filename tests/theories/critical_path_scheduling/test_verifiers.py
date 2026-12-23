@@ -4,14 +4,14 @@ Unit tests for theories/critical_path_scheduling/verifier.py (Pattern 1 multi-so
 Covers:
   - 3-solver consensus agreement (SAT, UNSAT-deadline, UNSAT-cycle)
   - Single-engine inconclusive degradation (Z3 RuntimeError/Z3Exception, BF RuntimeError/BF_CAP, NX None)
-  - All-engines inconclusive -> RuntimeError (R10 / P6)
+  - All-engines inconclusive -> RuntimeError
   - Disagreement detection (sat verdict, critical_path_length with None sentinel preservation,
-    stored critical_path_length, stored sat flag) (P6.5)
+    stored critical_path_length, stored sat flag)
   - Tri-state require_cert behavior (SKIPPED vs PASS vs FAIL) on SAT, UNSAT-deadline, and cyclic UNSAT
-  - SAT & UNSAT certificate/witness tamper checks (P5 never-raises on malformed/bool/unhashables)
-  - R7 boundary validation (missing keys, non-dict, bool-as-int, < 1, unhashables, domain mismatch,
+  - SAT & UNSAT certificate/witness tamper checks (never-raises on malformed/bool/unhashables)
+  - Boundary validation (missing keys, non-dict, bool-as-int, < 1, unhashables, domain mismatch,
     bad sat flag, malformed unsat_twin, contradictory semantics)
-  - R6 presentation crash immunity (integer entity IDs, mixed-type diff sorting)
+  - Presentation crash immunity (integer entity IDs, mixed-type diff sorting)
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ def test_verify_unsat_cycle_consensus_agrees(capsys: pytest.CaptureFixture[str])
 
 
 # ---------------------------------------------------------------------------
-# Inconclusive degradation & total engine exhaustion (R10 / P6)
+# Inconclusive degradation & total engine exhaustion
 # ---------------------------------------------------------------------------
 
 
@@ -164,7 +164,7 @@ def test_verify_all_engines_inconclusive_raises_runtime_error() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Disagreement detection & metric sentinel preservation (P6.5)
+# Disagreement detection & metric sentinel preservation
 # ---------------------------------------------------------------------------
 
 
@@ -203,7 +203,7 @@ def test_verify_detects_stored_sat_flag_mismatch() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Tri-state require_cert & certificate checks (P5 / P6.2 / P6.4)
+# Tri-state require_cert & certificate checks
 # ---------------------------------------------------------------------------
 
 
@@ -287,7 +287,7 @@ def test_verify_rejects_tampered_unsat_certificates_without_raising(override: di
 
 
 # ---------------------------------------------------------------------------
-# R7 boundary validation & R6 presentation safety
+# Boundary validation & presentation safety
 # ---------------------------------------------------------------------------
 
 

@@ -1,11 +1,11 @@
 """
-Stage 4 Wave M1 integration and unit tests:
+Extended MacroDAG motif integration and unit tests:
   - Multi-edge source scale resolution & mixed-sign contradiction detection
   - Intermediate synthesis for critical_path_scheduling and step_precedence
   - sink_local and negative-scale upstream_induced UNSAT isolation
   - CertifiedMacroDAGSpec, TC4 single-UNSAT-core, upstream-induced UNSAT zero terminal-sink diff,
     parallel track invariance, prose checks matrix, theme pool overflow safety,
-    and offline --oracle receiver pilot across all 5 M1 skeletons.
+    and offline --oracle receiver pilot across all 5 extended-motif skeletons.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from theories.macro_dag_certified import CertifiedMacroDAGSpec
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MACRO_DAG_DIR = _REPO_ROOT / "generated" / "macro_dag"
 
-_M1_TARGETS: dict[str, str] = {
+_EXTENDED_MOTIF_TARGETS: dict[str, str] = {
     "chain4_t31_t22b_t11_t12b": "u2:T2.2b",
     "fan_out_t31_t11_t22b": "u2:T1.1",
     "fan_out_t22b_t11_t12b": "u2:T1.1",
@@ -198,12 +198,12 @@ def test_negative_scale_upstream_induced_mixed_sign_fan_out(tmp_path: Path) -> N
 
 
 # ---------------------------------------------------------------------------
-# Generated M1 artifact verification & prose / oracle checks
+# Generated extended-motif artifact verification & prose / oracle checks
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("stem", "expected_target"), sorted(_M1_TARGETS.items()))
-def test_m1_generated_twins_certified_tc4_and_anti_shortcut(
+@pytest.mark.parametrize(("stem", "expected_target"), sorted(_EXTENDED_MOTIF_TARGETS.items()))
+def test_extended_motif_twins_certified_single_core_and_anti_shortcut(
     stem: str, expected_target: str
 ) -> None:
     sat_doc = json.loads((_MACRO_DAG_DIR / f"{stem}_sat.json").read_text(encoding="utf-8"))
@@ -230,8 +230,8 @@ def test_m1_generated_twins_certified_tc4_and_anti_shortcut(
         assert sat_doc["unit_specs"]["u4:T2.2a"] == unsat_doc["unit_specs"]["u4:T2.2a"]
 
 
-@pytest.mark.parametrize("stem", sorted(_M1_TARGETS))
-def test_m1_generated_prose_matrix_zero_warnings_and_disjoint_themes(stem: str) -> None:
+@pytest.mark.parametrize("stem", sorted(_EXTENDED_MOTIF_TARGETS))
+def test_extended_motif_prose_matrix_zero_warnings_and_disjoint_themes(stem: str) -> None:
     for suffix in ("sat", "unsat"):
         spec = json.loads((_MACRO_DAG_DIR / f"{stem}_{suffix}.json").read_text(encoding="utf-8"))
         validated = validate_macro_dag_spec(spec)

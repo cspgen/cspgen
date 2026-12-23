@@ -48,7 +48,7 @@ def test_wgc_sat_lmin_npaths():
 
 
 def test_empty_graph_n4():
-    """No predation: L_min = 2*4-1 = 7, N_paths = 4! = 24 (Q7)."""
+    """No predation: L_min = 2*4-1 = 7, N_paths = 4! = 24."""
     spec = _spec(["E", "A", "B", "C", "D"], [], capacity=1)
     r = solve_nx(spec)
     assert r.sat is True

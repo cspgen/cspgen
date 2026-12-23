@@ -1,6 +1,6 @@
 """
-Stage 4 Wave M3 tests:
-  - Exhaustive offline prose matrix across all 10 M1+M2 skeletons (L0..L2 x themes x explicit/latent)
+Extended and converging MacroDAG motif prose and eval tests:
+  - Exhaustive offline prose matrix across all 10 extended-motif skeletons (L0..L2 x themes x explicit/latent)
   - Coupled cross-boundary theming for ENTITY_SET edges & disjointness for scalar phases
   - Latent invariance on ENTITY_SET downstream phases between SAT/UNSAT twins
   - Motif classification (all 9 motifs across 22 skeletons) and by_motif eval reporting
@@ -35,7 +35,7 @@ from theories.macro_dag import (
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MACRO_DAG_DIR = _REPO_ROOT / "generated" / "macro_dag"
 
-_STAGE4_STEMS: tuple[str, ...] = (
+_EXTENDED_MOTIF_STEMS: tuple[str, ...] = (
     "chain4_t31_t22b_t11_t12b",
     "fan_out_t31_t11_t22b",
     "fan_out_t22b_t11_t12b",
@@ -48,7 +48,7 @@ _STAGE4_STEMS: tuple[str, ...] = (
     "hourglass_t31_t11_t22b_t22a_t12b",
 )
 
-_M2_STEMS: tuple[str, ...] = (
+_CONVERGING_STEMS: tuple[str, ...] = (
     "fan_in_t11_t21_t22a",
     "diamond_t22b_t11_t21_t22a",
     "skip_t11_t21_t22a",
@@ -95,8 +95,8 @@ def _entity_set_dst_units(spec: dict) -> set[str]:
     return dsts
 
 
-@pytest.mark.parametrize("stem", _STAGE4_STEMS)
-def test_m3_exhaustive_prose_matrix_zero_findings(stem: str) -> None:
+@pytest.mark.parametrize("stem", _EXTENDED_MOTIF_STEMS)
+def test_exhaustive_motif_prose_matrix_zero_findings(stem: str) -> None:
     for suffix in ("sat", "unsat"):
         spec = json.loads((_MACRO_DAG_DIR / f"{stem}_{suffix}.json").read_text(encoding="utf-8"))
         validated = validate_macro_dag_spec(spec)
@@ -123,8 +123,8 @@ def test_m3_exhaustive_prose_matrix_zero_findings(stem: str) -> None:
                     )
 
 
-@pytest.mark.parametrize("stem", _M2_STEMS)
-def test_m3_coupled_theming_explicit_bridges_and_latent_invariance(stem: str) -> None:
+@pytest.mark.parametrize("stem", _CONVERGING_STEMS)
+def test_coupled_theming_explicit_bridges_and_latent_invariance(stem: str) -> None:
     sat_spec = json.loads((_MACRO_DAG_DIR / f"{stem}_sat.json").read_text(encoding="utf-8"))
     unsat_spec = json.loads((_MACRO_DAG_DIR / f"{stem}_unsat.json").read_text(encoding="utf-8"))
     validated_sat = validate_macro_dag_spec(sat_spec)
@@ -176,7 +176,7 @@ def test_m3_coupled_theming_explicit_bridges_and_latent_invariance(stem: str) ->
             )
 
 
-def test_m3_classify_motif_all_22_skeletons_and_pilot_by_motif(tmp_path: Path) -> None:
+def test_classify_motif_all_22_skeletons_and_pilot_by_motif(tmp_path: Path) -> None:
     seen_motifs: set[str] = set()
     for stem, expected_motif in _EXPECTED_MOTIFS.items():
         for suffix in ("sat", "unsat"):
@@ -226,7 +226,7 @@ def test_m3_classify_motif_all_22_skeletons_and_pilot_by_motif(tmp_path: Path) -
     assert all(bucket["pass_rate"] == pytest.approx(1.0) for bucket in by_motif.values())
     assert "### By Topology Motif" in out_md.read_text(encoding="utf-8")
 
-    prompts_path = tmp_path / "prompts_m3.json"
+    prompts_path = tmp_path / "prompts_extended_motifs.json"
     assert pilot_main([
         "--canonical-suite",
         "--eval-suite",
@@ -244,8 +244,8 @@ def test_m3_classify_motif_all_22_skeletons_and_pilot_by_motif(tmp_path: Path) -
     assert len(dumped) == 20
 
 
-@pytest.mark.parametrize("stem", _M2_STEMS)
-def test_r3_entity_set_induced_subgraph_rule_and_supergraph_intro(stem: str) -> None:
+@pytest.mark.parametrize("stem", _CONVERGING_STEMS)
+def test_entity_set_induced_subgraph_rule_and_supergraph_intro(stem: str) -> None:
     sat_spec = json.loads((_MACRO_DAG_DIR / f"{stem}_sat.json").read_text(encoding="utf-8"))
     validated = validate_macro_dag_spec(sat_spec)
     order = topological_unit_order(validated)

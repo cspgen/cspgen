@@ -144,7 +144,7 @@ def test_make_twin_raises_on_free_variables():
         _THEORY.make_twin(spec)
 
 
-# --- schema validation (R7) --------------------------------------------------
+# --- schema validation -------------------------------------------------------
 
 
 def test_solve_raises_on_missing_propositions():

@@ -68,8 +68,8 @@ def test_spec_validation_missing_full_contract_field():
 
 
 @pytest.mark.parametrize("k, expected_L_min, expected_N_paths", [
-    (1, 3, 2),  # star K_1,1 (single pair): trivial 3-step ferry, confirmed E2
-    (2, 7, 2),  # star K_1,2 (WGC predation): confirmed E2 and test_gate_chain
+    (1, 3, 2),  # star K_1,1 (single pair): trivial 3-step ferry
+    (2, 7, 2),  # star K_1,2 (WGC predation): matches test_gate_chain
 ])
 def test_star_predation_capacity1(k, expected_L_min, expected_N_paths):
     leaves = [f"L{i}" for i in range(1, k + 1)]
@@ -123,13 +123,13 @@ _PATH_PREDATION_BASE = {
 
 
 def test_path_predation_cap1_below_tau_unsat():
-    # cap=1 < tau=2: UNSAT boundary, confirmed E3
+    # cap=1 < tau=2: UNSAT boundary
     result = _THEORY.solve({**_PATH_PREDATION_BASE, "capacity": 1})
     assert not result.sat
 
 
 def test_path_predation_cap4_unconstrained_lmin1():
-    # cap=N-1=4 (unconstrained): all objects cross in one step, confirmed E3
+    # cap=N-1=4 (unconstrained): all objects cross in one step
     result = _THEORY.solve({**_PATH_PREDATION_BASE, "capacity": 4})
     assert result.sat
     assert result.formal_record["L_min"] == 1
@@ -148,7 +148,7 @@ _DISJOINT_PAIRS_BASE = {
 
 def test_disjoint_pairs_cap2_npaths4():
     # Two independent predation pairs (2K_2) at cap=tau=2: N_paths=4.
-    # Each pair contributes 2 orderings independently: 2x2=4, confirmed E4.
+    # Each pair contributes 2 orderings independently: 2x2=4.
     result = _THEORY.solve({**_DISJOINT_PAIRS_BASE, "capacity": 2})
     assert result.sat
     assert result.formal_record["L_min"] == 3
@@ -156,7 +156,7 @@ def test_disjoint_pairs_cap2_npaths4():
 
 
 def test_no_predation_n4_cap2_npaths12():
-    # No predation, 3 non-escort objects, cap=2: N_paths=12, confirmed E4.
+    # No predation, 3 non-escort objects, cap=2: N_paths=12.
     # Isolates BFS from predation constraint; maximal combinatorial freedom at cap=tau.
     spec = {
         "theory": "pair_exclusion",
@@ -174,7 +174,7 @@ def test_no_predation_n4_cap2_npaths12():
 
 
 def test_solve_instance_reuse_clears_cached_tau_on_failure():
-    # R5: sequential solve() failure must not retain stale _tau from an earlier solve.
+    # Sequential solve() failure must not retain stale _tau from an earlier solve.
     theory = PairExclusionTheory()
     assert theory.solve(_BASE).sat is True
     assert theory.target_threshold("capacity") == 1
@@ -186,7 +186,7 @@ def test_solve_instance_reuse_clears_cached_tau_on_failure():
 
 
 def test_z3_unknown_raises_runtime_error(monkeypatch):
-    # P2: z3.unknown must propagate as RuntimeError, never collapse to UNSAT.
+    # z3.unknown must propagate as RuntimeError, never collapse to UNSAT.
     import z3
     monkeypatch.setattr(z3.Solver, "check", lambda self: z3.unknown)
     with pytest.raises(RuntimeError, match="Z3 returned unknown"):

@@ -101,7 +101,7 @@ def test_certified_result_exports_correct_training_pair():
     assert pair == {"level": 2, "spec": _SPEC, "prose": "Certified narrative prose."}
 
 
-def test_p8_semantic_repair_never_leaks_hints_into_extract_and_stops_on_undecidable():
+def test_semantic_repair_never_leaks_hints_into_extract_and_stops_on_undecidable():
     """Adversarial P8 [prose-cert-loop]: semantic repair diffs route ONLY to adapt(), never to extract()."""
     from unittest.mock import patch
 

@@ -11,7 +11,7 @@ cross-checks L_min and provides exact N_paths.
   Both must agree; disagreement raises ValueError before any result is returned.
 
 PairExclusionTheory (TheoryBase subclass) is the public entry point for the
-catalog pipeline.  Module-level helpers (_bfs_solve, _z3_incremental, bfs_one_path)
+catalog pipeline.  Module-level helpers (_bfs_solve, _solve_z3_incremental, bfs_one_path)
 are also used directly by tests and analysis scripts.
 """
 
@@ -336,13 +336,13 @@ def _extract_model(m, pos: dict, objects: list, T: int) -> dict:
     }
 
 
-def _z3_incremental(spec: dict, T_max: int = 30) -> dict:
+def _solve_z3_incremental(spec: dict, T_max: int = 30) -> dict:
     """
     Incremental Z3 BMC: adds one step at a time, reusing learned clauses.
     Returns {'sat': bool, 'model': dict|None, 'L_min': int|None}.
     model is {step: {obj: bank}} for steps 0..L_min.
 
-    Boundary contract (from implementation.md -- Solver encoding):
+    Boundary contract (see docs/theories/pair_exclusion.md):
       - Move variables:      steps 0..T-1  (carrier acts between states)
       - Predation check:     states 0..T   (after carrier docks at each state)
       - Goal assertion:      pushed/popped at each T; permanently added on SAT
@@ -489,7 +489,7 @@ class PairExclusionTheory(TheoryBase):
         tau = compute_tau(G)
         T_max = max(20, 4 * len(spec['objects']))  # heuristic; solve() raises RuntimeError on exhaustion
 
-        z3 = _z3_incremental(spec, T_max)
+        z3 = _solve_z3_incremental(spec, T_max)
         bfs = _bfs_solve(spec, depth_max=T_max, npaths_cap=npaths_cap)
 
         if z3['sat'] != (bfs['L_min'] is not None):
@@ -519,7 +519,7 @@ class PairExclusionTheory(TheoryBase):
         if z3['L_min'] != bfs['L_min']:
             raise ValueError(
                 f"Z3/BFS L_min mismatch: Z3={z3['L_min']}, BFS={bfs['L_min']} -- "
-                "check frame axioms and BMC boundary in _z3_incremental"
+                "check frame axioms and BMC boundary in _solve_z3_incremental"
             )
 
         self._tau = tau

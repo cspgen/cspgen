@@ -128,7 +128,7 @@ class MacroDAGCascadeResult:
         return cert
 
     def to_training_pair(self) -> dict[str, Any]:
-        """Return a minimal (spec, prose) pair for training datasets (P8 [prose-cert-loop])."""
+        """Return a minimal (spec, prose) pair for training datasets."""
         if not self.certified or not self.prose:
             raise ValueError("to_training_pair() requires a certified result with prose.")
         return {
@@ -571,7 +571,7 @@ def run_macro_dag_adapt_phase(
     *,
     max_adapt_attempts: int = 2,
 ) -> tuple[bool, str | None, dict[str, Any] | None]:
-    """Run optional L3 LLM adaptation with bounded P8 semantic repair retries."""
+    """Run optional L3 LLM adaptation with bounded semantic repair retries."""
     attempts_limit = _validate_max_adapt_attempts(max_adapt_attempts)
     repair_summary: str | None = None
     for attempt in range(1, attempts_limit + 1):
@@ -916,7 +916,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--max-adapt-attempts",
         type=int,
         default=2,
-        help="Max L3 adapt attempts with P8 semantic repair diffs (1..3, default: 2).",
+        help="Max L3 adapt attempts with structured semantic repair diffs (1..3, default: 2).",
     )
     parser.add_argument(
         "--theme",

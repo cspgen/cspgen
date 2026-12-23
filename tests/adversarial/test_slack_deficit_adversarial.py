@@ -1,7 +1,7 @@
 """
 R4 [internal-invariants] / R7 [boundary-validation] / P6 [solver-consensus] -
 Cross-theory triviality-cliff, split-cover, multi-deficit, and MacroDAG
-sink-side calibration adversarial suite (Wave S5).
+sink-side calibration adversarial suite.
 
 Covers:
 1. Gate 4 triviality-cliff exact off-by-one boundary attacks across all 5

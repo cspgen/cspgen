@@ -1,4 +1,4 @@
-"""Adversarial & hygiene regression suite for Stage 4 MacroDAGs (Stage 4 remediation / defect D5)."""
+"""Adversarial & hygiene regression suite for extended MacroDAG topologies."""
 from __future__ import annotations
 
 import copy

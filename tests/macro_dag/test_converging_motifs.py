@@ -1,6 +1,6 @@
 """
-Stage 4 Wave M2 converging motif tests:
-  - Validates all 5 M2 pairs (fan_in, diamond, skip, n_shape, hourglass)
+Converging MacroDAG motif tests:
+  - Validates all 5 converging pairs (fan_in, diamond, skip, n_shape, hourglass)
   - Enforces TC4 [single-unsat-core] and upstream-induced UNSAT source SAT
   - Verifies induced-subgraph materialization and MacroDAG.run() idempotency
   - Verifies Crown / W-shape multi-core rejection under TC4
@@ -25,7 +25,7 @@ from theories.macro_dag_witness import (
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MACRO_DAG_DIR = _REPO_ROOT / "generated" / "macro_dag"
 
-_M2_CASES: dict[str, dict[str, str]] = {
+_CONVERGING_CASES: dict[str, dict[str, str]] = {
     "fan_in_t11_t21_t22a": {
         "target": "u3:T2.2a",
         "src": "u1:T1.1",
@@ -59,9 +59,9 @@ _M2_CASES: dict[str, dict[str, str]] = {
 }
 
 
-@pytest.mark.parametrize("stem", sorted(_M2_CASES))
-def test_m2_converging_twins_certified_tc4_and_induced_materialization(stem: str) -> None:
-    meta = _M2_CASES[stem]
+@pytest.mark.parametrize("stem", sorted(_CONVERGING_CASES))
+def test_converging_twins_certified_single_core_and_induced_materialization(stem: str) -> None:
+    meta = _CONVERGING_CASES[stem]
     sat_doc = json.loads((_MACRO_DAG_DIR / f"{stem}_sat.json").read_text(encoding="utf-8"))
     unsat_doc = json.loads((_MACRO_DAG_DIR / f"{stem}_unsat.json").read_text(encoding="utf-8"))
 

@@ -231,7 +231,7 @@ def test_certified_n_ord_type_dispatch_fallback():
 
 
 # ---------------------------------------------------------------------------
-# Certified spec modality - Phase 2 single-trace contract
+# Certified spec modality - single-trace contract
 # ---------------------------------------------------------------------------
 
 def test_certified_unsat_valid():

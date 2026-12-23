@@ -1,4 +1,4 @@
-"""Tests for scripts/training/audit_dataset.py (Wave C2 Slice C2.1)."""
+"""Tests for scripts/training/audit_dataset.py."""
 
 from __future__ import annotations
 

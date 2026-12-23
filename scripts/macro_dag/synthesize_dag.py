@@ -549,7 +549,7 @@ def _materialize_unit_specs(
             formal_records[from_unit], contract, materialized[to_unit]
         )
 
-    # Strip synthesizer cert fields from all unit specs (R11 compliance).
+    # Strip synthesizer cert fields from all unit specs (no input mutation).
     result: dict = {}
     for unit_id, spec in materialized.items():
         theory = _get_theory_from_unit_id(unit_id)

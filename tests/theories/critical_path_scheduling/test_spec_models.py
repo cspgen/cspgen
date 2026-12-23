@@ -357,7 +357,7 @@ def test_unsat_certificate_rejects_zero_critical_path_duration():
 
 
 # ---------------------------------------------------------------------------
-# Certified spec modality - Phase 2 single-trace contract
+# Certified spec modality - single-trace contract
 # ---------------------------------------------------------------------------
 
 def test_certified_unsat_valid():

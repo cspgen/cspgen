@@ -1,5 +1,5 @@
 """
-Wave S2.2 tests for weighted_exclusion (T1.2b):
+Slack and deficit tests for weighted_exclusion (T1.2b):
 - scalar_bound, per-component trivial_sat_bound, single-edge trivial_unsat_bound
 - Disconnected components, isolated vertices, empty conflicts, odd cycles
 - make_twin(spec, deficit=...) with float/int deficits and strict validation

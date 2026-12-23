@@ -373,7 +373,7 @@ def test_unsat_cycle_certificate_rejects_empty_cycle():
 
 
 # ---------------------------------------------------------------------------
-# _check_unsat_certificate dispatcher fallback (B7)
+# _check_unsat_certificate dispatcher fallback
 # ---------------------------------------------------------------------------
 
 def test_check_unsat_cert_dispatcher_fallback():
@@ -422,7 +422,7 @@ def test_unsat_cycle_certificate_rejects_non_simple_cycle():
 
 
 # ---------------------------------------------------------------------------
-# Group B1 - certificate modality enforcement
+# Certificate modality enforcement
 # ---------------------------------------------------------------------------
 
 def test_certified_rejects_both_certificates_present():
@@ -480,7 +480,7 @@ def test_certified_rejects_unsat_with_chain_cover_present():
 
 
 # ---------------------------------------------------------------------------
-# Group B2 - antichain metadata consistency
+# Antichain metadata consistency
 # ---------------------------------------------------------------------------
 
 def test_certified_rejects_antichain_size_without_members():
@@ -604,7 +604,7 @@ def test_certified_rejects_sat_certificate_cover_structurally_different_from_cha
 
 
 # ---------------------------------------------------------------------------
-# Group E - chain topological order (F2)
+# Chain topological order
 # ---------------------------------------------------------------------------
 
 def test_certified_accepts_chain_in_topological_order():
@@ -632,7 +632,7 @@ def test_certified_rejects_chain_violating_topological_order():
 
 
 # ---------------------------------------------------------------------------
-# Group F - antichain pairwise non-comparability (F3)
+# Antichain pairwise non-comparability
 # ---------------------------------------------------------------------------
 
 def test_certified_rejects_antichain_members_with_direct_dependency():

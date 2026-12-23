@@ -6,7 +6,7 @@ Checks:
   2. Reduced edge-set equality after transitive reduction
   3. Worker budget equality
 
-Malformed, cyclic, and unhashable specs must return False without raising (P5).
+Malformed, cyclic, and unhashable specs must return False without raising.
 """
 
 from __future__ import annotations
@@ -107,7 +107,7 @@ def test_rejects_cyclic_graphs() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Malformed / unhashable inputs return False without raising (P5)
+# Malformed / unhashable inputs return False without raising
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(

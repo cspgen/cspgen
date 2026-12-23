@@ -4,8 +4,8 @@ Extended catalog for pair_exclusion theory.
 Extends the basic catalog (graph6, tau, alcuin, L_min, N_paths) with:
   - solvable_at_tau: whether the puzzle is SAT at cap=tau
   - regime: "split" | "shuttle" | "unsolvable"
-  - predicates.can_split: Q1 classifier (L_min=3 iff True, proved)
-  - predicates.is_k1k_star: Q2 classifier (Alcuin>tau iff True, confirmed n<=6)
+  - predicates.can_split: independent-set split classifier (L_min=3 iff True, proved)
+  - predicates.is_k1k_star: K_{1,k} star (k>=3) deadlock classifier (Alcuin>tau iff True, confirmed n<=6)
   - witness: one BFS-shortest solution path at cap=tau (null if unsolvable at tau)
   - puzzle_grade: quality tier (S/A/B/REJECT), score, backtracking count, rejection reasons
   - unsat_twin: {capacity: tau-1, proof: "structural: capacity < tau(G)"} for solvable
@@ -101,7 +101,7 @@ def _can_split(non_escort, predation, capacity):
     return False
 
 
-def _is_k1k_star(G):
+def _is_star_k1k_ge3(G):
     """True iff G is K_1,k or K_1,k plus isolated vertices (k>=3, tau=1, max_degree>=3)."""
     return compute_tau(G) == 1 and max((d for _, d in G.degree()), default=0) >= 3
 
@@ -110,11 +110,11 @@ def _bank_ok(items, pred_edges):
     return not any(frozenset([a, b]) in pred_edges for a, b in combinations(items, 2))
 
 
-def _can_ordered_4cross_slack_any(non_escort, predation, capacity, max_return):  # noqa: C901  # Structural: inherent combinatorial DFS
-    """Q11/E24: True iff a valid 4-forward-trip plan exists with combined return cargo <= max_return.
+def _has_4trip_plan_within_return_budget(non_escort, predation, capacity, max_return):  # noqa: C901  # Structural: inherent combinatorial DFS
+    """True iff a valid 4-forward-trip plan exists with combined return cargo <= max_return.
 
     Checks only unguarded banks: left during forward trips, right during backward trips.
-    Confirmed n=7,8 (E24): 0 mismatches at tau=2.
+    Confirmed n=7,8: 0 mismatches at tau=2.
     """
     pred_edges = {frozenset(p) for p in predation}
     ne = list(non_escort)
@@ -159,10 +159,10 @@ def _can_ordered_4cross_slack_any(non_escort, predation, capacity, max_return): 
     return False
 
 
-def _is_k32_deadlocked(predation):
-    """Q10/E24: True iff tau=2 entry is unsolvable at cap=tau (Alcuin>tau).
+def _is_tau2_k32_extension_deadlocked(predation):
+    """True iff a tau=2 K_{3,2}-extension entry is unsolvable at cap=tau (Alcuin>tau).
 
-    3-case rule (confirmed n=7,8, E24):
+    3-case rule (confirmed n=7,8):
       (1) k=3 and Pu>=1 and Pv>=1
       (2) k=4 and (Pu>=1 or Pv>=1)
       (3) k>=5
@@ -192,11 +192,11 @@ def _is_k32_deadlocked(predation):
     return False
 
 
-def _can_5cross_with_b2_return(non_escort, predation, capacity, max_return):
-    """Q9/E24: True iff a valid 3-forward-trip (5-total-crossing) plan exists with B2 return cargo <= max_return.
+def _has_5crossing_plan_with_second_return_budget(non_escort, predation, capacity, max_return):
+    """True iff a valid 3-forward-trip (5-total-crossing) plan exists with B2 return cargo <= max_return.
 
     Checks unguarded banks only. B1 is always empty; return cargo only at B2.
-    Confirmed n=7,8 (E24): 0 mismatches at tau=3.
+    Confirmed n=7,8: 0 mismatches at tau=3.
     """
     pred_edges = {frozenset(p) for p in predation}
     ne = list(non_escort)
@@ -337,12 +337,12 @@ def _build_entry(G, mapping, n_cargo, cross_check=False, cross_check_asp=False):
 
     edges_sorted = sorted(tuple(sorted(e)) for e in predation)
     split = _can_split(non_escort, predation, cap)
-    star = _is_k1k_star(G)
+    star = _is_star_k1k_ge3(G)
     slack_4cross = max(0, 4 * cap - n_cargo)
     slack_5cross = max(0, 3 * cap - n_cargo)
-    ordered_4cross = _can_ordered_4cross_slack_any(non_escort, predation, cap, slack_4cross)
-    k32_deadlocked = _is_k32_deadlocked(predation) if tau == 2 else False
-    cross_5 = _can_5cross_with_b2_return(non_escort, predation, cap, slack_5cross)
+    ordered_4cross = _has_4trip_plan_within_return_budget(non_escort, predation, cap, slack_4cross)
+    k32_deadlocked = _is_tau2_k32_extension_deadlocked(predation) if tau == 2 else False
+    cross_5 = _has_5crossing_plan_with_second_return_budget(non_escort, predation, cap, slack_5cross)
 
     graph6 = nx.to_graph6_bytes(G).decode().strip().replace(">>graph6<<", "").strip()
 

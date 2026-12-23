@@ -1,7 +1,7 @@
 """
-Offline tests for scripts/eval/run_receiver_pilot.py (Wave P4):
+Offline tests for scripts/eval/run_receiver_pilot.py:
 zero-LLM-judge replay grading across all 8 Core Suite theories + MacroDAG,
-P5 malformed candidate immunity, p^k composed yield math, and mocked LLM telemetry.
+malformed candidate immunity, p^k composed yield math, and mocked LLM telemetry.
 """
 
 from __future__ import annotations

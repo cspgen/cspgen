@@ -102,7 +102,7 @@ def _sample_predation_planted(non_escort: list, tau: int, rng: random.Random) ->
     return [list(e) for e in sorted(existing)]
 
 
-def _build_graph_from_vector(k3, s12, s23, s13, p1, p2, p3, iso):
+def _build_tau3_venn_graph(k3, s12, s23, s13, p1, p2, p3, iso):
     """Canonical tau=3 bipartite graph for the given 8-vector (Venn decomposition).
 
     Returns (objects, edges, non_escort) where:
@@ -110,8 +110,7 @@ def _build_graph_from_vector(k3, s12, s23, s13, p1, p2, p3, iso):
       edges      = [[hub, sat], ...]
       non_escort = ["h1","h2","h3"] + sats
 
-    Copied verbatim from e38_soundnessEnum_v3.build_graph to avoid making an
-    experiment file a runtime dependency.
+    Self-contained canonical tau=3 Venn-decomposition bipartite graph builder.
     """
     sats = []
     edges = []
@@ -136,11 +135,10 @@ def _build_graph_from_vector(k3, s12, s23, s13, p1, p2, p3, iso):
     return ["E"] + non_escort, edges, non_escort
 
 
-def _enum_venn(n_sat):
+def _iter_venn_compositions(n_sat):
     """Generate all (k3,s12,s23,s13,p1,p2,p3,iso) weak compositions of n_sat.
 
-    Yields all 8-vectors whose components sum to n_sat. Copied verbatim from
-    e38_soundnessEnum_v3.enum_venn.
+    Yields all 8-vectors whose components sum to n_sat.
     """
     for k3 in range(n_sat + 1):
         for s12 in range(n_sat - k3 + 1):
@@ -762,7 +760,7 @@ def _synthesize_from_vector(from_vector, n_objects, target_tau, target_L_min,
     targets, or None if tau(G) != target_tau or verification fails.
     """
     k3, s12, s23, s13, p1, p2, p3, iso = from_vector
-    objects, edges, ne = _build_graph_from_vector(k3, s12, s23, s13, p1, p2, p3, iso)
+    objects, edges, ne = _build_tau3_venn_graph(k3, s12, s23, s13, p1, p2, p3, iso)
     if len(objects) != n_objects:
         raise ValueError(
             f"from_vector produces {len(objects)} objects "
@@ -900,8 +898,8 @@ def _synthesize_vector_sample(n_objects, target_tau, budget, rng, target_L_min,
     """
     n_sat = (n_objects - 1) - target_tau
     candidates_vs = []
-    for vec in _enum_venn(n_sat):
-        objects_v, edges_v, ne_v = _build_graph_from_vector(*vec)
+    for vec in _iter_venn_compositions(n_sat):
+        objects_v, edges_v, ne_v = _build_tau3_venn_graph(*vec)
         if can_split(ne_v, edges_v, target_tau + slack):
             continue
         if slack == 0 and is_alcuin_deadlocked(edges_v, target_tau):

@@ -966,7 +966,7 @@ def test_dump_prompts_and_responses_file_round_trip_with_require_unsat_cert(
 
 
 # ---------------------------------------------------------------------------
-# 5. Opt-in Alcuin deadlock UNSAT certificates (Issue #10)
+# 5. Opt-in Alcuin deadlock UNSAT certificates
 # ---------------------------------------------------------------------------
 
 

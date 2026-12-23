@@ -26,10 +26,10 @@ that are not candidates for scalar inject edges. validate_inline_edge_list()
 skips the dimension check when either port has dim=None (backwards-compatible
 during the transition period). See docs/guides/macro_dag_guide.md.
 
-D1 invariant: port names must match the live solver's required_fields() and
-out_port_keys(). tests/orchestration/test_interlock_registry.py enforces this
-automatically. Type and dimension annotations are registry-declared (the class
-has no mechanism to return them); this is the only intentional gap from D1.
+Registry consistency invariant: port names must match the live solver's
+required_fields() and out_port_keys(). tests/orchestration/test_interlock_registry.py
+enforces this automatically. Type and dimension annotations are registry-declared
+(the class has no mechanism to return them); this is the only intentional gap.
 """
 from typing import Any
 
@@ -43,35 +43,33 @@ from theories.step_precedence.solver import StepPrecedenceTheory
 from theories.temporal_clause_logic.solver import TemporalClauseLogicTheory
 from theories.weighted_exclusion.solver import WeightedExclusionTheory
 
-_D = Dimension  # local alias to keep declarations concise
-
 INTERLOCK_REGISTRY: dict[str, dict[str, Any]] = {
     "T1.1": {
         "class": BipartiteVertexCoverTheory,
         "ports_in": {
             "vertices": {"type": list,  "dim": None},
             "edges":    {"type": list,  "dim": None},
-            "k":        {"type": int,   "dim": _D.SPATIAL_CAPACITY},
+            "k":        {"type": int,   "dim": Dimension.SPATIAL_CAPACITY},
         },
         "ports_out": {
-            "Vertex_cover_size": {"type": int,  "dim": _D.CARDINALITY,  "formal_record_key": "tau"},
-            "Vertex_cover":      {"type": list, "dim": _D.ENTITY_SET},
+            "Vertex_cover_size": {"type": int,  "dim": Dimension.CARDINALITY,  "formal_record_key": "tau"},
+            "Vertex_cover":      {"type": list, "dim": Dimension.ENTITY_SET},
             "Max_matching":      {"type": list, "dim": None},
         },
     },
     "T1.2": {
         "class": PairExclusionTheory,
         "ports_in": {
-            "capacity":  {"type": int,  "dim": _D.SPATIAL_CAPACITY},
+            "capacity":  {"type": int,  "dim": Dimension.SPATIAL_CAPACITY},
             "escort":    {"type": str,  "dim": None},
-            "goal":      {"type": dict, "dim": _D.STATE_ASSIGNMENT},
-            "objects":   {"type": list, "dim": _D.ENTITY_SET},
+            "goal":      {"type": dict, "dim": Dimension.STATE_ASSIGNMENT},
+            "objects":   {"type": list, "dim": Dimension.ENTITY_SET},
             "predation": {"type": list, "dim": None},
-            "start":     {"type": dict, "dim": _D.STATE_ASSIGNMENT},
+            "start":     {"type": dict, "dim": Dimension.STATE_ASSIGNMENT},
         },
         "ports_out": {
-            "Min_solution_steps": {"type": int, "dim": _D.STEP_COUNT,     "formal_record_key": "L_min"},
-            "Shortest_path_count": {"type": int, "dim": _D.MULTIPLICITY,  "formal_record_key": "N_paths"},
+            "Min_solution_steps": {"type": int, "dim": Dimension.STEP_COUNT,     "formal_record_key": "L_min"},
+            "Shortest_path_count": {"type": int, "dim": Dimension.MULTIPLICITY,  "formal_record_key": "N_paths"},
         },
     },
     "T1.2b": {
@@ -80,56 +78,56 @@ INTERLOCK_REGISTRY: dict[str, dict[str, Any]] = {
             "entities":  {"type": list,  "dim": None},
             "conflicts": {"type": list,  "dim": None},
             "weights":   {"type": dict,  "dim": None},
-            "budget":    {"type": float, "dim": _D.SPATIAL_CAPACITY},
+            "budget":    {"type": float, "dim": Dimension.SPATIAL_CAPACITY},
         },
         "ports_out": {
             # Omit formal_record_key: cut_weight is non-null on UNSAT,
             # whereas Cut_weight is None on UNSAT (preserving UpstreamUnsatError).
-            "Cut_weight": {"type": float, "dim": _D.CARDINALITY},
+            "Cut_weight": {"type": float, "dim": Dimension.CARDINALITY},
         },
     },
     "T2.1": {
         "class": StepPrecedenceTheory,
         "ports_in": {
             "dependencies": {"type": list, "dim": None},
-            "entities":     {"type": list, "dim": _D.ENTITY_SET},
+            "entities":     {"type": list, "dim": Dimension.ENTITY_SET},
         },
         "ports_out": {
             # formal_record_key: solver stores this under "longest_path_hops" (snake_case),
             # not "Longest_path_hops" (port name). MacroDAG.run() consults formal_record_key for inject resolution.
-            "Longest_path_hops": {"type": int,  "dim": _D.STEP_COUNT,    "formal_record_key": "longest_path_hops"},
-            "Ordering_count":    {"type": int,  "dim": _D.MULTIPLICITY,  "formal_record_key": "N_ord"},
-            "Order": {"type": list, "dim": _D.ORDERED_SEQUENCE},
+            "Longest_path_hops": {"type": int,  "dim": Dimension.STEP_COUNT,    "formal_record_key": "longest_path_hops"},
+            "Ordering_count":    {"type": int,  "dim": Dimension.MULTIPLICITY,  "formal_record_key": "N_ord"},
+            "Order": {"type": list, "dim": Dimension.ORDERED_SEQUENCE},
         },
     },
     "T2.2a": {
         "class": CriticalPathTheory,
         "ports_in": {
-            "deadline":     {"type": int,  "dim": _D.TEMPORAL_BUDGET},
+            "deadline":     {"type": int,  "dim": Dimension.TEMPORAL_BUDGET},
             "dependencies": {"type": list, "dim": None},
             "durations":    {"type": dict, "dim": None},
-            "entities":     {"type": list, "dim": _D.ENTITY_SET},
+            "entities":     {"type": list, "dim": Dimension.ENTITY_SET},
         },
         "ports_out": {
             # formal_record_key: solver stores under "critical_path" (snake_case), not "Critical_path".
-            "Critical_path":        {"type": list, "dim": _D.ORDERED_SEQUENCE, "formal_record_key": "critical_path"},
+            "Critical_path":        {"type": list, "dim": Dimension.ORDERED_SEQUENCE, "formal_record_key": "critical_path"},
             # formal_record_key: solver stores under "critical_path_length" (all lowercase), not "Critical_path_length".
-            "Critical_path_length": {"type": int,  "dim": _D.TEMPORAL_BUDGET, "formal_record_key": "critical_path_length"},
-            "Order":                {"type": list, "dim": _D.ORDERED_SEQUENCE},
+            "Critical_path_length": {"type": int,  "dim": Dimension.TEMPORAL_BUDGET, "formal_record_key": "critical_path_length"},
+            "Order":                {"type": list, "dim": Dimension.ORDERED_SEQUENCE},
         },
     },
     "T2.2b": {
         "class": ParallelWorkflowCoverTheory,
         "ports_in": {
             "dependencies": {"type": list, "dim": None},
-            "entities":     {"type": list, "dim": _D.ENTITY_SET},
-            "workers":      {"type": int,  "dim": _D.SPATIAL_CAPACITY},
+            "entities":     {"type": list, "dim": Dimension.ENTITY_SET},
+            "workers":      {"type": int,  "dim": Dimension.SPATIAL_CAPACITY},
         },
         "ports_out": {
-            "Antichain_members": {"type": list, "dim": _D.ENTITY_SET},
-            "Antichain_size":    {"type": int,  "dim": _D.CARDINALITY},
+            "Antichain_members": {"type": list, "dim": Dimension.ENTITY_SET},
+            "Antichain_size":    {"type": int,  "dim": Dimension.CARDINALITY},
             "Chain_cover":       {"type": list, "dim": None},
-            "Order":             {"type": list, "dim": _D.ORDERED_SEQUENCE},
+            "Order":             {"type": list, "dim": Dimension.ORDERED_SEQUENCE},
         },
     },
     "T3.1": {
@@ -140,7 +138,7 @@ INTERLOCK_REGISTRY: dict[str, dict[str, Any]] = {
         },
         "ports_out": {
             "Model":      {"type": dict, "dim": None},
-            "True_count": {"type": int,  "dim": _D.CARDINALITY, "formal_record_key": "true_count"},
+            "True_count": {"type": int,  "dim": Dimension.CARDINALITY, "formal_record_key": "true_count"},
         },
     },
     "T3.2": {
@@ -152,7 +150,7 @@ INTERLOCK_REGISTRY: dict[str, dict[str, Any]] = {
         },
         "ports_out": {
             "Model":      {"type": dict, "dim": None},
-            "True_count": {"type": int,  "dim": _D.CARDINALITY, "formal_record_key": "true_count"},
+            "True_count": {"type": int,  "dim": Dimension.CARDINALITY, "formal_record_key": "true_count"},
         },
     },
 }

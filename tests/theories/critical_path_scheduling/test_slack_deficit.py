@@ -1,5 +1,5 @@
 """
-Wave S2.1 tests for critical_path_scheduling (T2.2a):
+Slack and deficit tests for critical_path_scheduling (T2.2a):
 - scalar_bound, trivial_sat_bound (sum(w)), trivial_unsat_bound (max(w))
 - make_twin(spec, deficit=...) with positive integer deficits and validation
 - Gate 4 boundary rejections on real CriticalPathTheory instances

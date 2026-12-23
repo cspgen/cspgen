@@ -3,13 +3,13 @@ Unit tests for theories/step_precedence/verifier.py (Pattern 1 multi-solver cons
 
 Covers:
   - Multi-solver consensus agreement (NetworkX + graphlib) on SAT and UNSAT
-  - Single-engine inconclusive fallback and total engine exhaustion RuntimeError (P6.1 / R10)
-  - SAT, N_ord, and longest_path_hops disagreements with None sentinel preservation (P6.5)
-  - Tri-state require_cert behavior (SKIPPED vs PASS vs FAIL) on SAT and UNSAT (P6.2 / P6.4)
-  - P7 sat_certificate enum validation and contradiction detection
-  - Non-raising P5 SAT metric/Order checks and UNSAT cycle/cross-modality checks
-  - R7 boundary validation (missing keys, non-list, empty, duplicates, unhashables, semantics)
-  - R6 presentation crash immunity with integer entity IDs
+  - Single-engine inconclusive fallback and total engine exhaustion RuntimeError
+  - SAT, N_ord, and longest_path_hops disagreements with None sentinel preservation
+  - Tri-state require_cert behavior (SKIPPED vs PASS vs FAIL) on SAT and UNSAT
+  - sat_certificate enum validation and contradiction detection
+  - Non-raising SAT metric/Order checks and UNSAT cycle/cross-modality checks
+  - Boundary validation (missing keys, non-list, empty, duplicates, unhashables, semantics)
+  - Presentation crash immunity with integer entity IDs
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ def test_verify_self_loop_unsat_consensus_agrees():
 
 
 # ---------------------------------------------------------------------------
-# Single-engine inconclusive fallback & total exhaustion (P6.1 / R10)
+# Single-engine inconclusive fallback & total exhaustion
 # ---------------------------------------------------------------------------
 
 
@@ -136,7 +136,7 @@ def test_verify_all_engines_inconclusive_raises_runtime_error():
 
 
 # ---------------------------------------------------------------------------
-# Disagreement detection & metric sentinel preservation (P6.5)
+# Disagreement detection & metric sentinel preservation
 # ---------------------------------------------------------------------------
 
 
@@ -167,7 +167,7 @@ def test_verify_detects_hops_disagreement_preserving_none(nx_hops, gl_hops):
 
 
 # ---------------------------------------------------------------------------
-# Tri-state require_cert & certificate checks (P5 / P6.2 / P6.4 / P7)
+# Tri-state require_cert & certificate checks
 # ---------------------------------------------------------------------------
 
 
@@ -219,7 +219,7 @@ def test_verify_accepts_all_canonical_catalog_entries():
 
 
 @pytest.mark.parametrize("bad_cert", ["UNKNOWN", "sat", "INVALID"])
-def test_verify_p7_invalid_sat_certificate_raises_value_error(bad_cert):
+def test_verify_invalid_sat_certificate_raises_value_error(bad_cert):
     with pytest.raises(ValueError, match="invalid sat_certificate"):
         verify({**_LINEAR_SAT, "sat_certificate": bad_cert})
 
@@ -303,7 +303,7 @@ def test_verify_rejects_figure_8_non_simple_cycle_without_raising():
 
 
 # ---------------------------------------------------------------------------
-# R7 boundary validation & R6 presentation safety
+# Boundary validation & presentation safety
 # ---------------------------------------------------------------------------
 
 

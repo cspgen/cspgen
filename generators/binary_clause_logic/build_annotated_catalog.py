@@ -1,8 +1,8 @@
 """
 Canonical catalog builder for binary_clause_logic theory (T3.1).
 
-Builds certified SAT+UNSAT twin pairs for the five canonical formulas defined
-in the implementation plan §16.
+Builds certified SAT+UNSAT twin pairs for the five canonical formulas
+documented in docs/theories/binary_clause_logic.md.
 
 Output: catalogs/binary_clause_logic/canonical.json - JSON array of certified
 entries. Each entry contains the full SAT spec plus Model, uniqueness_by,
@@ -38,7 +38,7 @@ _OUT = (
     / "canonical.json"
 )
 
-# Five canonical formulas (plan §16). All variables forced, >= 1 disjunction.
+# Five canonical formulas (docs/theories/binary_clause_logic.md). All variables forced, >= 1 disjunction.
 _CANONICALS = [
     {
         "name": "alarm_scenario_3",

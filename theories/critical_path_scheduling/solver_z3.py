@@ -5,7 +5,7 @@ Paradigm: time-indexed schedule synthesis via constraint satisfaction.
 Formulates the scheduling problem as a system of difference constraints over
 integer start-time variables S_v, then asks Z3 to find the minimum makespan.
 
-Orthogonality properties vs. Primary Solver (NetworkX DP) and Candidate B (BFS):
+Orthogonality properties vs. Primary Solver (NetworkX DP) and independent exhaustive DFS solver (solver_bf.py):
   - No NetworkX calls, no shared DP recurrence, no path enumeration
   - Cycle detection is algebraic: a cycle A->B->A yields S_A >= S_A + w(A)+w(B),
     which is unsatisfiable when w > 0 -- no DFS or topological sort required
@@ -20,7 +20,7 @@ SAT certificate: schedule dict sigma: V -> Z>=0 satisfying
     (2) sigma(v) >= sigma(u)+w(u)  for all (u,v) in E
     (3) sigma(v) + w(v) <= D       for all v in V
 
-Intended use: offline certification via `make catalog-verify-asp THEORY=critical_path_scheduling`.
+Intended use: offline certification via --cross-check-asp flag in build_annotated_catalog.py.
 """
 
 from collections.abc import Sequence

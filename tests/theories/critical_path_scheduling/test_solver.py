@@ -68,7 +68,7 @@ def test_diamond_sat():
 
 
 def test_diamond_longer_branch_wins():
-    # Adversarial S1: w={A:2, B:5, C:1, D:2}, D=9; CP via A->B->D: 2+5+2=9
+    # w={A:2, B:5, C:1, D:2}, D=9; CP via A->B->D: 2+5+2=9
     # A naive DP that accepts the first predecessor would produce CP=5 (A->C->D)
     spec = {
         "entities": ["A", "B", "C", "D"],
@@ -289,7 +289,7 @@ def test_unsat_deadline_diamond():
 
 
 def test_unsat_deadline_parallel_chains():
-    # Adversarial S2: CP = max(7, 3) = 7; D=6 -> UNSAT
+    # CP = max(7, 3) = 7; D=6 -> UNSAT
     # A naive sum-all bug would see total=10 and also report UNSAT, but with wrong CP
     result = _THEORY.solve({
         "entities": ["A1", "A2", "B1", "B2"],
@@ -480,7 +480,7 @@ def test_make_twin_original_not_mutated(regression_spec):
 
 
 def test_make_twin_deep_copy_durations(regression_spec):
-    # Adversarial S9: mutating twin["durations"] must not corrupt original
+    # Mutating twin["durations"] must not corrupt original
     twin = _THEORY.make_twin(regression_spec)
     twin["durations"]["A"] = 999
     assert regression_spec["durations"]["A"] == 3
@@ -516,7 +516,7 @@ def test_make_twin_diamond():
 
 
 def test_make_twin_raises_when_critical_path_length_equals_1():
-    # Adversarial S3: single step w=1 -> CP=1, twin would need deadline=0 (invalid)
+    # Single step w=1 -> CP=1, twin would need deadline=0 (invalid)
     spec = {
         "entities": ["V"],
         "dependencies": [],
@@ -574,7 +574,7 @@ def test_make_unconstrained_solves_sat(regression_spec):
 
 def test_make_unconstrained_on_unsat_twin_gives_sat(regression_spec):
     # Gate 3: make_unconstrained(make_twin(spec)) must be SAT
-    # Adversarial S13: confirms UNSAT is deadline-only, not structural
+    # Confirms UNSAT is deadline-only, not structural
     twin = _THEORY.make_twin(regression_spec)
     assert twin["deadline"] == 8  # UNSAT twin
     unconstrained = _THEORY.make_unconstrained(twin)

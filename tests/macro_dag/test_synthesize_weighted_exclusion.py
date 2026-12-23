@@ -3,9 +3,9 @@ Focused unit tests for T1.1 and T1.2b support in scripts/macro_dag/synthesize_da
 
 Tests cover:
   1. _calibrate_source_params for bipartite_vertex_cover and weighted_exclusion
-     (positive scale, negative scale, and low-x_star ValueError bounds, plus R11 immutability).
+     (positive scale, negative scale, and low-x_star ValueError bounds, plus input immutability).
   2. _synthesize_intermediates for weighted_exclusion.
-  3. _strip_certified_fields for weighted_exclusion (no certified field leaks, R11 immutability).
+  3. _strip_certified_fields for weighted_exclusion (no certified field leaks, input immutability).
   4. _validate_skeleton accepting fixed_spec + fixed_spec_unsat for weighted_exclusion.
 """
 

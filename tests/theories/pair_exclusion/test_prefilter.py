@@ -59,7 +59,7 @@ def test_compute_tau_non_bipartite_raises():
     ("pentagon C_5",      ["E","A","B","C","D","F"],  [["A","B"],["B","C"],["C","D"],["D","F"],["F","A"]]),
 ])
 def test_prefilter_rejects_non_bipartite(name, objects, predation):
-    # prefilter() must return False for any odd-cycle predation graph, confirmed E5.
+    # prefilter() must return False for any odd-cycle predation graph.
     spec = {"objects": objects, "escort": "E", "predation": predation, "target_tau": 1}
     assert not _THEORY.prefilter(spec)
 
@@ -125,8 +125,8 @@ def test_can_split_no_valid_partition():
     assert can_split(non_escort, predation, capacity=2) is False
 
 
-def test_classify_q7_requires_capacity_one():
-    # tau=0, capacity=2: Q7 must NOT fire; cert must fall through to bfs_frontier.
+def test_classify_empty_predation_requires_capacity_one():
+    # tau=0, capacity=2: empty-predation theorem must NOT fire; cert falls through to bfs_frontier.
     spec = {
         "objects": ["E", "A", "B", "C", "D", "F"],
         "escort": "E",
@@ -250,7 +250,7 @@ def test_is_alcuin_deadlocked_cross_bipartition_mvc():
     assert _THEORY.prefilter(spec) is True
 
 
-def test_classify_q7_requires_n_ge_1():
+def test_classify_empty_predation_requires_n_ge_1():
     # tau=0, capacity=1, n_cargo=0 must NOT trigger Q7 (would yield lb = -1).
     spec = {
         "objects": ["E"],

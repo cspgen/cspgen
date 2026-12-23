@@ -601,11 +601,11 @@ def test_certified_extra_forbid_rejects_unknown_field():
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - C1: Bipartition & UNSAT proof forgeries
+# CertifiedWeightedExclusionSpec - Bipartition & UNSAT proof forgeries
 # ---------------------------------------------------------------------------
 
 
-def test_certified_c1_rejects_non_bipartite_k3_on_sat():
+def test_certified_rejects_non_bipartite_k3_on_sat():
     with pytest.raises(ValidationError, match="does not cross bipartition"):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(
@@ -631,14 +631,14 @@ def test_certified_c1_rejects_non_bipartite_k3_on_sat():
         [["a", "a"], ["b"]],
     ],
 )
-def test_certified_c1_rejects_bad_bipartition(bad_bp: list[list[str]]):
+def test_certified_rejects_bad_bipartition(bad_bp: list[list[str]]):
     with pytest.raises(ValidationError):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(bipartition=bad_bp)
         )
 
 
-def test_certified_c1_rejects_audit_forged_unsat_empty_partitions():
+def test_certified_rejects_forged_unsat_empty_partitions():
     with pytest.raises(ValidationError):
         CertifiedWeightedExclusionSpec.model_validate(
             {
@@ -673,7 +673,7 @@ def test_certified_c1_rejects_audit_forged_unsat_empty_partitions():
         [["a", "a"], ["b"]],
     ],
 )
-def test_certified_c1_rejects_bad_unsat_cut_partition(bad_cp: list[list[str]]):
+def test_certified_rejects_bad_unsat_cut_partition(bad_cp: list[list[str]]):
     with pytest.raises(ValidationError):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_unsat(
@@ -683,7 +683,7 @@ def test_certified_c1_rejects_bad_unsat_cut_partition(bad_cp: list[list[str]]):
         )
 
 
-def test_certified_c1_rejects_unsat_c_star_leaving_conflict_uncovered():
+def test_certified_rejects_unsat_c_star_leaving_conflict_uncovered():
     # cut_partition = [["a"], ["b"]] => C* = (V_L & T) | (V_R & S) = empty
     with pytest.raises(ValidationError, match="does not cover conflict"):
         CertifiedWeightedExclusionSpec.model_validate(
@@ -694,7 +694,7 @@ def test_certified_c1_rejects_unsat_c_star_leaving_conflict_uncovered():
         )
 
 
-def test_certified_c1_rejects_unsat_c_star_weight_mismatch():
+def test_certified_rejects_unsat_c_star_weight_mismatch():
     # cut_partition = [["a", "b"], []] => C* = {"b"} has weight 3.0 != cut_weight 2.0
     with pytest.raises(ValidationError, match="reconstructed C\\* weight"):
         CertifiedWeightedExclusionSpec.model_validate(
@@ -705,7 +705,7 @@ def test_certified_c1_rejects_unsat_c_star_weight_mismatch():
         )
 
 
-def test_certified_c1_rejects_unsat_non_conflict_flow_edge():
+def test_certified_rejects_unsat_non_conflict_flow_edge():
     # K_{2,2} missing edge (a, d); flow placed on non-conflict (a, d)
     flow = {"a": {"c": 0.5, "d": 0.5}, "b": {"d": 1.0}, "c": {}, "d": {}}
     with pytest.raises(ValidationError, match="not a declared conflict"):
@@ -730,7 +730,7 @@ def test_certified_c1_rejects_unsat_non_conflict_flow_edge():
         )
 
 
-def test_certified_c1_rejects_unsat_vr_outflow():
+def test_certified_rejects_unsat_vr_outflow():
     flow = {"a": {"b": 2.0}, "b": {"a": 1.0}}
     with pytest.raises(ValidationError, match="right-side"):
         CertifiedWeightedExclusionSpec.model_validate(
@@ -741,7 +741,7 @@ def test_certified_c1_rejects_unsat_vr_outflow():
         )
 
 
-def test_certified_c1_rejects_unsat_vertex_capacity_exceeded():
+def test_certified_rejects_unsat_vertex_capacity_exceeded():
     # C* = V_R = {"b", "c"} gives w(C*) = 1.6, while out(a) = 1.6 > w(a) = 1.0
     flow_out = {"a": {"b": 0.8, "c": 0.8}, "b": {}, "c": {}}
     with pytest.raises(ValidationError, match="outflow from 'a'"):
@@ -789,7 +789,7 @@ def test_certified_c1_rejects_unsat_vertex_capacity_exceeded():
         )
 
 
-def test_certified_c1_rejects_unsat_flow_sum_mismatch():
+def test_certified_rejects_unsat_flow_sum_mismatch():
     flow = {"a": {"b": 1.0}, "b": {}}
     with pytest.raises(ValidationError, match="total flow"):
         CertifiedWeightedExclusionSpec.model_validate(
@@ -800,7 +800,7 @@ def test_certified_c1_rejects_unsat_flow_sum_mismatch():
         )
 
 
-def test_certified_c1_rejects_unsat_flow_dict_cert_mismatch():
+def test_certified_rejects_unsat_flow_dict_cert_mismatch():
     # Two valid flow_dicts that sum to 2.0 on K_{2,2}, but disagree on edges
     flow1 = {"a": {"c": 1.0, "d": 0.0}, "b": {"c": 0.0, "d": 1.0}, "c": {}, "d": {}}
     flow2 = {"a": {"c": 0.0, "d": 1.0}, "b": {"c": 1.0, "d": 0.0}, "c": {}, "d": {}}
@@ -827,12 +827,12 @@ def test_certified_c1_rejects_unsat_flow_dict_cert_mismatch():
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - C2: Non-finite floats
+# CertifiedWeightedExclusionSpec - Non-finite floats
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("bad_num", [float("nan"), float("inf"), float("-inf")])
-def test_certified_c2_rejects_nonfinite_floats(bad_num: float):
+def test_certified_rejects_nonfinite_floats(bad_num: float):
     with pytest.raises(ValidationError):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(weights={"a": bad_num, "b": 3.0})
@@ -853,7 +853,7 @@ def test_certified_c2_rejects_nonfinite_floats(bad_num: float):
         )
 
 
-def test_certified_c2_rejects_audit_nan_counterexample():
+def test_certified_rejects_nan_counterexample():
     with pytest.raises(ValidationError):
         CertifiedWeightedExclusionSpec.model_validate(
             {
@@ -877,11 +877,11 @@ def test_certified_c2_rejects_audit_nan_counterexample():
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - C3: Duplicate entities in cover
+# CertifiedWeightedExclusionSpec - Duplicate entities in cover
 # ---------------------------------------------------------------------------
 
 
-def test_certified_c3_rejects_audit_duplicate_cover_counterexample():
+def test_certified_rejects_duplicate_cover_counterexample():
     with pytest.raises(ValidationError, match="duplicate"):
         CertifiedWeightedExclusionSpec.model_validate(
             {
@@ -905,17 +905,17 @@ def test_certified_c3_rejects_audit_duplicate_cover_counterexample():
         )
 
 
-def test_certified_c3_rejects_unknown_cover_entity():
+def test_certified_rejects_unknown_cover_entity():
     with pytest.raises(ValidationError, match="unknown entities"):
         CertifiedWeightedExclusionSpec.model_validate(_certified_sat(cover=["z"]))
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - C4: Empty-conflict baseline consistency
+# CertifiedWeightedExclusionSpec - Empty-conflict baseline consistency
 # ---------------------------------------------------------------------------
 
 
-def test_certified_c4_rejects_nonempty_cover_on_empty_conflicts():
+def test_certified_rejects_nonempty_cover_on_empty_conflicts():
     with pytest.raises(ValidationError, match="empty conflict graph"):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(
@@ -931,7 +931,7 @@ def test_certified_c4_rejects_nonempty_cover_on_empty_conflicts():
         )
 
 
-def test_certified_c4_rejects_zero_cut_weight_on_nonempty_conflicts():
+def test_certified_rejects_zero_cut_weight_on_nonempty_conflicts():
     with pytest.raises(ValidationError, match="non-empty conflict graph"):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(
@@ -943,7 +943,7 @@ def test_certified_c4_rejects_zero_cut_weight_on_nonempty_conflicts():
         )
 
 
-def test_certified_c4_rejects_unsat_on_empty_conflicts():
+def test_certified_rejects_unsat_on_empty_conflicts():
     with pytest.raises(ValidationError, match="empty conflict graph must have sat=True"):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_unsat(
@@ -955,7 +955,7 @@ def test_certified_c4_rejects_unsat_on_empty_conflicts():
         )
 
 
-def test_certified_c4_accepts_solver_empty_conflict_output():
+def test_certified_accepts_solver_empty_conflict_output():
     spec = {
         "theory": "weighted_exclusion",
         "entities": ["a", "b"],
@@ -988,12 +988,12 @@ def test_certified_c4_accepts_solver_empty_conflict_output():
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - S1: Bool and string coercion rejections
+# CertifiedWeightedExclusionSpec - Bool and string coercion rejections
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("bad_val", [True, False, "2.0"])
-def test_certified_s1_rejects_bool_and_str_on_numeric_fields(bad_val: Any):
+def test_certified_rejects_bool_and_str_on_numeric_fields(bad_val: Any):
     with pytest.raises(ValidationError):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(weights={"a": bad_val, "b": 3.0})
@@ -1015,22 +1015,22 @@ def test_certified_s1_rejects_bool_and_str_on_numeric_fields(bad_val: Any):
 
 
 @pytest.mark.parametrize("bad_sat", [1, 0, "true", "false"])
-def test_certified_s1_rejects_non_bool_sat(bad_sat: Any):
+def test_certified_rejects_non_bool_sat(bad_sat: Any):
     with pytest.raises(ValidationError):
         CertifiedWeightedExclusionSpec.model_validate(_certified_sat(sat=bad_sat))
 
 
-def test_certified_s1_rejects_bool_on_n():
+def test_certified_rejects_bool_on_n():
     with pytest.raises(ValidationError):
         CertifiedWeightedExclusionSpec.model_validate(_certified_sat(n=True))
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - S2: Boundary exactness & large weights
+# CertifiedWeightedExclusionSpec - Boundary exactness & large weights
 # ---------------------------------------------------------------------------
 
 
-def test_certified_s2_tight_unsat_point_one_plus_point_two_accepted():
+def test_certified_tight_unsat_point_one_plus_point_two_accepted():
     cw = 0.1 + 0.2
     flow = {"a": {"c": 0.1}, "b": {"c": 0.2}, "c": {}}
     CertifiedWeightedExclusionSpec.model_validate(
@@ -1054,7 +1054,7 @@ def test_certified_s2_tight_unsat_point_one_plus_point_two_accepted():
     )
 
 
-def test_certified_s2_tight_sat_budget_below_cut_weight_rejected():
+def test_certified_tight_sat_budget_below_cut_weight_rejected():
     with pytest.raises(ValidationError, match="exceeds budget"):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(
@@ -1067,7 +1067,7 @@ def test_certified_s2_tight_sat_budget_below_cut_weight_rejected():
         )
 
 
-def test_certified_s2_large_weights_pass_isclose():
+def test_certified_large_weights_pass_isclose():
     third = 1e12 / 3.0
     total_cw = 1e12
     # Sum of three thirds (999999999999.9999) differs from 1e12 by ~1.2e-4 > 1e-9,
@@ -1089,11 +1089,11 @@ def test_certified_s2_large_weights_pass_isclose():
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - S4: Order-invariant partitions
+# CertifiedWeightedExclusionSpec - Order-invariant partitions
 # ---------------------------------------------------------------------------
 
 
-def test_certified_s4_permuted_entity_order_accepted():
+def test_certified_permuted_entity_order_accepted():
     flow = {"a": {"c": 1.0}, "b": {"d": 1.0}, "c": {}, "d": {}}
     CertifiedWeightedExclusionSpec.model_validate(
         _certified_unsat(
@@ -1116,7 +1116,7 @@ def test_certified_s4_permuted_entity_order_accepted():
     )
 
 
-def test_certified_s4_swapped_partition_sides_rejected():
+def test_certified_swapped_partition_sides_rejected():
     with pytest.raises(ValidationError, match="bipartition mismatch"):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_unsat(
@@ -1135,11 +1135,11 @@ def test_certified_s4_swapped_partition_sides_rejected():
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - S5: Required bipartition
+# CertifiedWeightedExclusionSpec - Required bipartition
 # ---------------------------------------------------------------------------
 
 
-def test_certified_s5_rejects_missing_or_null_bipartition():
+def test_certified_rejects_missing_or_null_bipartition():
     spec_missing = _certified_sat()
     del spec_missing["bipartition"]
     with pytest.raises(ValidationError):
@@ -1149,11 +1149,11 @@ def test_certified_s5_rejects_missing_or_null_bipartition():
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - S6 (Option B): Exact SAT optimality via flow_dict
+# CertifiedWeightedExclusionSpec - Exact SAT optimality via flow_dict
 # ---------------------------------------------------------------------------
 
 
-def test_certified_s6_rejects_suboptimal_heavy_side_cover():
+def test_certified_rejects_suboptimal_heavy_side_cover():
     with pytest.raises(ValidationError, match="suboptimal cover weight"):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(
@@ -1171,7 +1171,7 @@ def test_certified_s6_rejects_suboptimal_heavy_side_cover():
         )
 
 
-def test_certified_s6_rejects_isolated_degree_zero_entity_in_cover():
+def test_certified_rejects_isolated_degree_zero_entity_in_cover():
     with pytest.raises(ValidationError, match="isolated degree-0"):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(
@@ -1189,11 +1189,11 @@ def test_certified_s6_rejects_isolated_degree_zero_entity_in_cover():
         )
 
 
-def test_certified_s6_option_b_rejects_p4_suboptimal_cover_and_forged_sat_flow():
+def test_certified_rejects_suboptimal_cover_and_forged_sat_flow():
     # Path a-b-c-d with weights a:3, b:1, c:1, d:3 -> true tau_w = 2.0 via ["b", "c"].
     # Forgery claims cover=["a", "c"] (weight 4.0 == min(w(V_L), w(V_R)) and no isolated
-    # vertices, so it would slip past Option A). Option B rejects it with both true max-flow
-    # (|f*| = 2 != 4) and over-capacity forged flow (|f*| = 4 > cap).
+    # vertices, so a side-weight bound alone would miss it). Flow validation rejects it with
+    # both true max-flow (|f*| = 2 != 4) and over-capacity forged flow (|f*| = 4 > cap).
     with pytest.raises(ValidationError, match="total flow"):
         CertifiedWeightedExclusionSpec.model_validate(
             _certified_sat(
@@ -1248,12 +1248,12 @@ def test_certified_s6_option_b_rejects_p4_suboptimal_cover_and_forged_sat_flow()
 
 
 # ---------------------------------------------------------------------------
-# CertifiedWeightedExclusionSpec - M3 & Modality linkage checks
+# CertifiedWeightedExclusionSpec - Entity count & modality linkage checks
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("bad_n", [1, 3])
-def test_certified_m3_rejects_invalid_n(bad_n: int):
+def test_certified_rejects_invalid_n(bad_n: int):
     with pytest.raises(ValidationError):
         CertifiedWeightedExclusionSpec.model_validate(_certified_sat(n=bad_n))
 

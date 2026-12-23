@@ -108,7 +108,7 @@ def test_rejects_different_k() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Rejects - malformed specs return False without raising (P5)
+# Rejects - malformed specs return False without raising
 # ---------------------------------------------------------------------------
 
 _MALFORMED_SPECS: list[Any] = [

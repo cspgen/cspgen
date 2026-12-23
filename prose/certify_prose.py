@@ -340,7 +340,7 @@ class CascadeResult:
         return cert
 
     def to_training_pair(self) -> dict[str, Any]:
-        """Return a minimal (spec, prose) pair for training datasets (P8 [prose-cert-loop]).
+        """Return a minimal (spec, prose) pair for training datasets.
 
         Raises ValueError if the run was not certified or prose is absent.
         """
@@ -513,7 +513,7 @@ def _validate_max_adapt_attempts(max_adapt_attempts: int) -> int:
     return max_adapt_attempts
 
 
-def _call_adapt_compat(
+def _call_adapt_with_fallback(
     l0_themed: str,
     adapt_model: str,
     adapt_temperature: float,
@@ -556,7 +556,7 @@ def _run_single_adapt_attempt(
     """
     draft_sha = _sha256_prefix(l0_themed)
     try:
-        adapted = _call_adapt_compat(
+        adapted = _call_adapt_with_fallback(
             l0_themed, adapt_model, adapt_temperature, theory_name, repair_summary
         )
     except _PHASE_HANDLED_ERRORS as err:
@@ -663,7 +663,7 @@ def run_adapt_phase(
     *,
     max_adapt_attempts: int = 2,
 ) -> tuple[bool, str | None, dict[str, Any] | None]:
-    """Run LLM adaptation from L0_THEMED draft to L3 prose with bounded P8 semantic repair."""
+    """Run LLM adaptation from L0_THEMED draft to L3 prose with bounded semantic repair."""
     attempts_limit = _validate_max_adapt_attempts(max_adapt_attempts)
     expected_spec = _expected_spec_for_gate(spec, theme_data, thematic_naming=True)
     repair_summary: str | None = None
@@ -863,7 +863,7 @@ def _run_no_gate_preview(
     adapt_model: str | None,
     adapt_temperature: float,
 ) -> str:
-    """Preview prose using the exact generation path used in certified runs (P8.4)."""
+    """Preview prose using the exact generation path used in certified runs."""
     theory_name = spec["theory"]
     if target_level == 3 or wrap_mode == "adapt":
         if not adapt_model:
@@ -1003,7 +1003,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--max-adapt-attempts",
         type=int,
         default=2,
-        help="Max L3 adapt attempts with P8 semantic repair diffs (1..3, default: 2).",
+        help="Max L3 adapt attempts with structured semantic repair diffs (1..3, default: 2).",
     )
     parser.add_argument(
         "--output",

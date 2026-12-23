@@ -1,5 +1,5 @@
 """
-Evaluation forensics and multi-report statistical comparison (Slice C2.2).
+Evaluation forensics and multi-report statistical comparison.
 
 Reads one or more `run_receiver_pilot.py` JSON reports (including archived
 reports missing newer telemetry fields), computes twin-pair confusion matrices,

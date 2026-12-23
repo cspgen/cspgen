@@ -4,7 +4,7 @@ Focused unit tests for T3.2 (temporal_clause_logic) support in scripts/macro_dag
 Tests cover:
   1. _get_theory_from_unit_id mapping for u1:T3.2.
   2. _strip_certified_fields for temporal_clause_logic (strips all 14 certified fields,
-     preserves authoring fields, and does not mutate input per R11).
+     preserves authoring fields, and does not mutate input).
   3. _validate_skeleton accepting fixed_spec + fixed_spec_unsat for u1:T3.2 and
      rejecting missing fixed_spec_unsat.
   4. End-to-end synthesize_dag on configs/macro_dag/linear_t32_t11.json into tmp_path.

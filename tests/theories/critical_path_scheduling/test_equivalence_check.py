@@ -116,7 +116,7 @@ def test_rejects_different_edge_structure():
 # ---------------------------------------------------------------------------
 
 def test_rejects_different_duration_one_step():
-    # Adversarial S12: same topology, B duration changed from 4 to 3
+    # Same topology, B duration changed from 4 to 3
     spec_b = {**_CHAIN_3, "durations": {"A": 3, "B": 3, "C": 2}}
     assert _THEORY.equivalence_check(_CHAIN_3, spec_b) is False
 
@@ -158,7 +158,7 @@ def test_rejects_missing_deadline():
 
 
 # ---------------------------------------------------------------------------
-# Rejects - cyclic spec_extr (adversarial S4): must return False, not raise
+# Rejects - cyclic spec_extr: must return False, not raise
 # ---------------------------------------------------------------------------
 
 def test_rejects_cyclic_spec_extr_no_exception():

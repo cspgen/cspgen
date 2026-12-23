@@ -4,7 +4,7 @@ Integration tests for generators/binary_clause_logic/backward_synthesizer.py.
 Verifies the generator round-trip -- certified output passes CertifiedBinaryClauseLogicSpec
 validation, includes at least one disjunction clause (OR coverage), and has all variables
 forced (admission gate invariant 5). Also verifies seeded reproducibility, global RNG
-isolation, boundary validation, and the solver polarity guard regression (R10).
+isolation, boundary validation, and the solver polarity guard regression.
 """
 
 import random

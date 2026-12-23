@@ -2,7 +2,7 @@
 Canonical catalog builder for temporal_clause_logic theory (T3.2).
 
 Builds certified SAT+UNSAT twin pairs for the 5 canonical temporal 2-SAT
-topologies defined in docs/temporal_clause_logic_plan.md section 8.
+topologies documented in docs/theories/temporal_clause_logic.md.
 
 Output: catalogs/temporal_clause_logic/canonical.json - JSON array of flat
 CertifiedTemporalClauseLogicSpec entries (SAT and UNSAT entries interleaved).
@@ -548,7 +548,7 @@ def _check_sat_topology(name: str, spec: dict[str, Any]) -> SolveResult:
 def _check_unsat_twin(name: str, spec: dict[str, Any]) -> tuple[dict[str, Any], SolveResult]:
     twin = _THEORY.make_twin(spec)
     if not _THEORY.prefilter(twin):
-        raise RuntimeError(f"{name}: UNSAT twin failed prefilter (TC1 bypass required)")
+        raise RuntimeError(f"{name}: UNSAT twin failed prefilter (unit-propagation bypass required)")
     result_unsat = _THEORY.solve(twin)
     if result_unsat.sat:
         raise RuntimeError(f"{name}: expected UNSAT twin solve, got SAT")

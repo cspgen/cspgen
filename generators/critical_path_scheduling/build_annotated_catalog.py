@@ -1,9 +1,9 @@
 """
 Canonical catalog builder for critical_path_scheduling theory (T2.2a).
 
-Builds certified SAT+UNSAT twin pairs for the canonical DAG topologies defined
-in the implementation plan Section 9. Accepts entity-count arguments so it integrates
-with the project Makefile:
+Builds certified SAT+UNSAT twin pairs for the canonical DAG topologies
+documented in docs/theories/critical_path_scheduling.md. Accepts entity-count
+arguments so it integrates with the project Makefile:
 
     make catalog THEORY=critical_path_scheduling N='3 4'
 
@@ -18,8 +18,8 @@ critical_path, ordering, sat_certificate, unsat_certificate, and unsat_twin
 
 Cross-check flags:
   --cross-check      BF exhaustive DFS path enumeration (solver_bf.py)
-  --cross-check-asp  Z3 SMT schedule synthesis (solver_z3.py, named 'asp' for
-                     Makefile convention - different solver for this theory)
+  --cross-check-asp  Z3 SMT schedule synthesis (solver_z3.py; flag named 'asp'
+                     for consistency across theory catalog builders)
 """
 
 import argparse
@@ -47,7 +47,7 @@ _OUT = (
     / "canonical.json"
 )
 
-# Canonical topologies from plan Section 9, keyed by entity count n.
+# Canonical topologies (docs/theories/critical_path_scheduling.md), keyed by entity count n.
 # Each entry: name, entities, dependencies, durations.
 # SAT twin deadline = CP(G,w); UNSAT twin deadline = CP(G,w)-1.
 # Excluded: UNSAT C3 cycle (no valid SAT spec; structural UNSAT only).

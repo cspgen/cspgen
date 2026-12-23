@@ -1,5 +1,5 @@
 """
-Phase 3 convergence tests for CertifiedMacroDAGSpec.
+Post-execution validation tests for CertifiedMacroDAGSpec.
 
 Validates all four generated MacroDAG files against CertifiedMacroDAGSpec:
   - Pass 1: theory record dispatch (pair_exclusion via PairExclusionUnitResult,

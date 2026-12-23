@@ -370,7 +370,7 @@ def _rename_propositions(spec: dict, mapping: dict[str, str]) -> dict:
 
 
 def equivalence_check(spec_orig: dict, spec_extr: dict) -> bool | None:
-    """Propositional equivalence check under canonical or renamed propositions (Section 7)."""
+    """Propositional equivalence check under canonical or renamed propositions."""
     if not _spec_valid(spec_orig) or not _spec_valid(spec_extr):
         return False
     props_orig = spec_orig["propositions"]

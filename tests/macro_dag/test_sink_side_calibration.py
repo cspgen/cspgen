@@ -1,4 +1,4 @@
-"""Deterministic unit and integration tests for Wave S3 MacroDAG sink-side calibration."""
+"""Deterministic unit and integration tests for MacroDAG sink-side calibration."""
 from __future__ import annotations
 
 import copy

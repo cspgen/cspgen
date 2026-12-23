@@ -1,5 +1,5 @@
 """
-Tests for pure induced-subgraph ENTITY_SET injection (Stage 4 Wave M2):
+Tests for pure induced-subgraph ENTITY_SET injection:
   - inject() projection over T2.2a, T2.2b, T2.1, and T1.2 (preserving escort)
   - Immutability of source_record and target_spec
   - Error handling: unknown entity IDs, empty/non-list/non-str, None, scale/offset != (1, 0)

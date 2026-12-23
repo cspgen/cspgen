@@ -1,5 +1,5 @@
 """
-Phase 3 convergence: post-execution audit model for MacroDAG spec files.
+Post-execution audit model for MacroDAG spec files.
 
 Three validation passes:
   Pass 1 - Theory record dispatch: validates each unit's formal_record against

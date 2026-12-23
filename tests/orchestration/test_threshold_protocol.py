@@ -302,7 +302,7 @@ def test_weighted_exclusion_target_threshold_stays_unset_after_non_bipartite_err
 
 
 def test_weighted_exclusion_cache_cleared_after_non_bipartite_following_sat_solve():
-    """Cache reset (R5): a prior SAT cut_weight must be cleared when solve() fails."""
+    """Cache reset: a prior SAT cut_weight must be cleared when solve() fails."""
     t = WeightedExclusionTheory()
     sat_result = t.solve(_weighted_exclusion_sat_spec)
     assert sat_result.sat is True
@@ -376,7 +376,7 @@ def test_bipartite_vertex_cover_target_threshold_stays_unset_after_non_bipartite
 
 
 def test_bipartite_vertex_cover_cache_cleared_after_non_bipartite_following_sat_solve():
-    """Cache reset (R5): a prior SAT tau must be cleared when solve() fails."""
+    """Cache reset: a prior SAT tau must be cleared when solve() fails."""
     t = BipartiteVertexCoverTheory()
     sat_result = t.solve(_bipartite_vertex_cover_sat_spec)
     assert sat_result.sat is True

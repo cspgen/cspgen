@@ -1,5 +1,5 @@
 """
-Wave S2.3 tests for parallel_workflow_cover (T2.2b):
+Slack and deficit tests for parallel_workflow_cover (T2.2b):
 - scalar_bound, deterministic greedy chain-peeling trivial_sat_bound, trivial_unsat_bound
 - Mathematical invariant w_greedy <= |V| - H(G) + 1 and entity-order invariance
 - make_twin(spec, deficit=...) with positive integer deficits and validation

@@ -7,10 +7,7 @@ SEEDS seeds, prints a distribution report, and optionally writes a graded config
 to configs/pair_exclusion/.
 
 Usage:
-    make explore TAU=3 N_PREY=15 SEEDS=20
-    make explore TAU=3 N_PREY=15 SEEDS=20 WORKERS=4 ARGS='--write'
-    # or directly:
-    PYTHONPATH=. python3 tools/explore_lmin.py --tau 3 --n 15 --seeds 20 --write
+    PYTHONPATH=. python3 tools/pair_exclusion/explore_lmin.py --tau 3 --n 15 --seeds 20 --write
 """
 
 import argparse

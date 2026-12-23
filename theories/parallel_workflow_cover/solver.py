@@ -209,7 +209,7 @@ def _spec_valid(spec: object) -> bool:
 
 
 def equivalence_check(spec_orig: dict, spec_extr: dict) -> bool:
-    """Entity-set, transitively reduced edge-set, and worker budget equality check (Section 7)."""
+    """Entity-set, transitively reduced edge-set, and worker budget equality check."""
     if not _spec_valid(spec_orig) or not _spec_valid(spec_extr):
         return False
     if set(spec_orig["entities"]) != set(spec_extr["entities"]):

@@ -6,7 +6,7 @@ Validates:
     violations, spec boundary hardening (semantics, unhashables, mixed-type diff sorting)
   - Variant A (verify_candidate): valid SAT/UNSAT specs, catalog sweep, MacroDAG merged units,
     CPM tightness, cross-modality contamination, semantics backwards-compatibility &
-    (False, reason) rejection, P5 never-raises on malformed/missing/bool/unhashable inputs
+    (False, reason) rejection, never-raises on malformed/missing/bool/unhashable inputs
 """
 
 from __future__ import annotations

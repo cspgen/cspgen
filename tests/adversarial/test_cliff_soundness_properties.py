@@ -1,7 +1,7 @@
 """
 R4 [internal-invariants] / R7 [boundary-validation] / R12 [audit-searchability] -
 Seeded randomized cliff-soundness property tests for all 5 scalar-bounded theories
-(Wave H2, Item 3.6).
+in the Core Suite.
 
 For each scalar-bounded theory, samples >= 64 diverse seeded graphs/DAGs
 (connected, disconnected, isolated vertices, edgeless, non-dyadic float weights

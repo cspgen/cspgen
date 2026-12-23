@@ -122,7 +122,7 @@ class TheoryBase:
         start/goal states break exclusion rules or similar). run_gates catches this
         and returns GateResult(gate=0) -- a soft re-propose signal to the generator.
 
-        Raise SpecContractError for schema violations that Phase 2's top-level
+        Raise SpecContractError for schema violations that the top-level
         key-presence check does not cover (e.g. sub-key mismatches, type errors,
         malformed nested structures). These propagate through run_gates uncaught --
         a hard abort. Do NOT raise TheoryBoundaryError for these cases; that would

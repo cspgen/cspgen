@@ -63,7 +63,7 @@ def test_bf_boundary_cap_16_conclusive_and_17_none() -> None:
     assert solve_bf(spec_17) is None
 
 
-def test_bf_validates_schema_before_cap_p6_6(large_horizon_spec: dict) -> None:
+def test_bf_validates_schema_before_cap(large_horizon_spec: dict) -> None:
     # n*(T+1) = 20 > BF_CAP: malformed spec MUST raise, never return None
     bad_none = copy.deepcopy(large_horizon_spec)
     bad_none["clauses"][0]["lit"]["step"] = None
@@ -165,6 +165,6 @@ def test_bf_semantics_accepts_canonical_and_rejects_invalid(
     ):
         with pytest.raises(ValueError, match="semantics"):
             solve_bf({**temporal_pin_3_h1, "semantics": bad_sem})
-        # Also fail-fast above BF_CAP (P6.6)
+        # Also fail-fast above BF_CAP
         with pytest.raises(ValueError, match="semantics"):
             solve_bf({**large_horizon_spec, "semantics": bad_sem})

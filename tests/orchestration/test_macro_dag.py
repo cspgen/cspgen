@@ -287,7 +287,7 @@ def test_3_unit_chain_run():
 # ---------------------------------------------------------------------------
 
 def test_upstream_sat_forces_downstream_unsat():
-    """Upstream-induced UNSAT from theory_suite_plan.md section UNSAT at the Macro level.
+    """Upstream-induced UNSAT at the MacroDAG level.
 
     u1:T1.2 (WGC) is SAT, returning L_min=7. That value is injected as
     deadline into u2:T2.2a whose critical path is 10 steps (length > 7).

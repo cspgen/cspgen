@@ -1,5 +1,5 @@
 """
-Wave S2.4 tests for bipartite_vertex_cover (T1.1):
+Slack and deficit tests for bipartite_vertex_cover (T1.1):
 - scalar_bound, per-component trivial_sat_bound, greedy-matching trivial_unsat_bound
 - Connected vs disconnected split-cover cliffs, isolated vertices, empty/odd-cycle
 - make_twin(spec, deficit=...) with positive integer deficits (including k=0)

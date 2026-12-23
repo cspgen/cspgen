@@ -98,7 +98,7 @@ def _validate_spec(spec: dict) -> None:
     validate_semantics(spec)
 
 
-def _asp_program(spec: dict, H: int) -> str:
+def _build_asp_program(spec: dict, H: int) -> str:
     """Build the ASP program string for a fixed horizon H.
 
     Objects are mapped to integer indices 0..n-1 to avoid ASP atom naming
@@ -201,11 +201,11 @@ def solve_asp(spec: dict) -> dict:
     _validate_spec(spec)
 
     n_non_escort = len(spec["objects"]) - 1
-    # Q8 upper bound is 2*n_non_escort+1; +2 buffer for unclassified cases
+    # Star-graph (tau=1, K_{1,k}) upper bound is 2*n_non_escort+1; +2 buffer for unclassified cases
     max_H = 2 * n_non_escort + 3
 
     for H in range(1, max_H + 1):
-        program = _asp_program(spec, H)
+        program = _build_asp_program(spec, H)
         try:
             ctl = clingo.Control(["--models=0", "--warn=none"])  # 0 = enumerate all models
             ctl.add("base", [], program)

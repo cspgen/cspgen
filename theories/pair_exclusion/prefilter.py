@@ -27,7 +27,7 @@ import networkx as nx
 # and closes non-bipartite graphs (fwdNonempty_of_not_bipartite, slack_ladder_of_not_bipartite)
 # and L_min <= 7 (1 <= k <= 4, n >= 1: fwdNonempty_of_isLmin_le_seven, slack_ladder_le_seven);
 # bipartite L_min >= 9 remains open.
-_Q_THEOREMS = {
+_STRUCTURAL_THEOREMS = {
     "Q1": {
         "condition": "non-escort objects split into two independent sets each of size <= capacity",
         "bound": "L_min = 3",
@@ -725,7 +725,7 @@ def prefilter(spec: dict) -> bool:
 
     if tau != spec["target_tau"]:
         return False
-    # Q2 result: K_1,k stars (k>=3) at tau=1 are provably UNSAT (Alcuin > tau).
+    # K_1,k stars (k>=3) at tau=1 are provably UNSAT (Alcuin > tau).
     # tau=1 means a single vertex covers all edges, i.e. the graph is a pure star.
     # Any pure star with max_degree>=3 has no valid solution at cap=1.
     if tau == 1 and max((d for _, d in G.degree()), default=0) >= 3:

@@ -1,9 +1,9 @@
 """
 Canonical catalog builder for step_precedence theory.
 
-Builds certified SAT+UNSAT twin pairs for the canonical DAG topologies defined
-in the implementation plan Section 9. Accepts entity-count arguments so it integrates
-with the project Makefile:
+Builds certified SAT+UNSAT twin pairs for the canonical DAG topologies
+documented in docs/theories/step_precedence.md. Accepts entity-count arguments
+so it integrates with the project Makefile:
 
     make catalog THEORY=step_precedence N='3 4 5'
 
@@ -31,7 +31,7 @@ _THEORY = StepPrecedenceTheory()
 
 _OUT = Path(__file__).parent.parent.parent / "catalogs" / "step_precedence" / "canonical.json"
 
-# Canonical topologies from plan Section 9, keyed by entity count.
+# Canonical topologies (docs/theories/step_precedence.md), keyed by entity count.
 # Antichain and UNSAT C3 are excluded: antichain has no edges (make_twin raises),
 # UNSAT C3 is not a valid SAT candidate. Transitive K3 is omitted as a duplicate
 # of linear chain 3 (same partial order after transitive reduction).
@@ -245,10 +245,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--cross-check", action="store_true",
-        help=(
-            "Run independent graphlib solver and hard-fail on any disagreement. "
-            "Corresponds to the catalog-verify Makefile target."
-        ),
+        help="Run independent graphlib solver and hard-fail on any disagreement.",
     )
     args = parser.parse_args()
     ns = args.n if args.n else sorted(_CANONICALS.keys())

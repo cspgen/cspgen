@@ -167,7 +167,7 @@ def test_backward_targets_positive_scale_unchanged():
 
 
 def test_scale_negative_no_longer_raises():
-    """scale<0 must no longer raise ScaleConstraintError after B1 fix."""
+    """scale<0 must be accepted without raising ScaleConstraintError."""
     from theories.interlock import validate_inline_edge_list
 
     edges = [

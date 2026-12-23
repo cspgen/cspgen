@@ -5,7 +5,7 @@ Four invariants tested here:
 
 Metric sentinel preservation - critical_path_length consensus must compare raw values
 including None. {None, 10} has len 2 (disagree). Filtering None before
-comparing masked cyclic-vs-deadline disagreement in the pre-audit code.
+comparing masked cyclic-vs-deadline disagreement.
 
 Modality gating (SAT) - verify() with require_cert=True dispatches only SAT
 cert checks when nx_sat is True. An absent unsat_certificate must not fail.

@@ -18,7 +18,7 @@ Contract boundaries:
 - inject() raises UpstreamUnsatError (subclass of ValueError) when source_record[from_key]
   is None. This is the UNSAT path: solvers set certified outputs to None when sat=False.
   Caller must check result.sat before calling inject, or catch UpstreamUnsatError.
-  Stage 2 intent: orchestrator checks sat before calling inject; None guard removed or
+  Future intent: orchestrator checks sat before calling inject; None guard removed or
   demoted to assertion.
 - inject() raises ValueError when source_record[from_key] is a bool, not an (int, float),
   or not finite (NaN/inf). bool is a subclass of int in Python; True/False would otherwise

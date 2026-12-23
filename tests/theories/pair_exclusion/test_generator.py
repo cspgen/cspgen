@@ -1,5 +1,5 @@
 """
-Integration tests for generators/backward_synthesizer.py (pair_exclusion).
+Integration tests for generators/pair_exclusion/backward_synthesizer.py.
 
 Goal: verify the generator round-trip -- that a certified output has the correct
 target fields, correct certificates, and no residual target_ keys -- and that
@@ -70,7 +70,7 @@ def test_generator_boundary_validation_rejects(bad_kwargs, match):
 
 
 def test_catalog_terminal_rejection_does_not_reach_planted_loop(monkeypatch):
-    """Confirm dispatcher stops on catalog rejection without falling through to planted loop (R10)."""
+    """Confirm dispatcher stops on catalog rejection without falling through to planted loop."""
     # Inject sentinel directly: simulates _synthesize_from_catalog finding an entry
     # but rejecting it (e.g. gate failure after tighten).  This isolates the
     # dispatcher's sentinel-handling contract from catalog content.

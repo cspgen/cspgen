@@ -1,5 +1,5 @@
 """
-TC1 unit-propagation prefilter for temporal_clause_logic (T3.2).
+Unit-propagation prefilter for temporal_clause_logic (T3.2).
 
 Responsibilities:
   - prefilter: validate unified temporal spec schema and catch O(|clauses|)
@@ -96,11 +96,11 @@ def _validate_header(spec: dict) -> tuple[set[str], int] | None:
 
 def prefilter(spec: dict) -> bool:
     """
-    Return True iff spec passes unified schema checks and TC1 unit-conflict detection.
+    Return True iff spec passes unified schema checks and unit-conflict detection.
 
     Runs in strictly O(|clauses|) time without expanding stepless clauses over
     range(horizon + 1). Raises KeyError if required top-level keys are absent;
-    returns False on any non-dict spec or schema/domain/TC1 violation.
+    returns False on any non-dict spec or schema/domain/unit-conflict violation.
     """
     if not isinstance(spec, dict):
         return False

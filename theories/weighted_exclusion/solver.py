@@ -166,7 +166,7 @@ def _spec_valid(spec: dict) -> bool:
 
 
 def equivalence_check(spec_orig: dict, spec_extr: dict) -> bool:
-    """Structural and metric equivalence check for weighted_exclusion specs (Section 7)."""
+    """Structural and metric equivalence check for weighted_exclusion specs."""
     if not _spec_valid(spec_orig) or not _spec_valid(spec_extr):
         return False
     if set(spec_orig["entities"]) != set(spec_extr["entities"]):

@@ -1,4 +1,4 @@
-"""Theory-aware L3 adapt() prompt builder, 1-shot exemplars, and P8 repair diffs."""
+"""Theory-aware L3 adapt() prompt builder, 1-shot exemplars, and semantic repair diffs."""
 
 from __future__ import annotations
 
@@ -272,7 +272,7 @@ def build_semantic_repair_summary(
     extracted_spec: dict[str, Any],
     diag_code: str,
 ) -> str | None:
-    """Build a sanitized structured semantic diff for adapt() retries (P8 [prose-cert-loop]).
+    """Build a sanitized structured semantic diff for adapt() retries.
 
     Returns None when equivalence was undecidable or inputs are not structured dicts.
     """

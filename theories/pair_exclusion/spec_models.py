@@ -6,7 +6,7 @@ Two model classes:
   CertifiedPuzzleSpec -- enriched output from backward_synthesizer.py and catalog pipeline
 
 Use model_json_schema() to regenerate schemas/pair_exclusion/certified_puzzle_spec.json.
-See docs/spec_model_guide.md for spec model design patterns.
+See docs/guides/spec_model_guide.md for spec model design patterns.
 """
 
 from typing import Annotated, Any, Literal

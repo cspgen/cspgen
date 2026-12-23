@@ -156,7 +156,7 @@ def test_verifier_consensus_degradation_and_disagreement(
     large_horizon_spec: dict,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1. All engines inconclusive -> RuntimeError (R10)
+    # 1. All engines inconclusive -> RuntimeError
     monkeypatch.setattr(verifier_mod, "_nx_solve", lambda _spec: None)
     with pytest.raises(RuntimeError, match="inconclusive"):
         verify(large_horizon_spec)

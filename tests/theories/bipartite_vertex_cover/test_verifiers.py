@@ -64,7 +64,7 @@ def _certified_unsat() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Cross-solver agreement & P6.6 boundary parity (Z3 and BF)
+# Cross-solver agreement & boundary parity (Z3 and BF)
 # ---------------------------------------------------------------------------
 
 
@@ -220,7 +220,7 @@ def test_verifier_boundary_validation(bad_spec: Any, expected_exc: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Pattern 2: certifying_verifier.py (P5 never raises)
+# Pattern 2: certifying_verifier.py (never raises)
 # ---------------------------------------------------------------------------
 
 

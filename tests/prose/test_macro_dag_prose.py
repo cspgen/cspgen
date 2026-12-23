@@ -1,5 +1,5 @@
 """
-Offline tests for Wave P3: deterministic MacroDAG template composition
+Offline tests for deterministic MacroDAG template composition
 (prose/macro_dag_render.py) and rebuilt Template-First Cascade MacroDAG
 certifier (scripts/macro_dag/certify_prose_dag.py).
 """

@@ -131,11 +131,11 @@ def test_bf_cap_boundary_15_conclusive_and_16_none() -> None:
 
 
 # ---------------------------------------------------------------------------
-# P6.6: validation runs BEFORE BF_CAP
+# Validation runs BEFORE BF_CAP
 # ---------------------------------------------------------------------------
 
 
-def test_bf_validates_schema_before_cap_p6_6() -> None:
+def test_bf_validates_schema_before_cap() -> None:
     base_16 = _star_spec(BF_CAP + 1, budget=1.0)
 
     missing_key = copy.deepcopy(base_16)
@@ -169,7 +169,7 @@ def test_bf_validates_schema_before_cap_p6_6() -> None:
 
 
 # ---------------------------------------------------------------------------
-# P6.6: cross-solver boundary domain parity
+# Cross-solver boundary domain parity
 # ---------------------------------------------------------------------------
 
 _PARITY_BASE: dict[str, Any] = {

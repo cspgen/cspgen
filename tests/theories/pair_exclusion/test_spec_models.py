@@ -3,7 +3,7 @@ Validates that JSON examples in the docs and synthesizer outputs conform to
 spec_models.PairExclusionSpec / CertifiedPuzzleSpec.
 
 Three groups:
-  - Inline doc examples from docs/spec_format.md (WGC, n=6)
+  - Canonical example specs (WGC, n=6)
   - All JSON files under generated/pair_exclusion/ (synthesizer output)
   - All annotated_n*.json catalog files: solvable entries (solvable_at_tau=True)
     validate as CertifiedPuzzleSpec; unsolvable-regime entries are skipped
@@ -34,7 +34,7 @@ from theories.pair_exclusion.spec_models import (
 )
 
 # ---------------------------------------------------------------------------
-# Inline doc examples (from docs/spec_format.md)
+# Canonical example specs
 # ---------------------------------------------------------------------------
 
 WGC = {

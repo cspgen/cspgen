@@ -24,7 +24,9 @@ from theories.pair_exclusion.solver_nx import solve_nx
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 _CATALOG_DIR = _REPO_ROOT / "catalogs" / "pair_exclusion"
-_E32_FN_PATH = pathlib.Path(__file__).resolve().parent / "fixtures" / "e32_fn_instances.json"
+_DEADLOCK_TIER1_FN_PATH = (
+    pathlib.Path(__file__).resolve().parent / "fixtures" / "deadlock_tier1_fn_instances.json"
+)
 _BUNDLED_CATALOG_NAMES = tuple(f"annotated_n{n}.json" for n in range(4, 9))
 _EXTERNAL_CATALOG_NAMES = ("annotated_n9.json", "annotated_n10.json")
 
@@ -100,9 +102,9 @@ def test_csorba_matches_external_annotated_catalogs() -> None:
     assert deadlocked_count == 79
 
 
-def test_csorba_catches_all_e32_tier1_false_negatives() -> None:
+def test_csorba_catches_all_tier1_deadlock_false_negatives() -> None:
     """Verify 63/63 tau=3 Tier-1 FN instances are detected and certified."""
-    instances = json.loads(_E32_FN_PATH.read_text(encoding="utf-8"))
+    instances = json.loads(_DEADLOCK_TIER1_FN_PATH.read_text(encoding="utf-8"))
     assert len(instances) == 63
 
     for idx, entry in enumerate(instances):

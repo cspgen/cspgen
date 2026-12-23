@@ -1,4 +1,4 @@
-"""Tests for tools/verify_puzzle.py MacroDAG verification (Wave R2 / D2)."""
+"""Tests for tools/verify_puzzle.py MacroDAG verification."""
 from __future__ import annotations
 
 import json

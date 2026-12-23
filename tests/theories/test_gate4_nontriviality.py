@@ -1,5 +1,5 @@
 """
-Unit tests for Wave S1 shared cliff interface on TheoryBase and opt-in Gate 4
+Unit tests for shared cliff interface on TheoryBase and opt-in Gate 4
 in verifiers/gates.py.
 
 Uses minimal stub TheoryBase subclasses (injected via load_theory monkeypatch)

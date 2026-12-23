@@ -8,7 +8,7 @@ Pins:
     to dict[str, {"type": type, "dim": Dimension | None}]).
   - Port naming casing invariant: in-ports are lowercase, out-ports are uppercase.
   - Specific port membership for each theory (spot-checks, not exhaustive).
-  - D1 invariant: port names match live theory_cls.required_fields()
+  - Registry consistency invariant: port names match live theory_cls.required_fields()
     and out_port_keys() - no staleness between registry and solver.
   - Dimension annotations: each port dict carries "type" and "dim" keys.
   - Dimension spot-checks for active and latent interlock edges.
@@ -114,7 +114,7 @@ def test_t22a_ports_out_contains_critical_path_length():
     assert "Critical_path_length" in INTERLOCK_REGISTRY["T2.2a"]["ports_out"]
 
 
-# -- D1 invariant: registry port names match live solver methods --------------
+# -- Registry invariant: port names match live solver methods --------------
 
 
 @pytest.mark.parametrize("slug", sorted(INTERLOCK_REGISTRY.keys()))
@@ -374,7 +374,7 @@ def test_int_out_port_no_redundant_formal_record_key_declaration() -> None:
                 )
 
 
-# -- D1 extension: formal_record_key must match live formal_record on SAT solve ----
+# -- Registry invariant: formal_record_key must match live formal_record on SAT solve ----
 
 _T1_1_SAT_SPEC = {
     "theory": "bipartite_vertex_cover",
@@ -457,7 +457,7 @@ _T3_2_SAT_SPEC = {
     ("T3.2",  _T3_2_SAT_SPEC),
 ])
 def test_ports_out_formal_record_key_exists_in_sat_solve(slug, sat_spec):
-    """D1 extension: every effective formal_record_key in ports_out exists in a SAT formal_record.
+    """Every effective formal_record_key in ports_out exists in a SAT formal_record.
 
     For ports with a declared formal_record_key, that key must be present.
     For ports without one, the port name itself is the key and must be present.

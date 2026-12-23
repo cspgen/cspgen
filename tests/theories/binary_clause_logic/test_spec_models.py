@@ -217,7 +217,7 @@ def test_true_count_validation_sat():
     with pytest.raises(ValidationError, match="true_count"):
         CertifiedBinaryClauseLogicSpec.model_validate({**_CERTIFIED_BASE, "true_count": 1})
 
-    # Bool true_count must be rejected at schema boundary (R7 bool/int trap)
+    # Bool true_count must be rejected at schema boundary (bool is a subclass of int)
     with pytest.raises(ValidationError):
         CertifiedBinaryClauseLogicSpec.model_validate({**_CERTIFIED_BASE, "true_count": True})
 

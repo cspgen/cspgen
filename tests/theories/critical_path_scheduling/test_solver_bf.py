@@ -393,7 +393,7 @@ def test_solve_bf_exceeds_bf_cap_raises_runtime_error():
 
 
 def test_solve_bf_validates_ingress_before_bf_cap():
-    # P6.6: malformed spec with n > BF_CAP must raise ValueError/KeyError, not RuntimeError
+    # Malformed spec with n > BF_CAP must raise ValueError/KeyError, not RuntimeError
     entities = [f"step_{i}" for i in range(BF_CAP + 1)]
     with pytest.raises(ValueError, match="must be >= 1"):
         solve_bf({

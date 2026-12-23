@@ -649,7 +649,7 @@ An `ENTITY_SET` supergraph that leaves inactive nodes isolated — or only attac
 
 ### 2. Check Both Twins Separately While Preserving Latent Invariance
 
-A single edge touching a node that is active on SAT and inactive on UNSAT can break unfiltered solving on the UNSAT twin while silently leaving a shortcut on the SAT twin. Always audit **both** `_sat.json` and `_unsat.json` independently, while keeping `supergraph_unit_specs[uid]` **byte-identical** between `fixed_spec` and `fixed_spec_unsat` so `render_macro_dag(..., hide_bridge_values=True)` leaks zero twin identity (`test_m3_coupled_theming_explicit_bridges_and_latent_invariance`).
+A single edge touching a node that is active on SAT and inactive on UNSAT can break unfiltered solving on the UNSAT twin while silently leaving a shortcut on the SAT twin. Always audit **both** `_sat.json` and `_unsat.json` independently, while keeping `supergraph_unit_specs[uid]` **byte-identical** between `fixed_spec` and `fixed_spec_unsat` so `render_macro_dag(..., hide_bridge_values=True)` leaks zero twin identity (`test_coupled_theming_explicit_bridges_and_latent_invariance`).
 
 ### 3. `explicit` vs. `latent` Supergraph Rendering Boundary
 

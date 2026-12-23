@@ -80,7 +80,7 @@ def _print_schema(name=None, fmt="anthropic"):
             print(json.dumps({"stages": STAGES, "pipeline_notes": PIPELINE_NOTES}, indent=2))
 
 
-def _run(module: str, args: list[str]) -> int:
+def _run_stage(module: str, args: list[str]) -> int:
     env = dict(os.environ)
     if (ROOT / "pyproject.toml").is_file():
         current_pp = env.get("PYTHONPATH")
@@ -152,7 +152,7 @@ def _run_prose(args: list[str]) -> int:
 
     certify_prose = _DISPATCH["certify-prose"]
     assert certify_prose is not None  # noqa: S101 - type narrowing; only "synthesize" maps to None
-    return _run(certify_prose, config_args + remaining)
+    return _run_stage(certify_prose, config_args + remaining)
 
 
 def _extract_theory(args: list[str]) -> tuple[str, list[str]]:
@@ -222,14 +222,14 @@ def main():
         if spec is None:
             print(f"Error: No synthesizer found for theory {theory!r}", file=sys.stderr)
             sys.exit(1)
-        sys.exit(_run(module, rest))
+        sys.exit(_run_stage(module, rest))
 
     if subcommand == "certify-prose":
         sys.exit(_run_prose(rest))
 
     dispatch_script = _DISPATCH[subcommand]
     assert dispatch_script is not None  # noqa: S101 - type narrowing; "synthesize" handled above
-    sys.exit(_run(dispatch_script, rest))
+    sys.exit(_run_stage(dispatch_script, rest))
 
 
 if __name__ == "__main__":

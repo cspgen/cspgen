@@ -99,7 +99,7 @@ def test_gate1_star_3leaf_alcuin_rejects():
 
 def test_disjoint_pairs_full_gate_chain():
     # 2K_2 disconnected predation at cap=tau=2: certified, L_min=3, N_paths=4.
-    # Confirms full pipeline handles disconnected predation graph, confirmed E7.
+    # Confirms full pipeline handles disconnected predation graph.
     spec = {
         "theory": "pair_exclusion",
         "objects": ["E", "A", "B", "C", "D"],
@@ -121,7 +121,7 @@ def test_disjoint_pairs_full_gate_chain():
 
 def test_dense_bipartite_full_gate_chain():
     # K_2_2 complete bipartite predation at cap=tau=2: certified, L_min=3, N_paths=2.
-    # Confirms full pipeline handles dense bipartite predation graph, confirmed E7.
+    # Confirms full pipeline handles dense bipartite predation graph.
     spec = {
         "theory": "pair_exclusion",
         "objects": ["E", "A", "B", "C", "D"],
