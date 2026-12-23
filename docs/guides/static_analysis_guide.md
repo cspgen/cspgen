@@ -104,7 +104,7 @@ python3 -m mypy
 
 Config in `pyproject.toml` `[tool.mypy]`. Scope is `cspgen/`, `theories/`, `verifiers/`, `generators/`, `prose/`, `tests/`, `scripts/`, and `tools/` (with `explicit_package_bases = true`).
 
-**Mypy overrides (`pyproject.toml`):** `z3`/`z3.*`, `clingo`/`clingo.*`, and `litellm`/`litellm.*` are listed under `ignore_missing_imports = true` (lacking published stubs). Additionally, `generators.pair_exclusion.build_annotated_catalog` carries `disable_error_code = ["assignment", "operator"]`. Adding `types-clingo`/`types-litellm` stubs when available would surface annotation gaps inside generator modules.
+**Mypy overrides (`pyproject.toml`):** `z3`/`z3.*`, `clingo`/`clingo.*`, `litellm`/`litellm.*`, and `dotenv`/`dotenv.*` are listed under `ignore_missing_imports = true` (lacking published stubs). Additionally, `generators.pair_exclusion.build_annotated_catalog` carries `disable_error_code = ["assignment", "operator"]`. Adding `types-clingo`/`types-litellm` stubs when available would surface annotation gaps inside generator modules.
 
 ### Triage pattern
 

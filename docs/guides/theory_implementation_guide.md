@@ -70,7 +70,7 @@ docs/
 
 ---
 
-**Which verifier pattern?** Before implementing `solve()`, consult the [Verifier Guide Decision Matrix](verifier_patterns_guide.md#decision-matrix) to determine whether your theory needs Pattern 1 (multi-solver consensus, where every solver independently proves SAT/UNSAT) or Pattern 2 (external candidate grader, where an external source provides candidates and the verifier grades them). The pattern determines the structure of `verifier.py` and what P6 [`solver-consensus`] compliance looks like for your theory.
+**Which verifier pattern?** Before implementing `solve()`, consult the [Verifier Guide Decision Matrix](verifier_patterns_guide.md#decision-matrix-which-patterns-does-a-theory-need) to determine whether your theory needs Pattern 1 (multi-solver consensus, where every solver independently proves SAT/UNSAT) or Pattern 2 (external candidate grader, where an external source provides candidates and the verifier grades them). The pattern determines the structure of `verifier.py` and what P6 [`solver-consensus`] compliance looks like for your theory.
 
 ## Step 2 - Implement `TheoryBase`
 

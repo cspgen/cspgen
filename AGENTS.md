@@ -14,6 +14,7 @@ Concise guide for contributors and coding agents working in `cspgen`.
 ## Verification
 - `make check` -- runs `ruff check` and `mypy` across `cspgen/`, `theories/`, `verifiers/`, `generators/`, `prose/`, `tests/`, `scripts/`, and `tools/`.
 - `pytest` -- full offline test suite (live LLM tests excluded by default; opt in via `pytest -m llm` with `PROSE_MODEL` set).
+- `pytest tests/meta/test_canonical_doc_sync.py` -- checks doc links, `#anchor` headings, backticked repo paths, and `file.py:symbol` refs; when changing code, tests, or configs, search `docs/` with `git grep` and update affected docs.
 
 ## Repository Invariants
 - **Pure ASCII in Python:** Keep all `.py` files pure ASCII (`tests/meta/test_unicode_hygiene.py`).
@@ -27,8 +28,8 @@ Concise guide for contributors and coding agents working in `cspgen`.
 - `verifiers/` -- verification gates and RLVR reward evaluators.
 - `generators/` -- backward synthesizers and catalog builders.
 - `prose/` -- template-first prose rendering, extraction, and certification prompts.
-- `scripts/` -- CLI target scripts (`doctor`, `eval/`, `macro_dag/`, `prose/`, `training/`).
-- `tools/` -- utility scripts (`verify_puzzle.py`, `pair_exclusion/explore_lmin.py`).
+- `scripts/` -- CLI target scripts (`scripts/doctor.py`, `scripts/eval/`, `scripts/macro_dag/`, `scripts/prose/`, `scripts/training/`).
+- `tools/` -- utility scripts (`tools/verify_puzzle.py`, `tools/fetch_catalogs.py`, `tools/pair_exclusion/explore_lmin.py`).
 - `catalogs/` -- canonical held-out eval pairs and precomputed `pair_exclusion` catalogs.
 - `schemas/` -- exported JSON schemas for theory specs.
 - `docs/` -- architecture notes, theory specs, and operator guides.

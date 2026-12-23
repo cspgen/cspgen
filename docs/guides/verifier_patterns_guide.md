@@ -237,7 +237,7 @@ Used across all 6 `certifying_verifier.py` theories (`bipartite_vertex_cover`, `
 * **Complexity ceiling (R2 [bounded-loops]):** Decompose validation into single-responsibility helpers so `verify_candidate` and every helper remain within Ruff `C901 <= 18`.
 
 #### Variant B: Split candidate vs. spec grader (`(candidate, spec) -> dict`)
-Used alongside Variant A (`verify_candidate`) in `critical_path_scheduling/certifying_verifier.py` when grading an external submission against a trusted benchmark rulebook:
+Used alongside Variant A (`verify_candidate`) in `theories/critical_path_scheduling/certifying_verifier.py` when grading an external submission against a trusted benchmark rulebook:
 * **The Spec (`spec`):** The benchmark rulebook. A structural defect means the benchmark harness itself is corrupt.
   * **Policy:** Shared `_validate_spec(spec)` raises `KeyError` on missing keys and `ValueError` on relational errors.
 * **The Candidate (`schedule`, `path`, etc.):** Untrusted external input.

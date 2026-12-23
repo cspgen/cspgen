@@ -473,7 +473,7 @@ raw = json.loads(Path("generated/macro_dag/linear_min_t12_t22a_sat.json").read_t
 CertifiedMacroDAGSpec.model_validate(raw)  # raises ValidationError on any violation
 ```
 
-Two validation passes run in order:
+Three validation passes run in order:
 
 **Pass 1 - Theory record dispatch.** For each unit in `formal_records`, validates the record against its theory's certified model:
 
@@ -485,7 +485,9 @@ Two validation passes run in order:
 - For `ENTITY_SET` / `ORDERED_SEQUENCE` source ports (`T1.1.Vertex_cover`, `T2.2b.Antichain_members`, `T2.1.Order`, `T2.2a.Critical_path`): asserts the source unit's `formal_record` has a non-empty `list[str]`, and requires `scale == 1, offset == 0` when targeting `Dimension.ENTITY_SET`.
 - For `int` or `float` source ports: asserts the source unit's `formal_record` has a non-null integer (`bool` excluded) for `int` ports, or a finite numeric value (`isinstance(value, (int, float))` excluding `bool` and `math.isfinite(value)`) for `float` ports (e.g. `T1.2b.Cut_weight`). This catches stored files where the inject source was UNSAT (null port value in the formal_record).
 
-All 44 files across the 22 skeletons in `generated/macro_dag/` pass both checks (enforced continuously by `tests/meta/test_macro_dag_suite_policy.py`).
+**Pass 3 - Supergraph projection.** When `ENTITY_SET` edges exist, requires `supergraph_unit_specs` to cover every `ENTITY_SET` target unit and verifies that projecting `supergraph_unit_specs[dst]` via `inject()` reproduces `unit_specs[dst]`; rejects `supergraph_unit_specs` when no `ENTITY_SET` edges are present.
+
+All 44 files across the 22 skeletons in `generated/macro_dag/` pass all three checks (enforced continuously by `tests/meta/test_macro_dag_suite_policy.py`).
 
 ---
 

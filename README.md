@@ -78,6 +78,7 @@ CSPGEN_REQUIRE_EXTERNAL_CATALOGS=1 .venv/bin/python -m pytest -m catalog
 - [Synthesizer Workflow](docs/synthesizer_workflow.md) -- explore -> calibrate -> config workflow and multi-core scale limits
 - [Theory Implementation Guide](docs/guides/theory_implementation_guide.md) -- adding a new Core Suite theory
 - [Spec Model Guide](docs/guides/spec_model_guide.md) | [Verifier Patterns Guide](docs/guides/verifier_patterns_guide.md) | [Static Analysis Guide](docs/guides/static_analysis_guide.md) | [Test Suite Guide](docs/guides/test_suite_guide.md) | [Code Audit Criteria](docs/guides/code_audit_criteria.md)
+- [Contributor & Agent Guide](AGENTS.md) -- setup, authoritative CLI/health commands, verification, and repository invariants
 
 ### Theory References
 - `T1`: [bipartite_vertex_cover](docs/theories/bipartite_vertex_cover.md) (`T1.1`) | [pair_exclusion](docs/theories/pair_exclusion.md) (`T1.2`) | [weighted_exclusion](docs/theories/weighted_exclusion.md) (`T1.2b`)

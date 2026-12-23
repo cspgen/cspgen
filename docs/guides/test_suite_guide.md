@@ -43,16 +43,19 @@ For the scaffolding sequence (which test files to create and in what order) see 
 | `tests/orchestration/test_first_interlock.py` | `inject()` pipeline plumbing: `pair_exclusion` -> `critical_path_scheduling`; active edge contract; `UpstreamUnsatError` halt; affine transform (`scale`, `offset`); parametrized across graph families |
 | `tests/orchestration/test_inject_contract.py` | `inject()` and `InjectContract` unit contract: arithmetic transforms (`scale`, `offset`, affine), key handling (`KeyError` on missing port), immutability, `UpstreamUnsatError` upstream guard, ceiling division boundary proof |
 | `tests/orchestration/test_validate_inline_edge_list.py` | `validate_inline_edge_list()`: slug syntax, scale constraints, type consistency, port casing, mnemonic-axis check, registry membership, dimension compatibility |
+| `tests/eval/` | Receiver evaluation analysis tests (`test_analyze_eval.py`: paired twin metrics, yield, failure taxonomy, statistical summaries) |
+| `tests/macro_dag/` | MacroDAG synthesis, calibration, motif topology, budget scaling, TC4/TC5 twin-edit minimization, and nontriviality verification tests |
+| `tests/training/` | Stratified curriculum batch builder and dataset audit tests (`test_build_curriculum_dataset.py`, `test_audit_dataset.py`) |
 
 P8.5 behavioral unit tests (greedy extraction decoding) must mock or spy on the underlying LLM provider call inside `extract()` - specifically the `litellm.completion(...)` invocation in `prose/prose_to_spec.py` - and assert that `temperature=0.0` is explicitly passed. Testing at the `extract()` function signature alone is insufficient: `extract()` has no `temperature` parameter, so the assertion must reach the provider call boundary. Patch `prose.prose_to_spec.litellm.completion` (not `client.chat.completions.create`; the module uses `litellm`).
 
 **Meta-test dynamic parametrization & loader scoping (R4 [internal-invariants], R6 [error-handling]):**
 When writing meta-tests or doc contract tests that dynamically discover cases from disk (e.g. `glob("*.md")`):
 
-1. **Assert discovery non-emptiness (R4 [internal-invariants]):** Always include a standalone test function asserting that the collected parameter list is non-empty (`def test_discovery_is_non_empty(): assert len(_CASES) > 0`). Never rely solely on parametrized test functions - pytest's default behavior for empty parameter sets (`skip`) does not fail CI, silently passing runs with zero executed assertions.
+1. **Assert discovery non-emptiness (R4 [internal-invariants]):** Always include a standalone test function asserting that the collected parameter list is non-empty (`def test_discovery_non_empty(): assert len(_CASES) > 0`). Never rely solely on parametrized test functions - pytest's default behavior for empty parameter sets (`skip`) does not fail CI, silently passing runs with zero executed assertions.
 2. **Pre-check module existence before catching (R6 [error-handling]):** When marking unimplemented components as `xfail`, pre-check component or file existence (e.g. `importlib.util.find_spec` or explicit registry membership) before invoking the loader. Do not wrap loader calls in generic `try: load() except (ImportError, KeyError): pytest.xfail()` - this swallows broken imports (`ModuleNotFoundError`) and runtime initialization errors inside implemented modules, falsely masking regressions as unimplemented features.
 
-See `tests/meta/test_theory_doc_contracts.py` for the live implementation of both patterns (`test_discovery_is_non_empty()` and `find_spec` pre-check in `test_port_contracts`).
+See `tests/meta/test_theory_doc_contracts.py` for the live implementation of both patterns (`test_discovery_non_empty()` and `find_spec` pre-check in `test_port_contracts`).
 
 ### 1.4 Pytest marks
 
@@ -84,7 +87,7 @@ The regression pin is the canonical known-answer fixture that guards against sol
 
 Two strategies are in use, chosen by what the pin fixture represents:
 
-**JSON file in `specs/{theory}/` (`step_precedence`, `critical_path_scheduling`, `parallel_workflow_cover`).**
+**JSON file in `specs/{theory}/` (`step_precedence`, `critical_path_scheduling`).**
 Use when the pin is stored as a shared authoring spec fixture on disk (`linear_chain_3.json`, `linear_chain_3_d9.json`) with no solver output fields. Loading from `specs/` exercises JSON deserialization across solver, gate-chain, and verifier tests, while certified output fields are validated separately against `catalogs/<theory>/canonical.json`.
 
 ```python
@@ -99,7 +102,7 @@ def regression_spec():
         return json.load(f)
 ```
 
-**Inline dict fixture (pair_exclusion).**
+**Inline dict fixture (`pair_exclusion`, `parallel_workflow_cover`, and other inline-fixture theories).**
 Use when the pin is an **authoring spec** - a raw input with no solver output fields. `wgc_spec` is a pure authoring spec; solver output fields are asserted separately in `test_solver.py`.
 
 ```python
