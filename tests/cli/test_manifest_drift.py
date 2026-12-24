@@ -724,6 +724,39 @@ def test_explore_json_success_and_error_envelopes() -> None:
     _assert_error_envelope(json.loads(invalid_proc.stdout), "INVALID_ARGS")
 
 
+@pytest.mark.parametrize("pattern", ["sink_local", "upstream_induced"])
+def test_synthesize_dag_rejects_duplicate_input(tmp_path: Path, pattern: str) -> None:
+    source = _REPO_ROOT / "configs/macro_dag/linear_t11_t12b.json"
+    skeleton = json.loads(source.read_text())
+    skeleton["unsat_pattern"] = pattern
+    skeleton["units"]["u3:T1.1"] = skeleton["units"]["u1:T1.1"]
+    skeleton["edges"].append({"from": "u3:T1.1.Vertex_cover_size", "to": "u2:T1.2b.budget"})
+    path = tmp_path / "collision.json"
+    path.write_text(json.dumps(skeleton))
+    proc = _run_cli("synthesize-dag", str(path), "--output-dir", str(tmp_path), "--seed", "0", "--json")
+    assert proc.returncode == 1, proc.stdout
+    payload = json.loads(proc.stdout)
+    _assert_error_envelope(payload, "INVALID_ARGS")
+    assert "u2:T1.2b.budget" in payload["message"]
+
+
+def test_verify_rejects_duplicate_input_and_keeps_other_results(tmp_path: Path) -> None:
+    source = _REPO_ROOT / "generated/macro_dag/linear_t11_t12b_sat.json"
+    spec = json.loads(source.read_text())
+    for key in ("unit_specs", "formal_records"):
+        spec[key]["u3:T1.1"] = spec[key]["u1:T1.1"]
+    spec["edges"].append({"from": "u3:T1.1.Vertex_cover_size", "to": "u2:T1.2b.budget"})
+    path = tmp_path / "collision.json"
+    path.write_text(json.dumps(spec))
+    proc = _run_cli("verify", str(path), str(source), "--allow-unpaired", "--json")
+    assert proc.returncode == 1, proc.stdout
+    payload = json.loads(proc.stdout)
+    _assert_error_envelope(payload, "INVALID_ARGS")
+    assert "u2:T1.2b.budget" in payload["results"][0]["error"]
+    assert payload["results"][1]["ok"] is True
+    assert payload["passed"] == payload["failed"] == 1
+
+
 def test_synthesize_dag_json_success_and_error_envelopes(tmp_path: Path) -> None:
     out_dir = tmp_path / "macro_out"
     ok_proc = _run_cli(

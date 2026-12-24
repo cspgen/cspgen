@@ -30,9 +30,9 @@ Contract boundaries:
 - inject() is pure: source_record and target_spec are not mutated.
 
 validate_inline_edge_list() is the parse-time structural validator for Macro-DAG edge
-lists. It runs before any solver instantiation and enforces six checks: slug syntax,
+lists. It runs before any solver instantiation and checks slug syntax,
 type consistency across instance IDs, port direction casing, mnemonic-axis consistency,
-registry membership, and dimension compatibility. See docs/guides/macro_dag_guide.md.
+registry membership, dimension compatibility, and distinct destination ports.
 """
 import copy
 import math
@@ -115,6 +115,10 @@ class ScaleConstraintError(MacroDAGValidationError):
 
 class UnregisteredPortError(MacroDAGValidationError):
     """Port name not declared in the theory's ports_out or ports_in registry entry."""
+
+
+class DuplicateInputPortError(MacroDAGValidationError):
+    """Two edges would write the same parameter of a destination unit."""
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +263,7 @@ def inject(source_record: dict, contract: InjectContract, target_spec: dict) -> 
 # validate_inline_edge_list()
 # ---------------------------------------------------------------------------
 
-def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C901  # Structural: R7 sequential 6-check boundary validator
+def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C901  # Sequential boundary checks preserve error ordering.
     """Parse-time structural validator for a Macro-DAG edge list.
 
     Each edge dict must have "from" and "to" string slugs. An optional "scale"
@@ -278,6 +282,7 @@ def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C90
       5b. Port existence - port name must be declared in ports_out (from) or ports_in (to)
       6. Dimension compatibility - (from_dim, to_dim) must be in DIMENSION_COMPATIBILITY
          (skipped when either port is absent or either dim is None)
+      7. Each named input port can be bound only once per destination instance.
     Scale constraint (checked before slug parsing):
       - scale=0: severs causal dependency (y = offset regardless of x); raises ScaleConstraintError.
       - scale<0: upper-bound convention; permitted for BUDGET_CONSUMPTION and other
@@ -285,6 +290,7 @@ def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C90
         sign inversion correctly.
     """
     instance_registry: dict[str, str] = {}
+    bound_inputs: dict[tuple[str, str], int] = {}
 
     for edge_idx, edge in enumerate(edges):
         # Scale constraint
@@ -410,5 +416,14 @@ def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C90
                         f"requires scale=1 and offset=0, got scale={scale}, "
                         f"offset={edge.get('offset', 0)}"
                     )
+
+        if to_port is not None:
+            target = (to_parsed["id"], to_port)
+            if target in bound_inputs:
+                raise DuplicateInputPortError(
+                    f"Duplicate input port {edge['to']!r} on edges "
+                    f"{bound_inputs[target]} and {edge_idx}; use distinct destination ports"
+                )
+            bound_inputs[target] = edge_idx
 
     return instance_registry

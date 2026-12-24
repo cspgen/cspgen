@@ -25,6 +25,7 @@ from theories.interlock import (
     UnregisteredTheoryError,
     validate_inline_edge_list,
 )
+from theories.macro_dag import MacroDAG
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -56,11 +57,32 @@ def test_valid_two_edges_same_instances():
     assert registry["2"] == "T2.2a"
 
 
+def test_duplicate_destination_rejected_before_either_source_can_overwrite_it():
+    edges = [
+        _edge("u1:T3.1.True_count", "u3:T1.2b.budget"),
+        _edge("u2:T3.1.True_count", "u3:T1.2b.budget"),
+    ]
+    units = {"u1:T3.1": {}, "u2:T3.1": {}, "u3:T1.2b": {}}
+    with pytest.raises(MacroDAGValidationError, match=r"u3:T1\.2b\.budget"):
+        validate_inline_edge_list(edges)
+    with pytest.raises(MacroDAGValidationError, match=r"u3:T1\.2b\.budget"):
+        MacroDAG.from_edge_list(edges[::-1], units)
+
+
 def test_valid_no_port_slug():
     # Slugs without port component are legal; casing check is skipped
     edges = [_edge("u1:T1.2", "u2:T2.2a")]
     registry = validate_inline_edge_list(edges)
     assert registry == {"1": "T1.2", "2": "T2.2a"}
+
+
+def test_mnemonic_does_not_create_a_second_input_port():
+    edges = [
+        _edge("u1:T3.1.True_count", "u3:T1.2b.budget"),
+        _edge("u2:T3.1.True_count", "u3:T1_excl.2b.budget"),
+    ]
+    with pytest.raises(MacroDAGValidationError, match="Duplicate input port"):
+        validate_inline_edge_list(edges)
 
 
 def test_valid_mnemonic_tag():
@@ -257,7 +279,7 @@ def test_t32_registered_ports_and_dim_none_skip():
         _edge("u1:T3.2.Model", "u2:T3.2.propositions"),
         _edge("u1:T3.2.Model", "u3:T3.2.clauses"),
         _edge("u1:T3.2.Model", "u4:T3.2.horizon"),
-        _edge("u5:T1.2.Shortest_path_count", "u4:T3.2.horizon"),
+        _edge("u5:T1.2.Shortest_path_count", "u2:T3.2.horizon"),
     ]
     registry = validate_inline_edge_list(edges)
     assert registry == {

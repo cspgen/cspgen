@@ -116,7 +116,7 @@ Python types (`int`, `float`) cannot distinguish a crossing count from a worker 
 
 ### Composition invariants and failure isolation
 
-`validate_inline_edge_list()` enforces 7 structural checks (slug syntax, type consistency, port casing, mnemonic-axis alignment, registry membership, port existence, and dimension compatibility + unit `ENTITY_SET` transform). At the graph level:
+`validate_inline_edge_list()` checks slug syntax, type consistency, port casing, mnemonic-axis alignment, registry membership, port existence, dimension compatibility, the unit `ENTITY_SET` transform, and in-port disjointness. At the graph level:
 
 - **In-port disjointness:** Incoming fan-in edges at a node must target distinct in-ports, preventing implicit arity-3 collisions on a single parameter.
 - **Acyclic MacroDAG:** Verified via `nx.is_directed_acyclic_graph`, keeping execution linear in the unit graph.
