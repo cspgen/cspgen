@@ -271,7 +271,7 @@ def test_dimension_compatibility_contains_active_interlock_pair():
 
 
 def test_dimension_compatibility_contains_cardinality_to_spatial():
-    """CARDINALITY -> SPATIAL_CAPACITY: Antichain_size (T2.2b) -> capacity (T1.1, latent)."""
+    """CARDINALITY -> SPATIAL_CAPACITY: Antichain_size (T2.2b) -> k (T1.1, active)."""
     assert (Dimension.CARDINALITY, Dimension.SPATIAL_CAPACITY) in DIMENSION_COMPATIBILITY
 
 

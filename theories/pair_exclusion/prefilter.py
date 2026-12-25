@@ -246,7 +246,7 @@ def _build_csorba_flow_network(
     unique_mvc: set[Any],
     tau: int,
 ) -> tuple[nx.DiGraph, list[Any], list[Any], int]:
-    """Build the Csorba-Hurkens-Woeginger Section 7.2 unit-capacity s-t flow network."""
+    """Build the Csorba-Hurkens-Woeginger Section 7.2 {1, inf_cap}-capacity s-t flow network."""
     y_sorted = sorted(unique_mvc, key=_deterministic_sort_key)
     x_nodes = sorted(set(G.nodes()) - unique_mvc, key=_deterministic_sort_key)
     inf_cap = 2 * tau + len(x_nodes) + 1

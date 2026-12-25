@@ -43,7 +43,7 @@ $$\tau(G) = \nu(G)$$
 
 *Proof sketch.* $\tau(G) \ge \nu(G)$: any vertex cover must include at least one endpoint from each matching edge; since matching edges are vertex-disjoint, the cover has size $\ge \lvert M \rvert$ for any matching $M$, hence $\ge \nu(G)$. $\tau(G) \le \nu(G)$: given a maximum matching of bipartite $G$, the Koenig–Egerváry construction (BFS from unmatched vertices over alternating paths to partition $V$ into the minimum cover) derives a vertex cover of the same size; the construction is not reproduced here. $\square$
 
-A maximum matching and a minimum vertex cover of size $\tau(G)$ can be found in sequence: Hopcroft-Karp ($O(\lvert E \rvert \sqrt{\lvert V \rvert})$) finds $M^*$; the Koenig–Egerváry post-processing step ($O(\lvert V \rvert + \lvert E \rvert)$) derives $S^*$ from $M^*$. The overall bound is $O(\lvert E \rvert \sqrt{\lvert V \rvert})$.
+A maximum matching and a minimum vertex cover of size $\tau(G)$ can be found in sequence: Hopcroft-Karp ($O(\lvert E \rvert \sqrt{\lvert V \rvert})$) finds $M^*$; the Koenig–Egerváry post-processing step ($O(\lvert V \rvert + \lvert E \rvert)$) derives $S^*$ from $M^*$. The overall bound is $O(\lvert V \rvert + \lvert E \rvert \sqrt{\lvert V \rvert})$.
 
 **SAT / UNSAT decision.**
 
@@ -67,7 +67,7 @@ A maximum matching and a minimum vertex cover of size $\tau(G)$ can be found in 
 | $M^*$ | A maximum matching of $G$, $\lvert M^* \rvert = \nu(G) = \tau(G)$ |
 | SAT twin | $K = \tau(G) + s$ ($s \ge 0$, canonical $s = 0$); a cover of size $\le K$ exists |
 | UNSAT twin | $K = \tau(G) - \delta$ ($1 \le \delta \le \tau(G)$, canonical $\delta = 1$: $K = \tau(G) - 1$); an infeasible budget |
-| `is_bipartite` | True iff $G$ is 2-colorable; the structural SAT precondition |
+| `nx.is_bipartite(G)` | True iff $G$ is 2-colorable; the structural SAT precondition (prefilter check, not a schema or `formal_record` field) |
 
 ---
 
@@ -117,10 +117,10 @@ where $\alpha(G)$ is the maximum independent set size. This identity holds for a
 | $\tau(G)$ | Interpretation |
 |---|---|
 | 0 | Empty conflict graph; trivially SAT at any $K \ge 0$; no UNSAT twin |
-| 1 | Star $K_{1,k}$; hub alone covers all edges; SAT at $K = 1$ |
+| 1 | Star plus isolated vertices ($K_{1,k} \sqcup m K_1$, $k \ge 1, m \ge 0$); hub alone covers all edges; SAT at $K = 1$ |
 | $\ge 2$ | General bipartite case; canonical UNSAT twin at $K = \tau(G) - 1$ |
 
-**Connection to `pair_exclusion` (T1.2).** The structural layer of `pair_exclusion` is exactly T1.1: the predation graph is a bipartite conflict graph, and the prefilter computes $\tau(G)$ via Koenig matching to determine the minimum boat capacity. The SAT condition $C \ge \tau(G)$ in T1.2 is the T1.1 SAT condition $K \ge \tau(G)$ with $K = C$. T1.1 is the static graph question; T1.2 adds the river-crossing state-space search over it.
+**Connection to `pair_exclusion` (T1.2).** The structural layer of `pair_exclusion` is exactly T1.1: the predation graph is a bipartite conflict graph, and the prefilter computes $\tau(G)$ via Koenig matching to determine the minimum boat capacity. The condition $C \ge \tau(G)$ in T1.2 is *necessary* (matching T1.1's $K \ge \tau(G)$ with $K = C$), but not sufficient at $C = \tau(G)$ because Alcuin $> \tau$ deadlocks (such as $K_{1,3}$ at $\tau = 1$ and Csorba §7.2 deadlocks at $\tau \ge 2$) are still UNSAT. T1.1 is the static graph question; T1.2 adds the river-crossing state-space search over it.
 
 ---
 
@@ -137,13 +137,13 @@ where $\alpha(G)$ is the maximum independent set size. This identity holds for a
 
 **Invariant 2 note.** The primary solver (`theories/bipartite_vertex_cover/solver.py`) is pure NetworkX throughout — no Z3, no external solver. Pattern 1 offline consensus (`theories/bipartite_vertex_cover/verifier.py`) cross-checks the primary NetworkX solver against `solver_z3.py` (0/1 ILP via Z3 `Optimize`, orthogonal to matching) and `solver_bf.py` (exhaustive subset enumeration up to `BF_CAP = 15`). Pattern 2 (`certifying_verifier.py`) validates certified specs in $O(\lvert V \rvert + \lvert E \rvert)$ pure Python.
 
-**Cliff interface, opt-in Gate 4, & Connected Split-Cover Construction (`solver.py`, `backward_synthesizer.py`).** `BipartiteVertexCoverTheory.has_scalar_bound()` returns `True`, `scalar_bound(spec) = spec["k"]`, `trivial_sat_bound(spec)` computes $U_{\text{triv}}(G) = \sum_{C \in \text{cc}(G)} \min(\lvert L_C \rvert, \lvert R_C \rvert)$ (per-component bipartite 2-coloring upper cliff), and `trivial_unsat_bound(spec)` computes $L_{\text{triv}}(G) = \max(1, \nu_{\text{greedy}}(G))$ via deterministic max-degree-sum greedy maximal matching (`_greedy_matching_size`, so Gate 4b implies $K_{\text{UNSAT}} \ge \lceil \tau(G)/2 \rceil$). Opt-in Gate 4 enforces $\tau(G) \le K_{\text{SAT}} < U_{\text{triv}}(G)$ and $L_{\text{triv}}(G) \le K_{\text{UNSAT}} < \tau(G)$. `_synthesize_core`, `synthesize`, and `synthesize_pair` accept `unique_cover: bool = False, slack: int = 0, deficit: int = 1, check_nontriviality: bool = False`: legacy defaults preserve exact seeded sampling, while `slack > 0` or `check_nontriviality=True` uses `_sample_split_cover_bipartite_graph` ($L = L_1 \cup L_2$, $R = R_1 \cup R_2$, edges in $L_1 \times R_2$, $R_1 \times L_2$, zero edges in $L_2 \times R_2$, and $L_1 \times R_1$ bridges connecting $G$ into 1 component so $U_{\text{triv}}(G) = \min(\lvert L \rvert, \lvert R \rvert) = \tau + \text{margin}$ while preserving $\tau = a + b$ and `count_min_vertex_covers == 1` when `unique_cover=True`).
+**Cliff interface, opt-in Gate 4, & Connected Split-Cover Construction (`solver.py`, `backward_synthesizer.py`).** `BipartiteVertexCoverTheory.has_scalar_bound()` returns `True`, `scalar_bound(spec) = spec["k"]`, `trivial_sat_bound(spec)` computes $U_{\text{triv}}(G) = \sum_{C \in \text{cc}(G)} \min(\lvert L_C \rvert, \lvert R_C \rvert)$ (per-component bipartite 2-coloring upper cliff), and `trivial_unsat_bound(spec)` computes $L_{\text{triv}}(G) = \max(1, \nu_{\text{greedy}}(G))$ via deterministic max-degree-sum greedy maximal matching (`_greedy_matching_size`, so Gate 4b implies $K_{\text{UNSAT}} \ge \lceil \tau(G)/2 \rceil$). Opt-in Gate 4 enforces $\tau(G) \le K_{\text{SAT}} < U_{\text{triv}}(G)$ and $L_{\text{triv}}(G) \le K_{\text{UNSAT}} < \tau(G)$. `_synthesize_core`, `synthesize`, and `synthesize_pair` accept `unique_cover: bool = False, slack: int = 0, deficit: int = 1, check_nontriviality: bool = False`: legacy defaults preserve exact seeded sampling, while `slack > 0` or `check_nontriviality=True` uses `_sample_split_cover_bipartite_graph` ($L = L_1 \cup L_2$, $R = R_1 \cup R_2$, edges in $L_1 \times R_2$, $R_1 \times L_2$, zero edges in $L_2 \times R_2$, and $L_1 \times R_1$ bridges (guaranteed single-component connected when `unique_cover=True` via the Hall-surplus path backbone; for `unique_cover=False`, rare disconnected draws are filtered by `trivial_sat_bound` / Gate 4a in `_synthesize_core`) so $U_{\text{triv}}(G) = \min(\lvert L \rvert, \lvert R \rvert) = \tau + \text{margin}$ while preserving $\tau = a + b$ and `count_min_vertex_covers == 1` when `unique_cover=True`).
 
 **Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py`:
 - Out-ports (UpperSnakeCase): `Vertex_cover_size` (int — minimum vertex cover size $\tau(G)$; formal_record_key: "tau"), `Vertex_cover` (list — vertex names in minimum cover), `Max_matching` (list — maximum matching pairs; dim=None, not a scalar inject candidate)
 - In-ports (snake_case): `vertices` (list), `edges` (list), `k` (int)
 
-**Latent T2 $\to$ T1 interlock (Dilworth's theorem).** A mathematically grounded interlock from T2.1 to T1.1 exists but is not yet active: the maximum antichain of a DAG (Dilworth's theorem) certifies the cover-size bound $K$ for a downstream vertex-cover problem. Dilworth's theorem is proved by reduction to Koenig matching via the DAG's comparability bipartite graph — the two Min-Max duals share a proof ancestor, making this a structural dependency rather than arbitrary parameter passing. Activating this path requires adding `Antichain_size` as an explicit out-port to T2.1 (deferred to a future T2.1 schema extension).
+**Active T2.2b $\to$ T1.1 inject contract (Dilworth's theorem).** The `u1:T2.2b.Antichain_size -> u2:T1.1.k` inject contract is active in 4 `configs/macro_dag/` configs (`antichain_cover_t22b_t11_t12_synth.json`, `chain4_t31_t22b_t11_t12b.json`, `diamond_t22b_t11_t21_t22a.json`, `fan_out_t22b_t11_t12b.json`; see [`parallel_workflow_cover` §6](parallel_workflow_cover.md)). `T2.1` itself exposes no `Antichain_size` out-port (`theories/interlock_registry.py`); `T2.2b` supplies it via Dilworth's theorem (coupling parallel width $\alpha(G)$ to vertex-cover budget `k`).
 
 ---
 
@@ -192,7 +192,7 @@ No solver in the gate — named edge-set comparison and integer comparison only.
 
 ## 8. Admission invariants
 
-The theory suite requires four invariants (enforced by `tests/orchestration/test_interlock_registry.py` and `tests/meta/test_code_invariants.py`). `bipartite_vertex_cover` satisfies all four.
+The Core Suite defines four suite-wide mathematical admission invariants (see [Design Rationale](../design_rationale.md); `binary_clause_logic` adds a fifth T3-specific uniqueness admission gate). `bipartite_vertex_cover` satisfies all four. (Separately, `tests/orchestration/test_interlock_registry.py` enforces port-registry parity and `tests/meta/test_code_invariants.py` enforces AST, API-parity, and hygiene rules — not the mathematical admission invariants.)
 
 | Invariant | Requirement | `bipartite_vertex_cover` |
 |---|---|---|

@@ -175,7 +175,7 @@
       "description": "Minimum chain cover partitioning entities. None on all UNSAT branches.",
       "title": "Chain Cover"
     },
-    "ordering": {
+    "Order": {
       "anyOf": [
         {
           "items": {
@@ -189,7 +189,7 @@
       ],
       "default": null,
       "description": "One valid topological ordering. None on all UNSAT branches.",
-      "title": "Ordering"
+      "title": "Order"
     },
     "sat_certificate": {
       "anyOf": [
@@ -229,6 +229,24 @@
       "default": null,
       "description": "Antichain or cycle certificate proving UNSAT. None on SAT instances.",
       "title": "Unsat Certificate"
+    },
+    "sat": {
+      "description": "Outcome flag. True when chain cover exists within budget.",
+      "title": "Sat",
+      "type": "boolean"
+    },
+    "twin_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Filename of the companion twin file. None for catalog entries.",
+      "title": "Twin Path"
     },
     "name": {
       "anyOf": [
@@ -273,7 +291,8 @@
   },
   "required": [
     "entities",
-    "workers"
+    "workers",
+    "sat"
   ],
   "title": "CertifiedParallelWorkflowCoverSpec",
   "type": "object"

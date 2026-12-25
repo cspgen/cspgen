@@ -18,7 +18,7 @@ This is 2-SAT. It covers AND (all clauses hold simultaneously), OR (explicit dis
 
 The clause set is encoded as a directed graph on literals.
 
-**Definition.** Let $L = \{x, \neg x \mid x \in V\}$ be the set of literals ($2n$ nodes). The **implication graph** $H = (L, E)$, where each clause adds two directed edges by the standard 2-SAT encoding:
+**Definition.** Let $L = \{x, \neg x \mid x \in V\}$ be the set of literals ($2n$ nodes). The **implication graph** $H = (L, E)$, where each clause adds up to two directed edges by the standard 2-SAT encoding:
 
 | Clause type | Clause | Edges added to $H$ |
 |---|---|---|
@@ -27,7 +27,7 @@ The clause set is encoded as a directed graph on literals.
 | Unit assertion | $A$ | $\neg A \to A$ (forces $A = \text{True}$) |
 | Unit negation | $\neg A$ | $A \to \neg A$ (forces $A = \text{False}$) |
 
-Each binary clause (disjunction or implication) contributes exactly two edges; each unit clause contributes one edge (the contrapositive edge $\overline{A} \to \overline{\neg A} = \neg A \to A$ is the same edge). Thus $\lvert E \rvert = 2\lvert \text{binary clauses} \rvert + \lvert \text{unit clauses} \rvert \le 2\lvert \text{clauses} \rvert$.
+Each binary clause (disjunction or implication) contributes at most two edges; each unit clause contributes one edge (the contrapositive edge $\overline{A} \to \overline{\neg A} = \neg A \to A$ is the same edge). Because `nx.DiGraph` deduplicates parallel edges (from duplicate, equivalent, or degenerate clauses), $\lvert E \rvert \le 2\lvert \text{binary clauses} \rvert + \lvert \text{unit clauses} \rvert \le 2\lvert \text{clauses} \rvert$.
 
 **Contrapositive symmetry.** By construction, for every edge $\ell_1 \to \ell_2$ in $H$, the contrapositive edge $\overline{\ell_2} \to \overline{\ell_1}$ also exists (where $\overline{x} = \neg x$ and $\overline{\neg x} = x$). $H$ is **skew-symmetric**: if a directed path from $\ell_1$ to $\ell_2$ exists in $H$, a path from $\overline{\ell_2}$ to $\overline{\ell_1}$ also exists. This is the signed-involutive edge topology that distinguishes T3 from T1 (undirected) and T2 (directed without polarity involution).
 
@@ -76,7 +76,7 @@ Universal field (`theory`) and certified output fields are defined in [Spec Mode
 
 | Field | Type | Meaning |
 |---|---|---|
-| `propositions` | `[str]` (`uniqueItems: true`) | List of proposition names; the Boolean variables $V$ |
+| `propositions` | `[str]` (uniqueness enforced in Python validators; not emitted as `uniqueItems: true` in exported JSON schemas) | List of proposition names; the Boolean variables $V$ |
 | `clauses` | `[clause]` | List of clauses; each a dict with `type` and literal fields (see below). Must be non-empty (`minItems: 1`); the empty case ($2^n$ models, no puzzle) is disallowed by the generator. |
 
 **Clause types and schema.**
@@ -119,7 +119,7 @@ The SAT twin has no contradiction SCC and exactly one satisfying assignment. The
 | OR | `"disjunction"` clause type; disjunctive syllogism forces a value when one disjunct is ruled out | Yes — required on the critical solution path; pure implication chains do not exercise OR |
 | NOT | Negated literals; unit assertions; UNSAT when $x$ and $\neg x$ collapse into one SCC | Yes — contradiction detection and unit propagation |
 
-**OR coverage requirement.** A clause set built entirely from implications ($A \to B$) and unit assertions is Horn logic — solved by Modus Tollens chain traversal alone, with no disjunctive reasoning. OR is genuinely exercised only when the puzzle forces a disjunctive syllogism: given $A \vee B$ and $\neg A$, the solver must conclude $B$. The generator must budget at least one bare disjunction clause on the critical solution path.
+**OR coverage requirement.** A clause set built entirely from *positive* (definite Horn) implications ($A \to B$ with positive literals) and unit assertions is Horn logic — solved by forward Modus Ponens (and backward Modus Tollens from negative units) chain traversal alone, with no disjunctive reasoning. Note that the schema's `"implication"` form also permits negated antecedents ($\neg A \to B \equiv A \vee B$, which is non-Horn). OR is genuinely exercised only when the puzzle forces a disjunctive syllogism: given $A \vee B$ and $\neg A$, the solver must conclude $B$. The generator must budget at least one bare disjunction clause on the critical solution path.
 
 **Unique model condition.** The puzzle requires exactly one satisfying assignment. A 2-SAT formula over $n$ variables has a unique model if and only if for every variable $x$, exactly one of the following holds in $H$:
 - $\neg x \to^* x$: path from $\neg x$ to $x$ exists — forces $x = \text{True}$
@@ -135,7 +135,7 @@ Structural check (applies only after SAT is confirmed, i.e. $C_x \ne C_{\neg x}$
 |---|---|
 | $n = 1$, clauses $A$ and $\neg A$ | UNSAT; $C_A = C_{\neg A}$; minimal contradiction |
 | All clauses are units, one per variable | Unique model; no cross-variable implication edges; $H$ has only unit-forcing edges (e.g. $\neg A \to A$) |
-| All clauses are implications, no disjunctions | Horn logic; OR not exercised — disallowed by generator |
+| All clauses are implications, no disjunctions | Positive-only implications form Horn logic (negated antecedents encode $A \vee B$); bare disjunctions required by generator |
 | No clauses | $2^n$ models; no puzzle |
 | Contradiction via chain: $A \to B \to \neg A$ (clauses $A \to B$, $B \to \neg A$) plus unit $A$ (adding $\neg A \to A$) | $A$ and $\neg A$ in same SCC; cycle $A \to B \to \neg A \to A$; UNSAT certificate: variable $A$ with $C_A = C_{\neg A}$ |
 | Contradiction via mutual implication: $A \to \neg A$ and $\neg A \to A$ | $C_A = C_{\neg A}$; UNSAT certificate: variable $A$ with $C_A = C_{\neg A}$ |
@@ -146,15 +146,15 @@ Structural check (applies only after SAT is confirmed, i.e. $C_x \ne C_{\neg x}$
 
 | Case | Algorithm | Certified outputs |
 |---|---|---|
-| SAT | Tarjan SCC on $H$; compute $\text{ord}(C)$ via `nx.condensation(H)` followed by `nx.topological_sort`; extract assignment via $\text{ord}(C_{\neg x}) < \text{ord}(C_x)$ | `Model` (dict: proposition -> bool), `true_count` (int: `sum(Model.values())`), `uniqueness_by: "generator_admission"` (str, constant — records that uniqueness is guaranteed by the admission gate, not the solver certificate), `sat_certificate` (`{"type": "truth_assignment", "assignment": Model}`). Verification: evaluate `Model` against all clauses and check `true_count` — $O(n + \lvert \text{clauses} \rvert)$; confirms satisfiability only. *Uniqueness is not independently certifiable from `Model` alone; it is guaranteed by the generator admission invariant (§8 Invariant 5) — only unique-model specs enter the solver. An external verifier who cannot rely on the admission guarantee would need the additional $O(n(n + \lvert\text{clauses}\rvert))$ condensation DAG reachability pass described below.* External uniqueness verification (no free variable exists) requires confirming a forcing path for every variable pair $(C_x, C_{\neg x})$ in the condensation DAG — Tarjan SCC partitions nodes but does not compute reachability between distinct SCCs. Pairwise reachability costs $O(n(n + \lvert \text{clauses} \rvert))$; transitive closure on the condensation (at most $2n$ nodes, at most $2\lvert \text{clauses} \rvert$ edges) costs $O(n(n + \lvert \text{clauses} \rvert))$ via DFS from each node, or $O(n^3)$ via Floyd-Warshall. |
-| UNSAT | Tarjan SCC on $H$; find variable $x$ with $C_x = C_{\neg x}$ | `contradiction_var` (str), `contradiction_scc` (sorted list of literals $\subseteq C_x$ containing both $x$ and $\neg x$; witnesses mutual reachability; the unit-propagation prefilter outputs minimal 2-literal list `[x, ~x]` / $\{x, \neg x\}$ sorted; full Tarjan pass outputs sorted maximal SCC $C_x$), `unsat_reason: "contradiction"`, `unsat_certificate` (`{"type": "contradiction", "var": contradiction_var, "scc": contradiction_scc, "proof": ...}`). |
+| SAT | Tarjan SCC on $H$; compute $\text{ord}(C)$ via `nx.condensation(H)` followed by `nx.topological_sort`; extract assignment via $\text{ord}(C_{\neg x}) < \text{ord}(C_x)$ | `Model` (dict: proposition -> bool), `true_count` (int: `sum(Model.values())`), `uniqueness_by: "generator_admission"` (str, constant — records that uniqueness is guaranteed by the admission gate, not the solver certificate), `sat_certificate` (`{"type": "truth_assignment", "assignment": Model}`). Verification: evaluate `Model` against all clauses and check `true_count` — $O(n + \lvert \text{clauses} \rvert)$; confirms satisfiability only. Both Pattern 1 (`verifier.py`) and Pattern 2 (`certifying_verifier.py`) additionally run `_check_forced_uniqueness` — checking `nx.has_path(H, "\u00ac" + var, var)` or `nx.has_path(H, var, "\u00ac" + var)` for each variable in $O(\lvert L \rvert(\lvert L \rvert + \lvert E \rvert))$ (on $H$, where $\lvert L \rvert = 2n$) — whenever `uniqueness_by == "generator_admission"`. Condensation DAG reachability gives the same uniqueness check in $O(n(n + \lvert \text{clauses} \rvert))$ via DFS from each SCC, or $O(n^3)$ via Floyd-Warshall. |
+| UNSAT | Tarjan SCC on $H$; find variable $x$ with $C_x = C_{\neg x}$ (`solve()` always runs SCC and never calls `prefilter()`) | `contradiction_var` (str), `contradiction_scc` (sorted maximal SCC $C_x$ containing both $x$ and `¬x` using Unicode negation prefix `¬`, `\u00ac`; witnesses mutual reachability), `unsat_reason: "contradiction"`, `unsat_certificate` (`{"type": "contradiction", "var": contradiction_var, "scc": contradiction_scc, "proof": ...}`). |
 
-**Unit-propagation prefilter.** Before building $H$: if any unit clause $A$ and unit clause $\neg A$ both appear in the spec, the contradiction is immediate — reject without constructing the implication graph. Cost: $O(n + \lvert \text{clauses} \rvert)$ (scan the full clause list to identify unit clauses). When synthesizing UNSAT metadata for an immediate unit contradiction, `contradiction_var` is the conflicting proposition and `contradiction_scc` is the minimal 2-literal list $\{A, \neg A\}$ (sorted), which suffices to certify UNSAT independently without Tarjan (the full SCC may include additional literals reachable via binary clauses).
+**Unit-propagation prefilter.** Before building $H$: if any unit clause $A$ and unit clause $\neg A$ both appear in the spec, `prefilter()` detects the immediate contradiction and returns `bool` (`False`) only — it does not construct or return a minimal 2-literal list. Cost: $O(n + \lvert \text{clauses} \rvert)$. `solve()` never calls `prefilter()`; it always builds $H$, runs Tarjan SCC, and emits the full sorted maximal SCC `contradiction_scc` using Unicode negation prefix `¬` (`\u00ac`).
 
 **Invariant 2 note.** The solver is pure NetworkX: `nx.strongly_connected_components` (Tarjan SCC). No Z3, no external solver. The core SAT/UNSAT decision requires no BFS — Tarjan SCC alone suffices. Uniqueness verification (detecting free variables) requires reachability between SCCs in the condensation DAG, which Tarjan SCC does not provide; this step uses DFS/BFS on the condensation. T3.1 satisfies Invariant 2 at Level 1; its Level 2 composite `temporal_clause_logic` also satisfies it — time-horizon unrolling is a graph construction, not a solver call.
 
 **Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py`:
-- Out-ports (UpperSnakeCase): `Model` (dict — satisfying truth assignment, proposition name -> bool; maps from solver output `model`), `True_count` (int — count of True propositions in satisfying model; `formal_record_key: "true_count"`; `None` on UNSAT)
+- Out-ports (UpperSnakeCase): `Model` (dict — satisfying truth assignment, proposition name -> bool; maps directly from `formal_record["Model"]`), `True_count` (int — count of True propositions in satisfying model; `formal_record_key: "true_count"`; `None` on UNSAT)
 - In-ports (snake_case): `propositions` (list), `clauses` (list)
 
 ---
@@ -167,7 +167,7 @@ For each of the $n!$ bijections $\pi : V_{\text{extr}} \to V_{\text{orig}}$, eva
 
 $$F_{\text{orig}}(\mathbf{x}) \leftrightarrow F_{\text{extr}}^{\pi}(\mathbf{x}) \quad \text{for all } \mathbf{x} \in \{0,1\}^n$$
 
-where $F_{\text{extr}}^{\pi}$ denotes $F_{\text{extr}}$ with every proposition name $p$ replaced by $\pi(p)$ (implemented as `rename_propositions(spec_extr, mapping)`). Both sides are then evaluated over the same variable domain $V_{\text{orig}}$. The check passes iff there exists a $\pi$ under which the two formula sets agree on every assignment. When $V_{\text{orig}} = V_{\text{extr}}$ (same variable names), proposition names carry bound semantic domain meanings; the identity $\pi = \text{id}$ is the only permitted mapping and the gate returns the identity check result directly. The bijection search is reserved for cases where the extractor used non-canonical variable names.
+where $F_{\text{extr}}^{\pi}$ denotes $F_{\text{extr}}$ with every proposition name $p$ replaced by $\pi(p)$ (implemented as `_rename_propositions(spec_extr, mapping)`). Both sides are then evaluated over the same variable domain $V_{\text{orig}}$. The check passes iff there exists a $\pi$ under which the two formula sets agree on every assignment. When $V_{\text{orig}} = V_{\text{extr}}$ (same variable names), proposition names carry bound semantic domain meanings; the identity $\pi = \text{id}$ is the only permitted mapping and the gate returns the identity check result directly. The bijection search is reserved for cases where the extractor used non-canonical variable names.
 
 **P5 [`candidate-contract`] ingress guard & Complexity.** Before comparing formulas, `_spec_valid()` validates both specs without raising (requiring dicts with non-empty unique proposition names without leading `¬`, non-empty clause list, valid clause types, and valid literal dicts), returning `False` on any malformed input. On canonical variable sets (`set(props_orig) == set(props_extr)`), `_truth_tables_equal()` evaluates compiled bitmask clauses across all $2^n$ assignments for $n \le 16$, and falls back to polynomial implication-graph equivalence (`_implication_graphs_equivalent()`, checking UNSAT-to-UNSAT agreement or mutual clause entailment via transitive closures `TC_orig` and `TC_extr`) for $n > 16$. On non-canonical variable sets, at $n = 5$: $120 \times 32 = 3{,}840$ assignment evaluations (around 10–50 ms in Python). At $n = 7$: $5{,}040 \times 128 = 645{,}120$ bitmask evaluations. For $n > 7$ with non-canonical variable names ($\text{set}(\texttt{props\_orig}) \ne \text{set}(\texttt{props\_extr})$): the $n!$ permutation search is impractical; the gate returns `None` — meaning *equivalence cannot be established*, distinct from `False` (*established non-equivalent*). Callers must handle three return values: `True` (equivalent confirmed), `False` (non-equivalent confirmed), `None` (undecidable: permutation search impractical at this $n$ with non-canonical names). Safe assertion pattern: `result is True` (avoids Python's truthiness collapsing `None` to `False`). **This requires the extraction pipeline precondition that extracted specs preserve canonical proposition names for $n > 7$**; violation returns `None` rather than a false negative. When proposition name sets coincide at $n > 7$, the canonical branch runs normally (`_truth_tables_equal` for $n \le 16$, `_implication_graphs_equivalent` for $n > 16$) and is not subject to this precondition.
 
@@ -199,20 +199,20 @@ def equivalence_check(spec_orig: dict, spec_extr: dict) -> bool | None:
     return False
 ```
 
-No solver in the gate — truth-table evaluation is purely propositional.
+No external solver in the gate — truth-table evaluation is purely propositional for small $n$, and canonical $n > 16$ falls back to Tarjan SCC (`nx.strongly_connected_components`) + `nx.transitive_closure` mutual entailment.
 
 ---
 
 ## 8. Admission invariants
 
-The theory suite requires five invariants (enforced by `tests/orchestration/test_interlock_registry.py` and `tests/meta/test_code_invariants.py`). `binary_clause_logic` satisfies all five.
+The Core Suite requires four suite-wide mathematical admission invariants (see [Design Rationale](../design_rationale.md)), plus one T3-specific fifth invariant (the unique-model generator admission gate, exercised in `tests/theories/binary_clause_logic/test_generator.py` and `tests/adversarial/test_forced_uniqueness_verification.py`). `binary_clause_logic` satisfies all five. (Separately, `tests/orchestration/test_interlock_registry.py` enforces port-registry parity and `tests/meta/test_code_invariants.py` enforces AST, API-parity, and hygiene rules — not the mathematical admission invariants.)
 
 | Invariant | Requirement | `binary_clause_logic` |
 |---|---|---|
 | 1. Tractability | $O(V + E)$ decision; polynomial verification | Tarjan SCC on $H$: $O(\lvert L \rvert + \lvert E \rvert) = O(n + \lvert \text{clauses} \rvert)$ (core SAT decision and model extraction). Uniqueness verification requires reachability on the condensation DAG: $O(n(n + \lvert \text{clauses} \rvert))$. |
 | 2. Zero solver dependencies | NetworkX only | `nx.strongly_connected_components`; no Z3, no external solver. Core SAT decision: no BFS. Uniqueness verification: DFS/BFS on condensation DAG required (see §6 note). |
 | 3. Compact UNSAT certificate | Local, structural, polynomial to verify | Variable $x$ with $C_x = C_{\neg x}$; $O(n + \lvert \text{clauses} \rvert)$ to verify independently (run Tarjan SCC from scratch; confirm $x$ and $\neg x$ appear in the same component). |
-| 4. Isomorphism-based equivalence check | No solver in equivalence check | Truth-table evaluation under variable renaming; no SAT solver. **Precondition for $n > 7$:** extraction pipeline must preserve canonical proposition names; equivalence for non-canonical names is not verified at $n > 7$ (returns `None` — undecidable — if violated). |
+| 4. Isomorphism-based equivalence check | No solver in equivalence check | Truth-table evaluation under variable renaming (plus Tarjan SCC + `nx.transitive_closure` mutual entailment for canonical $n > 16$); no external SAT solver. **Precondition for $n > 7$:** extraction pipeline must preserve canonical proposition names; equivalence for non-canonical names is not verified at $n > 7$ (returns `None` — undecidable — if violated). |
 | 5. Admission gate | Generator pre-verifies uniqueness before emitting spec | For every variable $x$, the generator confirms exactly one of $C_{\neg x} \to^+ C_x$ or $C_x \to^+ C_{\neg x}$ holds in the condensation DAG before emitting the spec. Specs with free variables are rejected at generation time. Uniqueness of the SAT output is guaranteed by this gate, not by the solver certificate (see §6). |
 
 **On the signed-involutive edge topology.** T3 is the third fundamental edge topology after T1 (undirected / unoriented) and T2 (directed / oriented). The distinguishing property is the **contrapositive involution**: for every implication edge $A \to B$, the edge $\neg B \to \neg A$ exists by construction. This skew-symmetry is what enables the $O(V + E)$ 2-SAT algorithm — without it, clause satisfiability is NP-complete (3-SAT). The involution also determines the UNSAT structure: it is not an isolated cycle (T2) or a missing cover (T1), but a **polarity collapse** — a node and its negation become reachable from each other, collapsing the polarity partition the assignment relies on.

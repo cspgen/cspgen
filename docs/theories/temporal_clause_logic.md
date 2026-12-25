@@ -31,11 +31,11 @@ Each temporal clause adds edges to the unrolled graph $G_T = (L_T, A_T)$ by the 
 | Unit assertion | $x(t)$ | $\neg x(t) \to x(t)$ |
 | Atemporal (same step) | $x(t) \to y(t)$ | $x(t) \to y(t)$ and $\neg y(t) \to \neg x(t)$ |
 
-**Graph size.** $\lvert L_T \rvert = 2n(T+1)$; Let $m_s$ / $u_s$ be the number of step-specific binary clauses / unit assertions and $m_0$ / $u_0$ the stepless counts (each stepless item expands to $T+1$ copies at construction time). Binary clauses contribute 2 edges each; unit assertions contribute 1 edge each. The full edge count is:
+**Graph size.** $\lvert L_T \rvert = 2n(T+1)$; Let $m_s$ / $u_s$ be the number of step-specific binary clauses / unit assertions and $m_0$ / $u_0$ the stepless counts (each stepless item expands to $T+1$ copies at construction time). Binary clauses contribute at most 2 edges each; unit assertions contribute at most 1 edge each (before `nx.DiGraph` deduplication of parallel edges from duplicate, equivalent, or degenerate clauses). The full edge count satisfies:
 
-$$\lvert A_T \rvert = 2m_s + 2(T+1)m_0 + u_s + (T+1)u_0$$
+$$\lvert A_T \rvert \le 2m_s + 2(T+1)m_0 + u_s + (T+1)u_0$$
 
-Tarjan SCC runs in $O(n(T+1) + m_s + (T+1)m_0 + u_s + (T+1)u_0)$, which is linear in the unrolled graph size. When all items are step-specific ($m_0 = 0, u_0 = 0$) this simplifies to $O(n(T+1) + m_s + u_s)$. The **node set** grows by a factor of $T+1$ relative to T3.1; step-specific edges ($2m_s + u_s$) do not grow with $T$, so the overall graph size factor is less than $T+1$ when $m_s + u_s > 0$.
+Tarjan SCC runs in $O(n(T+1) + m_s + (T+1)m_0 + u_s + (T+1)u_0)$, which is linear in the unrolled graph size. When all items are step-specific ($m_0 = 0, u_0 = 0$) this simplifies to $O(n(T+1) + m_s + u_s)$. The **node set** grows by a factor of $T+1$ relative to T3.1; step-specific edges (at most $2m_s + u_s$) do not grow with $T$, so the overall graph size factor is less than $T+1$ when $m_s + u_s > 0$.
 
 **Contrapositive symmetry is preserved.** The unrolling maps each binary temporal clause to two edges related by the contrapositive involution on time-stamped literals. $G_T$ is skew-symmetric: if a path $\ell_1(t_1) \to^* \ell_2(t_2)$ exists in $G_T$, a path $\overline{\ell_2(t_2)} \to^* \overline{\ell_1(t_1)}$ also exists. Structural consequence: any SCC of $G_T$ that spans multiple time steps must contain both forward-time edges (increasing $t$) and backward-time edges (decreasing $t$, from contrapositives of forward-time clauses or from explicit backward-time clauses in the specification). A purely forward-time path can never form a cycle on its own.
 
@@ -79,8 +79,8 @@ Authoring fields (`TemporalClauseLogicSpec` in `theories/temporal_clause_logic/s
 | `clauses` | `list[TemporalClause]` (`min_length=1`) | Non-empty list of temporal 2-SAT clauses (see below) |
 | `semantics` | `TemporalClauseLogicSemantics` (optional) | Operational semantics disambiguation: `horizon_steps_inclusive: True` ($0 \dots T$), `stepless_quantification: "forall_steps_0_to_horizon"`, `implication_direction: "ante_implies_cons"` (defaulted when omitted; validated fail-fast by `valid_state.validate_semantics`) |
 
-Certified fields (`CertifiedTemporalClauseLogicSpec` in `theories/temporal_clause_logic/spec_models.py`, schema `schemas/temporal_clause_logic/certified_puzzle_spec.json`; bare MacroDAG unit output validated by `TemporalClauseLogicUnitResult`) enforce strict mutual exclusion via `sat: StrictBool`:
-- **SAT (`sat=True`):** requires `Model`, `true_count`, and `sat_certificate` (`TemporalClauseLogicSatCertificate`: `{"type": "truth_assignment", "assignment": ...}`); `contradiction_var`, `contradiction_step`, `contradiction_scc`, `unsat_reason`, and `unsat_certificate` must be `None`.
+Certified fields (`CertifiedTemporalClauseLogicSpec` in `theories/temporal_clause_logic/spec_models.py`, schema `schemas/temporal_clause_logic/certified_puzzle_spec.json`, enforces strict mutual exclusion via `sat: StrictBool`; bare MacroDAG unit output validated by `TemporalClauseLogicUnitResult` omits `sat` and enforces mutual exclusion via certificate XOR between `sat_certificate` and `unsat_certificate`):
+- **SAT (`sat=True`):** requires `Model`, `true_count`, and `sat_certificate` (`TemporalClauseLogicSatCertificate`: `{"type": "truth_assignment", "assignment": ...}`); optional `uniqueness_by` (`str | None`, set to `"generator_admission"` by `solver.py`, which triggers forced-uniqueness checks in verifiers); `contradiction_var`, `contradiction_step`, `contradiction_scc`, `unsat_reason`, and `unsat_certificate` must be `None`.
 - **UNSAT (`sat=False`):** requires `contradiction_var`, `contradiction_step`, `contradiction_scc`, `unsat_reason: "contradiction"`, and `unsat_certificate` (`TemporalClauseLogicUnsatCertificate`), with exact maximal SCC verification via symbolic lazy-BFS `_compute_exact_scc` (without unrolling the horizon in Pydantic); `Model`, `true_count`, `uniqueness_by`, and `sat_certificate` must be `None`. Optional fields include `twin_path`, `name`, `n`, and `solver_agreement`.
 
 **Temporal clause schema.** Extends T3.1 clause types with an optional `"step"` field on each literal object:
@@ -113,7 +113,7 @@ Certified fields (`CertifiedTemporalClauseLogicSpec` in `theories/temporal_claus
 }
 ```
 
-The `"step"` field is an integer in $\{0, \ldots, T\}$ (non-bool) and is a property of each **literal object** (`ante`, `cons`, `literals[i]`, or `lit`) individually. **Explicit `"step": null` is rejected** (`ClauseLiteral._reject_explicit_null_step` and solver/verifier literal validators raise on `"step": null` — stepless literals must omit the `"step"` key altogether). Atemporal clauses (both literals at the same step) are valid; cross-step clauses connect different time steps. A clause where all literals omit `"step"` is treated as stepless: it expands to $T+1$ atemporal copies, one at each step $t \in \{0, \ldots, T\}$ (clause-level synchronous expansion). Binary stepless clauses contribute $2(T+1)$ edges each (matching the $2(T+1)m_0$ term in §2); stepless unit assertions contribute $T+1$ edges each (matching the $(T+1)u_0$ term in §2). Asymmetric binary clauses — where one literal specifies `"step"` and the other omits it — are a schema validation error and are rejected before graph construction. (Unit assertions have only one literal, which may independently specify `"step"` for a step-specific unit or omit `"step"` for a stepless unit).
+The `"step"` field is an integer in $\{0, \ldots, T\}$ (non-bool) and is a property of each **literal object** (`ante`, `cons`, `literals[i]`, or `lit`) individually. **Explicit `"step": null` is rejected** (`ClauseLiteral._reject_explicit_null_step` and `solver.py`/`verifier.py` literal validators raise `ValueError` on `"step": null`, while `prefilter.py`/`certifying_verifier.py` return `False` — stepless literals must omit the `"step"` key altogether; note the exported JSON schemas still emit `anyOf: [{"minimum": 0, "type": "integer"}, {"type": "null"}]`, so JSON-Schema-only validation does not catch explicit `"step": null`). Atemporal clauses (both literals at the same step) are valid; cross-step clauses connect different time steps. A clause where all literals omit `"step"` is treated as stepless: it expands to $T+1$ atemporal copies, one at each step $t \in \{0, \ldots, T\}$ (clause-level synchronous expansion). Binary stepless clauses contribute $2(T+1)$ edges each (matching the $2(T+1)m_0$ term in §2); stepless unit assertions contribute $T+1$ edges each (matching the $(T+1)u_0$ term in §2). Asymmetric binary clauses — where one literal specifies `"step"` and the other omits it — are a schema validation error and are rejected before graph construction. (Unit assertions have only one literal, which may independently specify `"step"` for a step-specific unit or omit `"step"` for a stepless unit).
 
 **Horizon constraint.** Keep $T \le 5$ for practical puzzle generation. At $T = 5$, $n = 5$: the unrolled graph has $2n(T+1) = 60$ literal nodes. The maximum edge count depends on the clause budget rule:
 
@@ -126,7 +126,7 @@ Generators should enforce $m_{\text{eff}} \le 60$ to guarantee that $G_T$ stays 
 
 ## 5. Unrolling and boundary cases
 
-**Unrolling is a graph construction, not a solver call.** The time-indexed implication graph $G_T$ is built by instantiating the clause set at each time step and applying the standard T3.1 edge encoding to time-stamped literals. No Z3, no BFS — the unrolled graph is a larger static 2-SAT instance, and Tarjan SCC is the only algorithm required.
+**Unrolling is a graph construction, not a solver call.** The time-indexed implication graph $G_T$ is built by instantiating the clause set at each time step and applying the standard T3.1 edge encoding to time-stamped literals. No Z3, no BFS in `solve()` — the unrolled graph is a larger static 2-SAT instance, and Tarjan SCC (plus condensation topological sort) is the only algorithm required for solving and assignment extraction. (Outside `solve()`, BFS/reachability is used by `make_twin()`, verifier uniqueness checks via `nx.has_path`, and the lazy SCC validator `_compute_exact_scc` via `_bfs_reachable`.)
 
 **Relationship to T3.1.** At $T = 0$: $G_T$ has $2n$ nodes and is identical to the T3.1 implication graph on $n$ propositions. T3.1 is the theoretical special case $T = 0$. Note: the spec schema (§4) constrains $T \ge 1$ — a T3.2 puzzle spec with $T = 0$ fails schema validation. This is a theoretical embedding, not an instantiable pipeline input.
 
@@ -134,7 +134,7 @@ Generators should enforce $m_{\text{eff}} \le 60$ to guarantee that $G_T$ stays 
 
 *Example:* Consider the cross-step chain $x(0) \to y(1) \to \neg x(2) \to \neg y(1) \to x(0)$. Adding contrapositive edges completes the 6-node SCC $\{x(0), \neg x(0), y(1), \neg y(1), x(2), \neg x(2)\}$. All three intra-step complementary pairs land in this single SCC, yielding valid certificates at step 0 ($C_{x(0)} = C_{\neg x(0)}$), step 1 ($C_{y(1)} = C_{\neg y(1)}$), and step 2 ($C_{x(2)} = C_{\neg x(2)}$). (Note: $x(0)$ and $\neg x(2)$ co-occurring in the SCC is not itself a certificate; the 2-SAT certificate contract requires $C_{z(t)} = C_{\neg z(t)}$ for the same variable and step.)
 
-**Unique model condition.** Inherited from T3.1, applied to all $n(T+1)$ time-stamped variables. Each $x(t)$ must be forced by the unrolled implication graph; free variables at any time step yield multiple satisfying assignments. At $T = 3$, $n = 4$: $n(T+1) = 16$ variables must each be forced — approximately $\Omega(n(T+1) \log(n(T+1)))$ clauses under random generation. Explicit forcing via directed temporal chains is more reliable.
+**Unique model condition.** Inherited from T3.1, applied to all $n(T+1)$ time-stamped variables. Each $x(t)$ must be forced by the unrolled implication graph; free variables at any time step yield multiple satisfying assignments. At $T = 3$, $n = 4$: $n(T+1) = 16$ variables must each be forced — approximately $\Omega(n(T+1) \log(n(T+1)))$ clauses under *planted* random generation (unplanted uniform random 2-SAT crosses its UNSAT threshold at $m = n(T+1)$). Explicit forcing via directed temporal chains (as used by `generators/temporal_clause_logic/backward_synthesizer.py`) is more reliable.
 
 **Boundary cases.**
 
@@ -159,7 +159,7 @@ Generators should enforce $m_{\text{eff}} \le 60$ to guarantee that $G_T$ stays 
 
 **Verification layers & cross-check engines:**
 - **Pattern 1 (`verifier.py`):** `verify(spec, name="spec", require_cert=False)` cross-checks primary NetworkX Tarjan SCC (`_nx_solve`) against pure-Python `solver_bf.solve_bf` (exhaustive bitmask truth-table enumeration up to `BF_CAP = 16` over `n * (horizon + 1)` variables, degrading gracefully to `INCONCLUSIVE` above `BF_CAP`), plus modality-gated checks on `Model`/`true_count`/`sat_certificate` and `contradiction_var`/`contradiction_step`/`contradiction_scc`/`unsat_certificate`.
-- **Pattern 2 (`certifying_verifier.py`):** Standalone `verify_candidate(spec) -> tuple[bool, str]` checks `Model` clause satisfaction on SAT and exact maximal Tarjan SCC closure on UNSAT in $O(|L_T| + |A_T|)$ without `pydantic` or `spec_models` (swept over `catalogs/temporal_clause_logic/canonical.json`).
+- **Pattern 2 (`certifying_verifier.py`):** Standalone `verify_candidate(spec) -> tuple[bool, str]` checks `Model` clause satisfaction on SAT and exact maximal Tarjan SCC closure on UNSAT in $O(|L_T| + |A_T|)$ without `pydantic` or `spec_models` (swept over `catalogs/temporal_clause_logic/canonical.json`); on SAT with `uniqueness_by == "generator_admission"`, both Pattern 1 and Pattern 2 additionally run `_check_forced_uniqueness` via `nx.has_path` in $O(|L_T|(|L_T| + |A_T|))$.
 - **Pattern 3 (`replay_validator.py`):** `replay_validator(spec, model)` validates `model["Model"]` against all expanded temporal clauses in pure Python (zero NetworkX or external solver dependencies).
 
 **Active T3.2 -> T1.1 MacroDAG interlock.** `u1:T3.2.True_count -> u2:T1.1.k` (`POPULATION_CAPACITY`, `configs/macro_dag/linear_t32_t11.json` -> `generated/macro_dag/linear_t32_t11_{sat,unsat}.json`).
@@ -171,7 +171,7 @@ Generators should enforce $m_{\text{eff}} \le 60$ to guarantee that $G_T$ stays 
 
 Any complex multi-clause contradictions beyond direct unit assertions are left to Tarjan SCC on $G_T$.
 
-**Invariant 2 note.** UNSAT detection: `nx.strongly_connected_components` on the unrolled graph $G_T$ (component membership only). SAT assignment extraction additionally requires `nx.condensation(G_T)` followed by `nx.topological_sort` to obtain $\text{ord}(C)$ for the APT rule — `nx.strongly_connected_components` alone returns components in arbitrary order and cannot be used directly for assignment. No Z3, no BFS. T3.2 satisfies Invariant 2 at Level 2 — the time-horizon unrolling is a graph construction step, not a solver call.
+**Invariant 2 note.** UNSAT detection: `nx.strongly_connected_components` on the unrolled graph $G_T$ (component membership only). SAT assignment extraction additionally requires `nx.condensation(G_T)` followed by `nx.topological_sort` to obtain $\text{ord}(C)$ for the APT rule — `nx.strongly_connected_components` alone returns components in arbitrary order and cannot be used directly for assignment. No Z3 anywhere in T3.2, and no BFS inside `solve()`. (Outside `solve()`, `make_twin()`, uniqueness verification via `nx.has_path`, and `spec_models.py`'s `_compute_exact_scc` use BFS.) T3.2 satisfies Invariant 2 at Level 2 — the time-horizon unrolling is a graph construction step, not a solver call.
 
 **Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py`:
 - Out-ports (UpperSnakeCase): `Model` (dict — time-indexed truth assignment, proposition -> list of bools indexed by time step), `True_count` (int — count of True time-stamped variables across all propositions and time steps; `formal_record_key: "true_count"`; `None` on UNSAT)
@@ -181,7 +181,7 @@ Any complex multi-clause contradictions beyond direct unit assertions are left t
 
 ## 7. Equivalence check
 
-Extends the T3.1 gate with a horizon check. For propositions with preserved canonical names (the standard extraction path):
+Extends the T3.1 gate with a horizon check. Unlike T3.1 (`bool | None`), T3.2 performs no variable-renaming permutation search and returns `False` (never `None`) whenever proposition-name sets or horizons differ. For propositions with preserved canonical names (the standard extraction path):
 
 1. **Proposition-set equality** — same proposition names.
 2. **Horizon equality** — `spec_orig["horizon"] == spec_extr["horizon"]`.
@@ -197,7 +197,7 @@ When $n(T+1) > 16$, exact truth-table evaluation is replaced by mutual 2-CNF cla
    - If exactly one specification is UNSAT, return `False`.
 
 2. **Mutual Entailment Check (for SAT instances):**
-   Two satisfiable 2-CNF formulas $\Phi_1$ and $\Phi_2$ are equivalent iff $\Phi_1 \models \Phi_2$ and $\Phi_2 \models \Phi_1$. Given the transitive reachability relation $R = \{ (u, v) \mid u \to^* v \text{ in } G_T \}$ computed via transitive closure:
+   Two satisfiable 2-CNF formulas $\Phi_1$ and $\Phi_2$ are equivalent iff $\Phi_1 \models \Phi_2$ and $\Phi_2 \models \Phi_1$. Given the strict transitive reachability relation $R = \{ (u, v) \mid u \to^+ v \text{ in } G_T \}$ computed via `nx.transitive_closure(..., reflexive=False)` (default; tautologies are handled explicitly via `u == _neg(v)`):
    - A unit clause $(u)$ is entailed by $R$ iff $(\overline{u}, u) \in R$ (i.e., $\overline{u}$ reaches $u$, forcing $u = \text{True}$).
    - A binary clause $(u \vee v)$ is entailed by $R$ iff:
 
@@ -271,6 +271,7 @@ def _clause_entailed(TC: nx.DiGraph, disj_clause: tuple[LitNode, ...]) -> bool:
         or TC.has_edge(_neg(v), v)
     )
 
+# Method on TemporalClauseLogicTheory (theories/temporal_clause_logic/solver.py)
 def equivalence_check(self, spec_orig: dict, spec_extr: dict) -> bool:
     if not _spec_valid(spec_orig) or not _spec_valid(spec_extr):
         return False

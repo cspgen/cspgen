@@ -91,7 +91,7 @@ def check_dag_equivalence(spec_orig: dict, spec_extr: dict) -> bool:
       2. Reduced edge-set equality after transitive reduction.
 
     Returns False (no exception) if either graph is cyclic - nx.transitive_reduction
-    raises NetworkXNotImplemented on non-DAG input, so the DAG guard is mandatory.
+    raises nx.NetworkXError on cyclic DiGraph input, so the DAG guard is mandatory.
     """
     if set(spec_orig["entities"]) != set(spec_extr["entities"]):
         return False

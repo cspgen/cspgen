@@ -37,7 +37,7 @@ $$\alpha(G) = \gamma(G) = |V| - \mu$$
 
 The maximum antichain $A^*$ is extracted from the minimum vertex cover of $B$ via Koenig's theorem: let $Z$ be the set of vertices in $B$ reachable by alternating paths from unmatched left nodes; the minimum vertex cover is $C = (V_L \setminus Z) \cup (V_R \cap Z)$; the maximum antichain is $A^* = V \setminus (\{u : u_L \in C\} \cup \{v : v_R \in C\})$. A minimum chain cover is then read from the matched pairs: each matched edge $(u_L, v_R) \in M$ links step $u$ directly before step $v$ in a chain. Concatenating matched edges via vertex identification - $((u_1)_L, (u_2)_R) \in M$, $((u_2)_L, (u_3)_R) \in M, \ldots$ - decomposes $V$ into $|V| - \mu$ vertex-disjoint chains $u_1 \prec u_2 \prec u_3 \prec \cdots$ in $G$.
 
-**Complexity.** $O(|V|(|V| + |E|))$ dominated by the transitive closure (`nx.transitive_closure(G)`), plus $O(\sqrt{|V|} \cdot |V|^2)$ for Hopcroft-Karp on $B$ (which has $O(|V|^2)$ edges). Total cost is polynomial. `nx.bipartite.maximum_matching(B)` computes $\mu$ directly; antichain extraction requires an alternating-path scan from unmatched left nodes - a standard $O(|V| + |F|)$ derivation, not a built-in NetworkX call.
+**Complexity.** Transitive closure (`nx.transitive_closure(G)`) runs in $O(|V|(|V| + |E|))$, and Hopcroft-Karp on $B$ (which has $|F| = O(|V|^2)$ edges) runs in $O(|F|\sqrt{|V|}) = O(|V|^{5/2})$; Hopcroft-Karp dominates on sparse DAGs ($|E| = o(|V|^{3/2})$), while transitive closure matches or dominates only for dense DAGs ($|E| = \Omega(|V|^{3/2})$). Total cost is polynomial. `nx.bipartite.maximum_matching(B, top_nodes=V_L)` computes $\mu$ directly - `top_nodes=V_L` is mandatory because every non-empty finite DAG has at least one source $s$ (leaving $s_R$ isolated) and one sink $t$ (leaving $t_L$ isolated), so $B$ is always disconnected and omitting `top_nodes` raises `nx.AmbiguousSolution`. Antichain extraction requires an alternating-path scan from unmatched left nodes - a standard $O(|V| + |F|)$ derivation, not a built-in NetworkX call.
 
 **SAT / UNSAT decision.**
 
@@ -94,7 +94,7 @@ The SAT twin sets `workers = alpha(G) + slack` (default `slack = 0`, generalized
 
 $$\forall\, i \ne j :\quad \text{no directed path from } v_i \text{ to } v_j \text{ or } v_j \text{ to } v_i \text{ exists in } G, \qquad |A^*| = \alpha(G) > K$$
 
-**Verification.** $O(|A^*|^2 (|V| + |E|))$: for each of the $\binom{|A^*|}{2}$ pairs $(v_i, v_j)$, confirm no directed path exists via BFS/DFS on $G$; confirm $|A^*| > K$. No solver call required - the certificate is self-contained. Both `spec_models.py` and the verifiers (`verifier.py`, `certifying_verifier.py`) validate general `len(members) > workers` to support multi-deficit UNSAT twins ($\delta \ge 1$).
+**Verification.** $O(|A^*|(|V| + |E|))$ in `spec_models.py` and `certifying_verifier.py`: run one DFS (`_reachable_from`) per member $m \in A^*$ and verify the reachable set does not intersect $A^*$; confirm $|A^*| > K$. (`verifier.py` instead precomputes `G_star = nx.transitive_closure(G)` in $O(|V|(|V| + |E|))$ and checks all $\binom{|A^*|}{2}$ pairs via $O(|A^*|^2)$ edge lookups.) No solver call required - the certificate is self-contained. Both `spec_models.py` and the verifiers (`verifier.py`, `certifying_verifier.py`) validate general `len(members) > workers` to support multi-deficit UNSAT twins ($\delta \ge 1$).
 
 **Relationship to T2.1 structural UNSAT.** The directed cycle certificate is the T2.1 UNSAT and is detected by the prefilter before the T2.2b solver runs. The T2.2b puzzle specifically targets the budget case: the DAG is structurally valid and a topological ordering exists, but $K$ workers cannot cover all steps simultaneously. A model that finds a valid ordering without checking the worker constraint has not solved the puzzle.
 
@@ -117,27 +117,27 @@ $\alpha(G) = 2$ (antichain $\{A, B\}$). Matching: the bipartite graph has edges 
 
 | Case | Algorithm | Certified outputs |
 |---|---|---|
-| SAT | `nx.transitive_closure` -> bipartite matching -> Dilworth chain decomposition + `nx.topological_sort` | `Antichain_size`, `Antichain_members`, `Chain_cover`, `ordering` |
-| UNSAT - budget | `nx.transitive_closure` -> bipartite matching -> alternating-path antichain extraction | `Antichain_size`, `Antichain_members`; `unsat_reason: "budget_exceeded"` |
-| UNSAT - structural | `nx.find_cycle` (prefilter catches before solver) | `cycle`; `unsat_reason: "cycle"` |
+| SAT | `nx.transitive_closure` -> bipartite matching -> Dilworth chain decomposition + `nx.topological_sort` | `Antichain_size`, `Antichain_members`, `Chain_cover`, `Order` |
+| UNSAT - budget | `nx.transitive_closure` -> bipartite matching -> alternating-path antichain extraction | `Antichain_size`, `Antichain_members`, `unsat_certificate: {"type": "antichain", "members": ..., "proof": ...}`; solver `formal_record` also includes `unsat_reason: "budget_exceeded"` |
+| UNSAT - structural | `nx.find_cycle` (prefilter catches before solver) | `unsat_certificate: {"type": "cycle", "cycle": ..., "proof": ...}`; solver `formal_record` also includes `unsat_reason: "cycle"` |
 
-`Antichain_size` and `Antichain_members` are emitted in both SAT and UNSAT-budget cases - the antichain is the key certified output regardless of outcome. `Chain_cover` and `ordering` are emitted only on SAT (a valid assignment confirming the schedule is feasible).
+`Antichain_size` and `Antichain_members` are emitted in both SAT and UNSAT-budget cases - the antichain is the key certified output regardless of outcome. `Chain_cover` and `Order` are emitted only on SAT (a valid assignment confirming the schedule is feasible). In `CertifiedParallelWorkflowCoverSpec` (`extra="forbid"`), `unsat_reason` is not a permitted field (only `ParallelWorkflowCoverUnitResult` and raw `formal_record` carry it), and `cycle` is always nested at `unsat_certificate["cycle"]`.
 
 **Invariant 2 note.** The solver is pure NetworkX: `nx.transitive_closure`, `nx.bipartite.maximum_matching`, `nx.topological_sort`, `nx.find_cycle`. No Z3, no BFS beyond standard graph traversal. T2.2b satisfies Invariant 2 at both Level 1 and Level 2.
 
 **Cliff interface, opt-in Gate 4, & greedy-trap synthesizer (`solver.py`, `backward_synthesizer.py`).** `ParallelWorkflowCoverTheory.has_scalar_bound()` returns `True`, `scalar_bound(spec) = spec["workers"]`, `trivial_sat_bound(spec)` computes $U_{\text{triv}}(G) = \min(|V| - H(G) + 1,\; w_{\text{greedy}}(G))$ via deterministic longest-chain peeling (`_greedy_chain_peeling`, using `nx.lexicographical_topological_sort` DP), and `trivial_unsat_bound(spec)` computes $L_{\text{triv}}(G) = \max(2, |\text{sources}(G)|, |\text{sinks}(G)|)$ if $\alpha(G) \ge 3$ else $1$. Opt-in Gate 4 enforces $\alpha(G) \le K_{\text{SAT}} < U_{\text{triv}}(G)$ and $L_{\text{triv}}(G) \le K_{\text{UNSAT}} < \alpha(G)$. `synthesize` and `synthesize_pair` accept `*, target_antichain_size: int | None = None, slack: int = 0, deficit: int = 1, check_nontriviality: bool = False`: defaults preserve legacy random-DAG / targeted behavior, while `slack > 0` or `check_nontriviality=True` uses planted multi-chain greedy-trap construction (`_build_multi_chain_trap_dag`, `_synthesize_core_targeted_nontrivial`) nesting width-2 trap pairs (`_TRAP_DEPTH_NODES`) with a universal source/sink bottleneck whenever $\alpha(G) \ge 3$.
 
 **Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py`:
-- Out-ports (UpperSnakeCase): `Antichain_size` (int), `Antichain_members` (list), `Chain_cover` (list), `Order` (list - the MacroDAG port name for the topological ordering; the solver's `formal_record` uses the lowercase key `ordering` internally)
+- Out-ports (UpperSnakeCase): `Antichain_size` (int), `Antichain_members` (list), `Chain_cover` (list), `Order` (list - topological ordering)
 - In-ports (snake_case): `workers` (int), `entities` (list), `dependencies` (list)
 
-**Active interlock edge (T2.2b -> T1.1).** The certified `Antichain_size` out-port feeds the downstream `bipartite_vertex_cover` unit. Dilworth's theorem can be proved constructively via reduction to Koenig matching on the comparability bipartite graph (Fulkerson 1956); passing `Antichain_size` from T2.2b to the capacity parameter `k` of T1.1 couples the two theories via this shared min-max duality framework, making `u1:T2.2b.Antichain_size -> u2:T1.1.k` a structurally grounded injection rather than an arbitrary parameter pass. This edge is the T2->T1 direction complement to the active T1->T2 edge `u1:T1.2.Min_solution_steps -> u2:T2.2a.deadline`. T1.1 is registered in `INTERLOCK_REGISTRY` with a `k` in-port; `Antichain_members` is a companion set port available for injection into `entities` if the downstream unit selects a subgraph.
+**Active inject contracts (including `T2.2b -> T1.1`).** The certified `Antichain_size` out-port feeds downstream `bipartite_vertex_cover` units across 4 `configs/macro_dag/` configs (`antichain_cover_t22b_t11_t12_synth.json`, `chain4_t31_t22b_t11_t12b.json`, `diamond_t22b_t11_t21_t22a.json`, `fan_out_t22b_t11_t12b.json`). Dilworth's theorem can be proved constructively via reduction to Koenig matching on the comparability bipartite graph (Fulkerson 1956); passing `Antichain_size` from `T2.2b` to the vertex-cover budget parameter `k` of `T1.1` (typed with `Dimension.SPATIAL_CAPACITY`) couples the two theories via this shared min-max duality framework, making `T2.2b.Antichain_size -> T1.1.k` a structurally grounded injection rather than an arbitrary parameter pass. This direction complements T1->T2 inject contracts such as `T1.2.Min_solution_steps -> T2.2a.deadline` (`budget_t12_t22a.json`, `linear_min_t12_t22a.json`). `Antichain_members` is a companion `ENTITY_SET` port actively injected into `entities` of `T2.1` (`diamond_t22b_t11_t21_t22a.json`) and `T2.2a` (`hourglass_t31_t11_t22b_t22a_t12b.json`); it cannot target `T1.1`, which uses `vertices` (and `_inject_entity_set` in `theories/interlock.py` supports only `entities` and `objects`).
 
 ---
 
 ## 7. Equivalence check
 
-Extends the T2.1 gate (entity-set equality + edge-set equality after transitive reduction - see [`step_precedence` §4](step_precedence.md)) with one additional scalar check:
+Extends the T2.1 equivalence check (entity-set equality + edge-set equality after transitive reduction - see [`step_precedence` §7](step_precedence.md)) with one additional scalar check:
 
 1. **Entity-set equality** - same step names. (T2.1)
 2. **Edge-set equality after transitive reduction** - same partial order. (T2.1)
@@ -146,20 +146,37 @@ Extends the T2.1 gate (entity-set equality + edge-set equality after transitive 
 No solver in the gate - all three checks are structural or scalar comparisons. A spec passing checks 1-2 but failing 3 defines a different resource allocation problem: same topology, different capacity constraint.
 
 ```python
+def _spec_valid(spec: object) -> bool:
+    """Return True iff spec passes schema validation, has no self-loops, and is a DAG."""
+    try:
+        if not isinstance(spec, dict):
+            return False
+        _validate_spec_schema(spec)
+        for u, v in spec["dependencies"]:
+            if u == v:
+                return False
+        G = build_dependency_graph(spec)
+        return nx.is_directed_acyclic_graph(G)
+    except (TypeError, KeyError, ValueError):
+        return False
+
+
 def equivalence_check(spec_orig: dict, spec_extr: dict) -> bool:
+    """Entity-set, transitively reduced edge-set, and worker budget equality check."""
+    if not _spec_valid(spec_orig) or not _spec_valid(spec_extr):
+        return False
     if set(spec_orig["entities"]) != set(spec_extr["entities"]):
         return False
     G_orig = build_dependency_graph(spec_orig)
     G_extr = build_dependency_graph(spec_extr)
-    # Guard: nx.transitive_reduction raises NetworkXNotImplemented on cyclic input.
-    if not (nx.is_directed_acyclic_graph(G_orig) and nx.is_directed_acyclic_graph(G_extr)):
-        return False
-    G_orig_red = nx.transitive_reduction(G_orig)
-    G_extr_red = nx.transitive_reduction(G_extr)
-    if set(G_orig_red.edges()) != set(G_extr_red.edges()):
+    if set(nx.transitive_reduction(G_orig).edges()) != set(
+        nx.transitive_reduction(G_extr).edges()
+    ):
         return False
     return spec_orig["workers"] == spec_extr["workers"]
 ```
+
+Note: `_spec_valid`'s DAG guard prevents `nx.transitive_reduction` from raising `nx.NetworkXError` on cyclic `DiGraph` inputs.
 
 **Why check 3 is not absorbed by the graph gate.** Two specs with identical DAG structure but different worker budgets have the same $\alpha(G)$ but different SAT/UNSAT outcomes. They are distinct puzzles. The equivalence check must reject them even though they share the same topology.
 
