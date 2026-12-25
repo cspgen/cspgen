@@ -2,21 +2,21 @@
 
 Mathematical object, theorems, solver contracts, and pipeline integration for the `weighted_exclusion` theory.
 
-For the base exclusion model (conflict graph definition, Koenig's theorem, bipartiteness requirement) see [`bipartite_vertex_cover` §1–§2](bipartite_vertex_cover.md). For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md). For pipeline architecture see [Architecture](../architecture.md).
+For the base exclusion model (conflict graph definition, Koenig's theorem, bipartiteness requirement) see [`bipartite_vertex_cover` §1–§2](bipartite_vertex_cover.md#2-conflict-graph). For implementation steps see [Theory Guide](../guides/theory_implementation_guide.md), [Spec Model Guide](../guides/spec_model_guide.md), [Verifier Patterns Guide](../guides/verifier_patterns_guide.md), and [MacroDAG Guide](../guides/macro_dag_guide.md). For canonical terminology see [Glossary](../glossary.md). For exported JSON schemas see `schemas/weighted_exclusion/`. For pipeline architecture see [Architecture](../architecture.md).
 
 ---
 
 ## 1. Model
 
-A set of **entities** $V$ with per-entity **weights** $w : V \to \mathbb{R}^+$ and a set of **conflict pairs** $E$ are given alongside a **weight budget** $W \ge 0$. A **weighted vertex cover** is a set $C \subseteq V$ such that every conflict pair has at least one member in $C$; the cover's **total weight** is $\sum_{v \in C} w(v)$. The puzzle asks: does a weighted vertex cover of total weight $\le W$ exist? The **UNSAT twin** sets $W$ below the minimum achievable cover weight — proved infeasible by the Max-Flow Min-Cut dual.
+A set of **entities** $V$ with per-entity **weights** $w : V \to \mathbb{R}^+$ and a set of **conflict pairs** $E$ are given alongside a **weight budget** $W \ge 0$. A **weighted vertex cover** is a set $C \subseteq V$ such that every conflict pair has at least one member in $C$; the cover's **total weight** is $\sum_{v \in C} w(v)$. The puzzle asks: does a weighted vertex cover of total weight $\le W$ exist? A SAT/UNSAT [twin pair](../glossary.md) pairs two specs sharing the same weighted conflict graph $G_w$ whose budgets sit on opposite sides of $\tau_w(G)$, while a structural **prefilter** checks bipartiteness and computes the minimum cut before downstream solving. The **UNSAT twin** sets $W$ below the minimum achievable cover weight — proved infeasible by the Max-Flow Min-Cut dual.
 
-This is the Level 2 composite of T1.1 (`bipartite_vertex_cover`). The structural layer is Koenig matching with per-node weights; the operational overlay is a minimum-weight vertex cover computed via Min-Cut on an $s$–$t$ flow network (LP duality on the totally unimodular bipartite incidence matrix).
+This is the [Level 2](../glossary.md) composite of [`bipartite_vertex_cover`](bipartite_vertex_cover.md#1-model) (T1.1). The structural layer is Koenig matching with per-node weights; the operational overlay is a minimum-weight vertex cover computed via Min-Cut on an $s$–$t$ flow network (LP duality on the totally unimodular bipartite incidence matrix).
 
 ---
 
 ## 2. Weighted conflict graph and Min-Cut dual
 
-**Definition.** The **weighted conflict graph** $G_w = (V, E, w)$ is the bipartite conflict graph $G = (V, E)$ from T1.1 with a positive real weight $w(v)$ assigned to each vertex $v \in V$.
+**Definition.** The **weighted conflict graph** $G_w = (V, E, w)$ is the bipartite conflict graph $G = (V, E)$ from [`bipartite_vertex_cover` §2](bipartite_vertex_cover.md#2-conflict-graph) with a positive real weight $w(v)$ assigned to each vertex $v \in V$.
 
 **Minimum weighted vertex cover $\tau_w(G)$.**
 
@@ -48,7 +48,7 @@ The minimum $s$–$t$ cut in $N$ equals $\tau_w(G)$. The cut partition $(S, T)$ 
 
 ## 3. Notation
 
-Conflict graph notation ($G$, $n$, $\tau(G)$, $\nu(G)$, `is_bipartite`) is defined in [`bipartite_vertex_cover` §3](bipartite_vertex_cover.md). Additional symbols:
+Conflict graph notation ($G$, $n$, $\tau(G)$, $\nu(G)$, `nx.is_bipartite(G)`) is defined in [`bipartite_vertex_cover` §3](bipartite_vertex_cover.md#3-notation). Additional symbols:
 
 | Symbol | Definition |
 |---|---|
@@ -58,7 +58,7 @@ Conflict graph notation ($G$, $n$, $\tau(G)$, $\nu(G)$, `is_bipartite`) is defin
 | $N$ | Flow network derived from $G_w$: source $s$, sink $t$, capacity-weighted edges |
 | $\text{Cut\_weight}$ | Certified output: $\tau_w(G)$ (the min-cut value) |
 | $(S, T)$ | Min-cut partition of $N$; encodes the minimum weighted cover |
-| SAT twin | $W = \tau_w(G) + s$ ($s \ge 0$, canonical $s = 0$); a weighted cover within budget exists |
+| SAT twin | $W = \tau_w(G) + \sigma$ ($\sigma \ge 0$, canonical $\sigma = 0$); a weighted cover within budget exists |
 | UNSAT twin | $W = \tau_w(G) - \delta < \tau_w(G)$ via `make_twin(spec, *, deficit=1.0)` for finite numeric $\delta > 0$ satisfying $0 \le \tau_w(G) - \delta < \tau_w(G)$ (canonical form for integer weights with $\tau_w(G) \ge 1$ uses $\delta = 1.0$, $W = \tau_w(G) - 1$); when $E = \emptyset$, $\tau_w(G) = 0$ and no UNSAT twin exists (any $W < 0$ violates $W \ge 0$) |
 
 ---
@@ -78,11 +78,11 @@ Authoring fields (`WeightedExclusionSpec` in `theories/weighted_exclusion/spec_m
 | `budget` | `NonNegFloat` (`>= 0`) | Finite weight budget $W \ge 0$ (`bool` and `NaN`/`Inf` excluded); SAT iff $\tau_w(G) \le W$ |
 | `semantics` | `WeightedExclusionSemantics` (optional) | Operational semantics disambiguation: `budget_inclusive: True`, `conflicts_undirected: True`, `cover_requirement: "at_least_one_endpoint_per_conflict"` (defaulted when omitted; validated fail-fast by `valid_state.validate_semantics`) |
 
-Certified fields (`CertifiedWeightedExclusionSpec` in `theories/weighted_exclusion/spec_models.py`, schema `schemas/weighted_exclusion/certified_puzzle_spec.json`; bare MacroDAG unit output validated by `WeightedExclusionUnitResult`) enforce single-verdict mutual exclusivity via `sat: StrictBool`, with `bipartition` and `flow_dict` required on both SAT and UNSAT branches:
+Certified fields (`CertifiedWeightedExclusionSpec` in `theories/weighted_exclusion/spec_models.py`, schema `schemas/weighted_exclusion/certified_puzzle_spec.json`; bare [MacroDAG](../glossary.md) unit output validated by `WeightedExclusionUnitResult`) enforce single-verdict mutual exclusivity via `sat: StrictBool`, with `bipartition` and `flow_dict` required on both SAT and UNSAT branches:
 - **SAT (`sat=True`):** requires `cut_weight`, `cover`, `bipartition`, `flow_dict`, and `sat_certificate` (`WeightedExclusionSatCertificate`: `{"type": "min_cover", "cover": [...], "cover_weight": ..., "proof": ...}`); `cut_partition` and `unsat_certificate` are `None`. Strong duality (`|f*| == cover_weight == cut_weight <= budget`) certifies exact optimality in $O(|V| + |E|)$.
 - **UNSAT (`sat=False`):** requires `cut_weight > budget`, `bipartition`, `cut_partition`, `flow_dict`, and `unsat_certificate` (`MinCutUnsatCertificate`, `type: "min_cut"`); `cover` and `sat_certificate` are `None`. Optional fields include `twin_path`, `n`, `solver_agreement`, and `name`.
 
-**Why `budget` not `capacity`.** T1.1 uses `k` (and T1.2 uses `capacity`) for the integer count budget $K$. T1.2b uses `budget` for the real-valued weight threshold $W$. The field name change signals the shift from cardinality to metric — both are in-ports on the same axis, but they are type-incompatible (`int` vs. `float`) and semantically distinct.
+**Why `budget` not `capacity`.** [T1.1](bipartite_vertex_cover.md#4-spec-fields-theory-specific) uses `k` (and [T1.2](pair_exclusion.md#4-spec-fields-theory-specific) uses `capacity`) for the integer count budget $K$. T1.2b uses `budget` for the real-valued weight threshold $W$. The field name change signals the shift from cardinality to metric — both are in-ports on the same axis, but they are type-incompatible (`int` vs. `float`) and semantically distinct.
 
 The SAT twin sets `budget = tau_w(G) + slack` (default `slack = 0.0`). The UNSAT twin via `make_twin(spec, *, deficit=1.0)` sets `budget = tau_w(G) - deficit` for any finite positive `deficit <= tau_w(G)` satisfying strict IEEE-754 inequality `cut_weight - deficit < cut_weight` (canonical integer-weight twin: `deficit = 1.0`, `budget = tau_w(G) - 1`); when $E = \emptyset$, $\tau_w(G) = 0$ and no UNSAT twin exists. Both `spec_models.py` and the verifiers (`verifier.py`, `certifying_verifier.py`) enforce general `budget < cut_weight`.
 
@@ -92,19 +92,19 @@ The SAT twin sets `budget = tau_w(G) + slack` (default `slack = 0.0`). The UNSAT
 
 **Condition.** $\tau_w(G) > W$.
 
-**Precondition.** $G$ is bipartite (established by the bipartiteness prefilter, §6). The bipartition $V_L / V_R$ is required to construct $N$; without it the flow network is undefined and the equality min-cut$(N) = \tau_w(G)$ does not hold.
+**Precondition.** $G$ is bipartite (established by the bipartiteness prefilter, [§6](#6-solver-contract)). The bipartition $V_L / V_R$ is required to construct $N$; without it the flow network is undefined and the equality min-cut$(N) = \tau_w(G)$ does not hold.
 
 **Certificate.** The min-cut partition $(S, T)$ in $N$ with cut weight $= \tau_w(G) > W$. The cut encodes the minimum weighted cover $C^*$:
 
 $$C^* = \{u \in V_L \mid u \in T\} \cup \{v \in V_R \mid v \in S\}$$
 
-**Bipartition recovery.** A disconnected bipartite graph has $2^k$ valid 2-colorings ($k$ = number of components). The verifier must use the same bipartition $(V_L, V_R)$ as the solver. Extract from the certified `bipartition` output (§6) — do not infer from $f^*$ key enumeration and do not re-run 2-coloring. Inference from $f^*$ is unsafe: the certified `flow_dict` strips the `s`/`t` sentinel rows and columns (storing only entity-to-entity edges $u \to v$ with $u \in V_L$, $v \in V_R$), and zero-flow edges or isolated vertices may be absent in a sparse representation, so `bipartition` cannot be recovered reliably from `flow_dict` keys. An independently re-run coloring may invert any component's partition, causing the cover extraction rule above to select wrong vertices.
+**Bipartition recovery.** A disconnected bipartite graph has $2^k$ valid 2-colorings ($k$ = number of components). The verifier must use the same bipartition $(V_L, V_R)$ as the solver. Extract from the certified `bipartition` output ([§6](#6-solver-contract)) — do not infer from $f^*$ key enumeration and do not re-run 2-coloring. Inference from $f^*$ is unsafe: the certified `flow_dict` strips the `s`/`t` sentinel rows and columns (storing only entity-to-entity edges $u \to v$ with $u \in V_L$, $v \in V_R$), and zero-flow edges or isolated vertices may be absent in a sparse representation, so `bipartition` cannot be recovered reliably from `flow_dict` keys. An independently re-run coloring may invert any component's partition, causing the cover extraction rule above to select wrong vertices.
 
-**Flow dict completeness.** While raw NetworkX `nx.maximum_flow` returns a complete flow dictionary including `s`, `t`, and zero-flow edges, `solver.py` strips the `s`/`t` sentinel rows and columns via `_strip_flow_sentinels` before emitting the certified `flow_dict`. Verifiers validate the entity-to-entity `flow_dict` directly against `conflicts` and `bipartition` without reconstructing `s`/`t` rows, treating absent `(u, v)` entries as $f^*(u, v) = 0$ in step (c) below.
+**Flow dict completeness.** While raw NetworkX `nx.maximum_flow` returns a complete flow dictionary including `s`, `t`, and zero-flow edges, the solver strips the `s`/`t` sentinel rows and columns before emitting the certified `flow_dict` (`theories/weighted_exclusion/solver.py:_strip_flow_sentinels`). Verifiers validate the entity-to-entity `flow_dict` directly against `conflicts` and `bipartition` without reconstructing `s`/`t` rows, treating absent `(u, v)` entries as $f^*(u, v) = 0$ in step (c) below.
 
-**Verification.** The certificate is the 4-tuple: `bipartition` $(V_L, V_R)$, the cut partition $(S \setminus \{s\}, T \setminus \{t\})$ with `cut_weight` (note the `Cut_weight` out-port is `None` on UNSAT), the stripped entity-to-entity co-certificate flow dictionary $f^*$, and $|f^*| = \text{cut\_weight}$. Steps: (a) $O(\lvert V \rvert + \lvert E \rvert)$: validate `bipartition` — confirm $V_L \cap V_R = \emptyset$ and $V_L \cup V_R = V$ ($O(\lvert V \rvert)$); for every conflict pair $(u, v) \in E$, confirm exactly one endpoint is in $V_L$ and the other in $V_R$ ($O(\lvert E \rvert)$); (b) $O(\lvert V \rvert + \lvert E \rvert)$: construct $C^*$ from the validated `bipartition` and `cut_partition` via the extraction rule above ($O(\lvert V \rvert)$); confirm $C^*$ is a valid cover (hash-set membership per conflict edge, $O(\lvert E \rvert)$); compute $\sum_{v \in C^*} w(v)$ and confirm it equals $\text{Cut\_weight}$ — this establishes $\text{cap}(S, T) = \text{Cut\_weight}$; (c) $O(\lvert E(N) \rvert + \lvert V(N) \rvert)$: verify every declared entry in the stripped `flow_dict` maps a crossing conflict edge $u \to v$ ($u \in V_L, v \in V_R$) with $f^*(u, v) \ge 0$; verify vertex capacities $\text{out}_u = \sum_v f^*(u, v) \le w(u)$ for $u \in V_L$ and $\text{in}_v = \sum_u f^*(u, v) \le w(v)$ for $v \in V_R$ (equivalently conserving implicit $s \to u$ and $v \to t$ flows); confirm $|f^*| = \sum_{u \in V_L} \text{out}_u = \text{cut\_weight} > W$. Soundness: step (b) establishes $\text{cap}(S, T) = \text{Cut\_weight}$, so $\tau_w(G) \le \text{Cut\_weight}$ (any valid cut is an upper bound on $\tau_w(G)$); step (c) establishes $f^*$ is a feasible flow with $|f^*| = \text{Cut\_weight}$; by weak duality, $|f^*| \le \text{min-cut}(N) = \tau_w(G)$ (the equality from §2). Together: $\tau_w(G) \le \text{Cut\_weight} = |f^*| \le \tau_w(G)$, forcing $\tau_w(G) = \text{Cut\_weight} > W$. The structural correspondence from §2 is cited once; no solver re-run required.
+**Verification.** The certificate is the 4-tuple: `bipartition` $(V_L, V_R)$, the cut partition $(S \setminus \{s\}, T \setminus \{t\})$ with `cut_weight` (note the `Cut_weight` out-port is `None` on UNSAT), the stripped entity-to-entity co-certificate flow dictionary $f^*$, and $|f^*| = \text{cut\_weight}$. Steps: (a) $O(\lvert V \rvert + \lvert E \rvert)$: validate `bipartition` — confirm $V_L \cap V_R = \emptyset$ and $V_L \cup V_R = V$ ($O(\lvert V \rvert)$); for every conflict pair $(u, v) \in E$, confirm exactly one endpoint is in $V_L$ and the other in $V_R$ ($O(\lvert E \rvert)$); (b) $O(\lvert V \rvert + \lvert E \rvert)$: construct $C^*$ from the validated `bipartition` and `cut_partition` via the extraction rule above ($O(\lvert V \rvert)$); confirm $C^*$ is a valid cover (hash-set membership per conflict edge, $O(\lvert E \rvert)$); compute $\sum_{v \in C^*} w(v)$ and confirm it equals $\text{Cut\_weight}$ — this establishes $\text{cap}(S, T) = \text{Cut\_weight}$; (c) $O(\lvert E(N) \rvert + \lvert V(N) \rvert)$: verify every declared entry in the stripped `flow_dict` maps a crossing conflict edge $u \to v$ ($u \in V_L, v \in V_R$) with $f^*(u, v) \ge 0$; verify vertex capacities $\text{out}_u = \sum_v f^*(u, v) \le w(u)$ for $u \in V_L$ and $\text{in}_v = \sum_u f^*(u, v) \le w(v)$ for $v \in V_R$ (equivalently conserving implicit $s \to u$ and $v \to t$ flows); confirm $|f^*| = \sum_{u \in V_L} \text{out}_u = \text{cut\_weight} > W$. Soundness: step (b) establishes $\text{cap}(S, T) = \text{Cut\_weight}$, so $\tau_w(G) \le \text{Cut\_weight}$ (any valid cut is an upper bound on $\tau_w(G)$); step (c) establishes $f^*$ is a feasible flow with $|f^*| = \text{Cut\_weight}$; by weak duality, $|f^*| \le \text{min-cut}(N) = \tau_w(G)$ (the equality from [§2](#2-weighted-conflict-graph-and-min-cut-dual)). Together: $\tau_w(G) \le \text{Cut\_weight} = |f^*| \le \tau_w(G)$, forcing $\tau_w(G) = \text{Cut\_weight} > W$. The structural correspondence from [§2](#2-weighted-conflict-graph-and-min-cut-dual) is cited once; no solver re-run required.
 
-**Relationship to T1.1 UNSAT.** T1.1 proves infeasibility via a maximum matching of size $\tau(G) \ge K+1$ (cardinality argument). T1.2b proves it via a minimum cut of weight $> W$ (metric argument). Koenig's theorem is a special case of the Max-Flow Min-Cut duality applied to unit-capacity bipartite matching networks; T1.2b is the general-capacity instance of the same network flow LP duality. $(S, T)$ denotes the cut partition here — $S$ is the source-side node set of $N$ (includes $s$, some vertices of $V$), distinct from the minimum cover $C^* \subseteq V$ derived from it.
+**Relationship to T1.1 UNSAT.** [T1.1](bipartite_vertex_cover.md#5-koenigs-theorem-and-structural-properties) proves infeasibility via a maximum matching of size $\tau(G) \ge K+1$ (cardinality argument). T1.2b proves it via a minimum cut of weight $> W$ (metric argument). Koenig's theorem is a special case of the Max-Flow Min-Cut duality applied to unit-capacity bipartite matching networks; T1.2b is the general-capacity instance of the same network flow LP duality. $(S, T)$ denotes the cut partition here — $S$ is the source-side node set of $N$ (includes $s$, some vertices of $V$), distinct from the minimum cover $C^* \subseteq V$ derived from it.
 
 **Boundary cases.**
 
@@ -112,7 +112,7 @@ $$C^* = \{u \in V_L \mid u \in T\} \cup \{v \in V_R \mid v \in S\}$$
 |---|---|
 | All weights equal 1 | $\tau_w(G) = \tau(G)$; reduces to T1.1; both certify the same value. Conversion directions: (1) T1.2b (cut + $f^*$ dict) $\to$ T1.1 matching: $O(\lvert E \rvert)$ — for an *integral* optimal flow $f^*$ (not enforced by `spec_models.py`/`certifying_verifier.py` — e.g., $f^* \equiv 0.5$ on $C_4$ with $w \equiv 1$ has zero unit-flow edges), scan $f^*$ for unit-flow edges; (2) T1.1 matching $M^*$ $\to$ T1.2b full certificate 4-tuple: $O(\lvert V \rvert + \lvert E \rvert)$ — routing $M^*$ through $N$ gives $f^*$ in $O(\lvert M^* \rvert)$, but the cut partition $(S, T)$ requires BFS from unmatched $V_L$ nodes in the residual graph; (3) T1.2b cut-only (no $f^*$) $\to$ T1.1 matching: requires max-flow re-run $O(\lvert E \rvert \sqrt{\lvert V \rvert})$ |
 | Single conflict pair, $W < \min(w(u), w(v))$ | Either endpoint alone covers; UNSAT only if both endpoint weights exceed $W$ |
-| $E = \emptyset$ | $\tau_w(G) = 0$; trivially SAT at any $W \ge 0$; no UNSAT twin ($W = -\delta < 0$ is ill-formed; boundary excluded, mirroring T1.1 §5) |
+| $E = \emptyset$ | $\tau_w(G) = 0$; trivially SAT at any $W \ge 0$; no UNSAT twin ($W = -\delta < 0$ is ill-formed; boundary excluded, mirroring [`bipartite_vertex_cover` §5](bipartite_vertex_cover.md#5-koenigs-theorem-and-structural-properties)) |
 
 ---
 
@@ -124,9 +124,9 @@ $$C^* = \{u \in V_L \mid u \in T\} \cup \{v \in V_R \mid v \in S\}$$
 | UNSAT ($\tau_w(G) > W$) | `nx.minimum_cut(N, s, t)` (returns `(cut_value, (S, T))`) and `nx.maximum_flow(N, s, t)` (returns `flow_dict`) on flow network $N$ | `cut_weight` (float — $\tau_w(G)$), `Cut_weight: None` (UNSAT out-port sentinel), `cover: None`, `bipartition` (`[V_L, V_R]`), `flow_dict` (entity-to-entity max-flow dict with `s`/`t` stripped), `sat_certificate: None`, `unsat_certificate` (`type: "min_cut"`, `cut_weight`, `bipartition`, `cut_partition: [S\{s}, T\{t}]`, `flow_dict`, `proof`, `argument`) |
 
 **Verification layers & cross-check engines:**
-- **Pattern 1 (`verifier.py`):** `verify(spec, name="spec", require_cert=False)` cross-checks primary NetworkX MFMC (`WeightedExclusionTheory.solve`) against pure-Python `solver_bf.solve_bf` (exhaustive $2^n$ subset enumeration, `BF_CAP = 15`, degrading gracefully to `INCONCLUSIVE` when $n > 15$), plus modality-gated certificate checks on `cover`, `bipartition`, `flow_dict`, and `unsat_certificate`.
-- **Pattern 2 (`certifying_verifier.py`):** Standalone `verify_candidate(spec) -> tuple[bool, str]` checks bipartition, conflict crossing, cover/cut validity, capacity/flow conservation, and strong duality $|f^*| = \text{cut\_weight}$ in $O(|V| + |E|)$ without `pydantic`, `spec_models`, or solver calls (swept over `catalogs/weighted_exclusion/canonical.json`).
-- **Pattern 3 (`replay_validator.py`):** `validate_witness(spec, model)` validates `model["cover"]` feasibility (`sum(weights[v]) <= budget` and edge coverage) in pure Python.
+- **[Pattern 1](../guides/verifier_patterns_guide.md#pattern-1-multi-solver-consensus-verifierpy) (`verifier.py`):** `verify(spec, name="spec", require_cert=False)` cross-checks primary NetworkX MFMC (`WeightedExclusionTheory.solve`) against pure-Python `solver_bf.solve_bf` (exhaustive $2^n$ subset enumeration, `BF_CAP = 15`, degrading gracefully to `INCONCLUSIVE` when $n > 15$), plus modality-gated certificate checks on `cover`, `bipartition`, `flow_dict`, and `unsat_certificate`.
+- **[Pattern 2](../guides/verifier_patterns_guide.md#pattern-2-linear-certifying-verification-certifying_verifierpy) (`certifying_verifier.py`):** Standalone `verify_candidate(spec) -> tuple[bool, str]` checks bipartition, conflict crossing, cover/cut validity, capacity/flow conservation, and strong duality $|f^*| = \text{cut\_weight}$ in $O(|V| + |E|)$ without `pydantic`, `spec_models`, or solver calls (swept over `catalogs/weighted_exclusion/canonical.json`).
+- **[Pattern 3](../guides/verifier_patterns_guide.md#pattern-3-solver-replay-validation-replay_validatorpy) (`replay_validator.py`):** `validate_witness(spec, model)` validates `model["cover"]` feasibility (`sum(weights[v]) <= budget` and edge coverage) in pure Python.
 
 **Prefilter — bipartiteness check and partition extraction.** Use `nx.bipartite.color(G)`, which checks bipartiteness and returns the 2-coloring in one pass ($O(\lvert V \rvert + \lvert E \rvert)$); derive $(V_L, V_R)$ from the coloring dict directly. Do not use `nx.bipartite.sets(G)` — it raises `AmbiguousSolution` on disconnected graphs. Do not use `nx.is_bipartite(G)` alone — it provides no partition, requiring a separate coloring call.
 
@@ -134,24 +134,24 @@ $$C^* = \{u \in V_L \mid u \in T\} \cup \{v \in V_R \mid v \in S\}$$
 
 **Cover uniqueness.** When multiple minimum cuts exist, `nx.minimum_cut` returns one implementation-determined cut; the resulting cover $C^*$ may differ across NetworkX versions. The certified `cover` is a valid minimum-weight cover, not necessarily unique.
 
-**Invariant 2 note.** `nx.minimum_cut` and `nx.maximum_flow` (both run on both SAT and UNSAT branches for non-empty conflict graphs) are pure NetworkX. T1.2b satisfies Invariant 2 at Level 2 — no Z3, no external solver. Unlike `pair_exclusion` (T1.2), the operational layer here is a polynomial network flow, not a state-space search.
+**[Invariant 2](#8-admission-invariants) note.** `nx.minimum_cut` and `nx.maximum_flow` (both run on both SAT and UNSAT branches for non-empty conflict graphs) are pure NetworkX. T1.2b satisfies Invariant 2 at Level 2 — no Z3, no external solver. Unlike [`pair_exclusion`](pair_exclusion.md#1-model) (T1.2), the operational layer here is a polynomial network flow, not a state-space search.
 
-**Cliff interface & opt-in Gate 4 (`solver.py`, `backward_synthesizer.py`).** `WeightedExclusionTheory.has_scalar_bound()` returns `True`, `scalar_bound(spec) = float(spec["budget"])`, `trivial_sat_bound(spec)` computes the per-component 2-coloring upper cliff $U_{\text{triv}}(G_w) = \sum_{C \in \text{cc}(G)} \min(w(L_C), w(R_C))$ (isolated vertices contribute `0.0`), and `trivial_unsat_bound(spec)` computes the single-edge lower cliff $L_{\text{triv}}(G_w) = \max_{(u,v) \in E} \min(w(u), w(v))$ (raising `ValueError` on empty conflicts). Opt-in Gate 4 enforces $\tau_w(G) \le W_{\text{SAT}} < U_{\text{triv}}(G_w)$ and $L_{\text{triv}}(G_w) \le W_{\text{UNSAT}} < \tau_w(G)$. `backward_synthesizer.py` accepts `slack: float = 0.0`, `deficit: float = 1.0`, `check_nontriviality: bool = False` in `_synthesize_core`, `synthesize`, and `synthesize_pair`, filtering candidates via `_passes_nontrivial_window`.
+**[Cliff interface](../glossary.md) & opt-in [Gate 4](../glossary.md).** `WeightedExclusionTheory.has_scalar_bound()` returns `True`, `scalar_bound(spec) = float(spec["budget"])`, `trivial_sat_bound(spec)` computes the per-component 2-coloring upper cliff $U_{\text{triv}}(G_w) = \sum_{\Gamma \in \text{cc}(G)} \min(w(L_\Gamma), w(R_\Gamma))$ (isolated vertices contribute `0.0`), and `trivial_unsat_bound(spec)` computes the single-edge lower cliff $L_{\text{triv}}(G_w) = \max_{(u,v) \in E} \min(w(u), w(v))$ (raising `ValueError` on empty conflicts). Opt-in Gate 4 enforces $\tau_w(G) \le W_{\text{SAT}} < U_{\text{triv}}(G_w)$ and $L_{\text{triv}}(G_w) \le W_{\text{UNSAT}} < \tau_w(G)$. Synthesis accepts `slack: float = 0.0`, `deficit: float = 1.0`, and `check_nontriviality: bool = False`, filtering candidates to enforce the strict non-triviality window. *Implementation:* `theories/weighted_exclusion/solver.py` (`WeightedExclusionTheory`) and `generators/weighted_exclusion/backward_synthesizer.py` (`_passes_nontrivial_window`, `_synthesize_core`, `synthesize`, `synthesize_pair`).
 
-**Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py`:
+**Port naming (MacroDAG interface).** Following the port schema in `theories/interlock_registry.py` (see [MacroDAG slug syntax](../guides/macro_dag_guide.md#slug-format)):
 - Out-ports (UpperSnakeCase): `Cut_weight` (float — $\tau_w(G)$, the minimum weighted cover weight)
 - In-ports (snake_case): `entities` (list), `conflicts` (list), `weights` (dict), `budget` (float)
 
-**Active T1.1 -> T1.2b inject contract.** `T1.1.Vertex_cover_size -> T1.2b.budget` (`CARDINALITY -> SPATIAL_CAPACITY`, `int -> float` lossless injection, `causal_primitive: "CAPACITY_ALLOCATION"`). The upstream unweighted cover cardinality $\tau(G_1)$ supplies the downstream weight budget $W$ via `scale * tau + offset`. Canonical config: `configs/macro_dag/linear_t11_t12b.json` (generates `generated/macro_dag/linear_t11_t12b_{sat,unsat}.json`).
+**Active T1.1 -> T1.2b [inject contract](../glossary.md).** `T1.1.Vertex_cover_size -> T1.2b.budget` (`CARDINALITY -> SPATIAL_CAPACITY`, `int -> float` lossless injection, `causal_primitive: "CAPACITY_ALLOCATION"`). The upstream unweighted cover cardinality $\tau(G_1)$ supplies the downstream weight budget $W$ via `scale * tau + offset`. Canonical config: `configs/macro_dag/linear_t11_t12b.json` (generates `generated/macro_dag/linear_t11_t12b_{sat,unsat}.json`).
 
 ---
 
 ## 7. Equivalence check
 
-Extends the T1.1 gate with two additional checks:
+After prose rendering and LLM extraction, the [equivalence check](../glossary.md) verifies that the extracted spec (`spec_extr`) represents the same puzzle as the original spec (`spec_orig`), extending the [`bipartite_vertex_cover` §7](bipartite_vertex_cover.md#7-equivalence-check) gate with weight and budget checks (guarded by [P5](../guides/code_audit_criteria.md#project-specific-invariants) schema and bipartiteness validation in `theories/weighted_exclusion/solver.py:_spec_valid`):
 
-1. **Entity-set equality** — same entity names. (T1.1)
-2. **Named edge-set equality** — same conflict structure under the identity (name-preserving) bijection. (T1.1)
+1. **Entity-set equality** — same entity names ([`bipartite_vertex_cover` §7](bipartite_vertex_cover.md#7-equivalence-check)).
+2. **Named edge-set equality** — same conflict structure under the identity (name-preserving) bijection ([`bipartite_vertex_cover` §7](bipartite_vertex_cover.md#7-equivalence-check)).
 3. **Weight equality** — for every entity $v$, $w_\text{orig}(v) = w_\text{extr}(v)$.
 4. **Budget equality** — $W_\text{orig} = W_\text{extr}$.
 
@@ -182,3 +182,25 @@ def equivalence_check(spec_orig: dict, spec_extr: dict) -> bool:
 **Why checks 3–4 are not absorbed by the graph gate.** Two specs with identical bipartite structure but different weights or budget produce different $\tau_w(G)$ values and different SAT/UNSAT outcomes. They are distinct puzzles even if the unweighted graphs are isomorphic.
 
 **Note on `budget` comparison.** `budget` is an authored input `float` (derived from `nx.minimum_cut` in `make_twin` / `backward_synthesizer.py`). Exact `==` is correct when both sides parse the same serialised value (JSON round-trip preserves bit pattern). If either value is independently recomputed by the solver, use `math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)` — the `abs_tol` term is required when comparing `0.0` against a small non-zero floating-point residual (whereas `math.isclose(0.0, 0.0, rel_tol=1e-9, abs_tol=0.0)` returns `True`). The same idiom applies to weight comparisons in check 3.
+
+---
+
+## 8. Admission invariants
+
+The Core Suite defines four suite-wide mathematical [admission invariants](../glossary.md) (see [Design Rationale](../design_rationale.md#admission-criteria-and-distinctness-guard) and [`bipartite_vertex_cover` §8](bipartite_vertex_cover.md#8-admission-invariants)). `weighted_exclusion` satisfies all four.
+
+| Invariant | Requirement | `weighted_exclusion` |
+|---|---|---|
+| 1. Tractability | Polynomial | Polynomial-time max-flow / min-cut on $N$ (`nx.minimum_cut`, `nx.maximum_flow`) |
+| 2. Zero solver dependencies | Primary solver NetworkX only | Pure NetworkX (`nx.bipartite.color`, `nx.minimum_cut`, `nx.maximum_flow`); no Z3 or external solver (offline [Pattern 1](../guides/verifier_patterns_guide.md#pattern-1-multi-solver-consensus-verifierpy) `verifier.py` cross-checks against `solver_bf.py` up to `BF_CAP = 15`) |
+| 3. Compact UNSAT certificate | Local, structural, polynomial to verify | `bipartition`, cut partition $(S \setminus \{s\}, T \setminus \{t\})$, `cut_weight`, and stripped entity-to-entity flow $f^*$; verified in $O(\lvert V \rvert + \lvert E \rvert)$ |
+| 4. Isomorphism-based equivalence check | No solver in equivalence check | Named entity/edge-set equality plus floating-point weight and budget comparisons; no solver dependency |
+
+---
+
+## References
+
+- Ford, L. R., Jr., & Fulkerson, D. R. (1956). Maximal flow through a network. *Canadian Journal of Mathematics*, 8, 399–404.
+- Kőnig, D. (1931). *Gráfok és mátrixok* [Graphs and matrices]. *Matematikai és Fizikai Lapok*, 38, 116–119.
+- Base unweighted model and Koenig matching references: [`bipartite_vertex_cover` References](bipartite_vertex_cover.md#references).
+- Verification patterns: [Verifier Patterns Guide](../guides/verifier_patterns_guide.md).
