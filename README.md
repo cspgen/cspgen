@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center">Jo-blocks for AI relational reasoning: composable puzzles with P-time certificates</p>
+<p align="center">Jo-blocks for AI constraint reasoning: composable SAT/UNSAT puzzles with P-time certificates</p>
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
