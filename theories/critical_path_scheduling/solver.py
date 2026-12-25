@@ -99,7 +99,7 @@ def _compute_critical_path(G: nx.DiGraph, durations: dict) -> tuple[int, list, d
     Returns (critical_path_length, critical_path, schedule) where:
       critical_path_length == sum(durations[v] for v in critical_path)
       critical_path   == ordered vertices on the critical path
-      schedule  == {v: earliest_start_time} (CPM forward-pass: dp[v] - durations[v])
+      schedule  == {v: earliest_start_time} (CPM forward-pass: best_len[v] - durations[v])
 
     Earliest start S[v] satisfies S[v] >= 0 and S[v] >= S[u] + w(u) for all
     predecessors u -- a certifiable SAT witness for any deadline >= critical_path_length.
@@ -109,19 +109,28 @@ def _compute_critical_path(G: nx.DiGraph, durations: dict) -> tuple[int, list, d
     assert nx.is_directed_acyclic_graph(G), "_compute_critical_path requires G to be a DAG"
     if G.number_of_nodes() == 0:
         return (0, [], {})
-    dp: dict[str, tuple[int, list]] = {}
+    best_len: dict[str, int] = {}
+    parent: dict[str, str | None] = {}
     for v in nx.topological_sort(G):
         best_dur = durations[v]
-        best_path = [v]
+        best_pred: str | None = None
         for pred in G.predecessors(v):
-            candidate = dp[pred][0] + durations[v]
+            candidate = best_len[pred] + durations[v]
             if candidate <= best_dur:
                 continue
             best_dur = candidate
-            best_path = dp[pred][1] + [v]
-        dp[v] = (best_dur, best_path)
-    critical_path_length, critical_path = max(dp.values(), key=lambda x: x[0])
-    schedule = {v: dp[v][0] - durations[v] for v in G.nodes()}
+            best_pred = pred
+        best_len[v] = best_dur
+        parent[v] = best_pred
+    end_node = max(best_len, key=best_len.__getitem__)
+    critical_path_length = best_len[end_node]
+    critical_path: list[str] = []
+    cur: str | None = end_node
+    while cur is not None:
+        critical_path.append(cur)
+        cur = parent[cur]
+    critical_path.reverse()
+    schedule = {v: best_len[v] - durations[v] for v in G.nodes()}
     return (critical_path_length, critical_path, schedule)
 
 

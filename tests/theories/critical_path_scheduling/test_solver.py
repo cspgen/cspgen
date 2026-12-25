@@ -7,6 +7,7 @@ Each SAT test checks: sat=True, critical_path_length, critical_path, ordering va
 sat_certificate is a schedule dict, unsat_certificate is None.
 """
 
+import tracemalloc
 from typing import Any
 
 import networkx as nx
@@ -15,6 +16,7 @@ import pytest
 from theories.critical_path_scheduling.solver import (
     CriticalPathTheory,
     _compute_critical_path,
+    compute_critical_path,
 )
 from theories.graph_utils import build_dependency_graph
 
@@ -196,33 +198,108 @@ def test_missing_required_key_raises():
 # _compute_critical_path unit tests
 # ---------------------------------------------------------------------------
 
+def _reference_compute_critical_path(G: nx.DiGraph, durations: dict) -> tuple[int, list, dict]:
+    """Reference path-storing DP preserving exact tie-breaking semantics."""
+    if G.number_of_nodes() == 0:
+        return (0, [], {})
+    dp: dict[str, tuple[int, list]] = {}
+    for v in nx.topological_sort(G):
+        best_dur = durations[v]
+        best_path = [v]
+        for pred in G.predecessors(v):
+            candidate = dp[pred][0] + durations[v]
+            if candidate <= best_dur:
+                continue
+            best_dur = candidate
+            best_path = dp[pred][1] + [v]
+        dp[v] = (best_dur, best_path)
+    critical_path_length, critical_path = max(dp.values(), key=lambda x: x[0])
+    schedule = {v: dp[v][0] - durations[v] for v in G.nodes()}
+    return (critical_path_length, critical_path, schedule)
+
+
+def _build_transitive_tournament(n: int) -> tuple[nx.DiGraph, list[str], dict[str, int]]:
+    """Build an n-vertex transitive tournament with predecessors in topo order."""
+    nodes = [f"v{i}" for i in range(n)]
+    G = nx.DiGraph()
+    G.add_nodes_from(nodes)
+    for i in range(n):
+        for j in range(i + 1, n):
+            G.add_edge(nodes[i], nodes[j])
+    durations = {v: 1 for v in nodes}
+    return G, nodes, durations
+
+
+def test_critical_path_alias():
+    assert compute_critical_path is _compute_critical_path
+
+
 def test_critical_path_linear_chain():
     G = build_dependency_graph({
         "entities": ["A", "B", "C"],
         "dependencies": [["A", "B"], ["B", "C"]],
     })
-    critical_path_length, critical_path, _ = _compute_critical_path(G, {"A": 3, "B": 4, "C": 2})
-    assert critical_path_length == 9
-    assert critical_path == ["A", "B", "C"]
+    result = _compute_critical_path(G, {"A": 3, "B": 4, "C": 2})
+    assert result == (9, ["A", "B", "C"], {"A": 0, "B": 3, "C": 7})
 
 
 def test_critical_path_empty_graph():
     G = nx.DiGraph()
-    critical_path_length, critical_path, _ = _compute_critical_path(G, {})
-    assert critical_path_length == 0
-    assert critical_path == []
+    assert _compute_critical_path(G, {}) == (0, [], {})
 
 
 def test_critical_path_single_node():
     G = nx.DiGraph()
     G.add_node("V")
-    critical_path_length, critical_path, _ = _compute_critical_path(G, {"V": 5})
-    assert critical_path_length == 5
-    assert critical_path == ["V"]
+    assert _compute_critical_path(G, {"V": 5}) == (5, ["V"], {"V": 0})
+
+
+def test_critical_path_disconnected_dag():
+    G = build_dependency_graph({
+        "entities": ["A1", "A2", "B1", "B2", "C"],
+        "dependencies": [["A1", "A2"], ["B1", "B2"]],
+    })
+    durations = {"A1": 3, "A2": 4, "B1": 2, "B2": 1, "C": 5}
+    expected = (7, ["A1", "A2"], {"A1": 0, "A2": 3, "B1": 0, "B2": 2, "C": 0})
+    assert _compute_critical_path(G, durations) == expected
+    assert _compute_critical_path(G, durations) == _reference_compute_critical_path(G, durations)
+
+
+@pytest.mark.parametrize("mid_order", [("B", "C"), ("C", "B")])
+def test_critical_path_tie_breaking_predecessor_order(mid_order):
+    # Both A->B->D and A->C->D achieve duration 1+4+2=7.
+    # Strict improvement (candidate > best_dur) must keep the first predecessor.
+    first, second = mid_order
+    G = nx.DiGraph()
+    G.add_nodes_from(["A", first, second, "E", "D"])
+    G.add_edges_from([("A", first), ("A", second), (first, "D"), (second, "D"), ("E", "D")])
+    durations = {"A": 1, "B": 4, "C": 4, "E": 2, "D": 2}
+    result = _compute_critical_path(G, durations)
+    assert result == (7, ["A", first, "D"], {"A": 0, first: 1, second: 1, "E": 0, "D": 5})
+    assert result == _reference_compute_critical_path(G, durations)
+
+
+@pytest.mark.parametrize("chain_order", [("A", "B"), ("B", "A")])
+def test_critical_path_tie_breaking_endpoint_topo_order(chain_order):
+    # Two equal-length disconnected chains (duration 7 each).
+    # Global endpoint must be the first vertex in topological order achieving max.
+    first, second = chain_order
+    G = nx.DiGraph()
+    G.add_edges_from([(f"{first}1", f"{first}2"), (f"{second}1", f"{second}2")])
+    durations = {"A1": 3, "A2": 4, "B1": 2, "B2": 5}
+    topo = list(nx.topological_sort(G))
+    assert topo.index(f"{first}2") < topo.index(f"{second}2")
+    result = _compute_critical_path(G, durations)
+    assert result == (
+        7,
+        [f"{first}1", f"{first}2"],
+        {"A1": 0, "A2": 3, "B1": 0, "B2": 2},
+    )
+    assert result == _reference_compute_critical_path(G, durations)
 
 
 def test_critical_path_sum_matches_path():
-    # Verify critical_path_lengthgth == sum of durations along critical_path
+    # Verify critical_path_length == sum of durations along critical_path
     spec: dict[str, Any] = {
         "entities": ["A", "B", "C", "D"],
         "dependencies": [["A", "B"], ["A", "C"], ["B", "D"], ["C", "D"]],
@@ -232,6 +309,38 @@ def test_critical_path_sum_matches_path():
     G = build_dependency_graph(spec)
     critical_path_length, critical_path, _ = _compute_critical_path(G, spec["durations"])
     assert critical_path_length == sum(spec["durations"][v] for v in critical_path)
+
+
+def test_critical_path_transitive_tournament_linear_extra_space():
+    # Worst-case input for the old path-copying DP (Theta(|V|^3) time, Theta(|V|^2) space).
+    # Warm up once so lazy NetworkX imports do not skew peak memory measurements.
+    g_warm, _, d_warm = _build_transitive_tournament(10)
+    _compute_critical_path(g_warm, d_warm)
+
+    g_small, _, d_small = _build_transitive_tournament(200)
+    g_large, nodes_large, d_large = _build_transitive_tournament(400)
+
+    tracemalloc.start()
+    res_small = _compute_critical_path(g_small, d_small)
+    _, peak_small = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    tracemalloc.start()
+    res_large = _compute_critical_path(g_large, d_large)
+    _, peak_large = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert res_small[0] == 200
+    assert res_large == (
+        400,
+        nodes_large,
+        {v: i for i, v in enumerate(nodes_large)},
+    )
+    # O(|V|) extra space scales ~2x when |V| doubles (old Theta(|V|^2) scales ~4x).
+    assert peak_large < 3.0 * peak_small, (
+        f"Expected O(|V|) extra space scaling (<3x), got peak_small={peak_small}B, "
+        f"peak_large={peak_large}B ({peak_large / max(peak_small, 1):.2f}x)"
+    )
 
 
 # ---------------------------------------------------------------------------
