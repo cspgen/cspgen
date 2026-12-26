@@ -334,7 +334,7 @@ All UNSAT certificates are translated from themed surface names via `translate_u
 | `invalid_sat_flag` | Missing or non-boolean `"sat"` field (strict `type(pred_sat) is bool`). |
 | `sat_mismatch` | Boolean `"sat"` did not match ground-truth satisfiability (false-SAT or false-UNSAT). |
 | `invalid_witness_type` | Expected `dict` witness for a SAT instance was missing or wrong type (e.g., a bare JSON list). |
-| `invalid_step_key` | `pair_exclusion` witness contained a non-integer / non-digit step key. |
+| `invalid_step_key` | `pair_exclusion` witness contained a step key that is not an integer or an ASCII-digit string. |
 | `missing_key:order` | `step_precedence` witness lacked `"order"` (and legacy `"Order"`). |
 | `conflicting_key:<key>` | Witness contained both receiver-facing `snake_case` and legacy capitalized keys (e.g., both `"order"` and `"Order"`, or both `"model"` and `"Model"`). |
 | `missing_unit_witnesses` | MacroDAG SAT response lacked `"unit_witnesses"` dict. |

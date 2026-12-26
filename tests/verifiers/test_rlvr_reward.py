@@ -975,3 +975,56 @@ def test_alcuin_deadlock_prompt_cache_and_export_round_trip() -> None:
         == 1.0
     )
 
+
+def test_pair_exclusion_non_ascii_digit_step_keys_rejected_cleanly() -> None:
+    """Non-ASCII digit lookalikes must not crash or bypass pair_exclusion grading."""
+    suite = load_canonical_suite(
+        level=0, include_macro_dag=False, per_theory_pairs=1
+    )
+    item = next(
+        it for it in suite if it.theory == "pair_exclusion" and it.expected_sat
+    )
+    oracle = json.loads(build_oracle_response(item, require_unsat_cert=True))
+    witness = oracle["witness"]
+    assert isinstance(witness, dict)
+
+    # A superscript digit key used to raise ValueError from int("\u00b2").
+    superscript = {"sat": True, "witness": {"\u00b2": {}}, "unsat_certificate": None}
+    sup_res = score_completion(
+        item,
+        json.dumps(superscript, ensure_ascii=False),
+        require_unsat_cert=True,
+        shaped=True,
+    )
+    assert sup_res.passed is False
+    assert sup_res.reward < 1.0
+    assert sup_res.reason == "invalid_step_key"
+
+    # Arabic-Indic digit keys used to convert through int() and pass grading.
+    translate = str.maketrans(
+        "0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
+    )
+    arabic = {
+        str(step).translate(translate): bank for step, bank in witness.items()
+    }
+    arabic_res = score_completion(
+        item,
+        json.dumps({**oracle, "witness": arabic}, ensure_ascii=False),
+        require_unsat_cert=True,
+        shaped=True,
+    )
+    assert arabic_res.passed is False
+    assert arabic_res.reward < 1.0
+    assert arabic_res.reason == "invalid_step_key"
+
+    # ASCII digit-string step keys remain accepted.
+    ascii_keys = {str(step): bank for step, bank in witness.items()}
+    ascii_res = score_completion(
+        item,
+        json.dumps({**oracle, "witness": ascii_keys}),
+        require_unsat_cert=True,
+        shaped=True,
+    )
+    assert ascii_res.passed is True
+    assert ascii_res.reward == 1.0
+    assert ascii_res.reason is None

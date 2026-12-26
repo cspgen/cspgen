@@ -485,7 +485,7 @@ def _normalize_witness(
         for key, val in witness.items():
             if type(key) is int:
                 normalized[key] = val
-            elif isinstance(key, str) and key.isdigit():
+            elif isinstance(key, str) and key.isascii() and key.isdigit():
                 normalized[int(key)] = val
             else:
                 return None, "invalid_step_key"
