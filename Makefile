@@ -7,10 +7,10 @@ THEORY     ?= pair_exclusion
 .PHONY: test test-llm schemas golden-check catalog fetch-catalogs lint typecheck check help
 
 test:
-	pytest
+	$(PYTHON) -m pytest
 
 test-llm:
-	pytest -m llm
+	$(PYTHON) -m pytest -m llm
 
 lint:
 	$(PYTHON) -m ruff check theories/ tests/ generators/ cspgen/ verifiers/ prose/ scripts/ tools/
@@ -26,7 +26,7 @@ schemas:
 	$(PY) theories/pair_exclusion/spec_models.py certified > schemas/pair_exclusion/certified_puzzle_spec.json
 
 golden-check:
-	pytest tests/theories/$(THEORY)/test_golden_synthesizer.py -v
+	$(PYTHON) -m pytest tests/theories/$(THEORY)/test_golden_synthesizer.py -v
 
 # -- Data maintenance (pair_exclusion only) ------------------------------------
 # One-time corpus-build operation, not a pipeline stage.
@@ -54,6 +54,8 @@ help:
 	@echo "  catalog        Build annotated catalog (pass ARGS=\"N [--cross-check] ...\")"
 	@echo "  fetch-catalogs Fetch external n9/n10 catalogs from cspgen/cspgen-datasets"
 	@echo ""
-	@echo "All pipeline stages (synthesize, certify-prose, verify, explore):"
+	@echo "All 12 pipeline stages (explore, synthesize, certify-prose, synthesize-dag,"
+	@echo "certify-prose-dag, verify, eval-pilot, analyze-eval, batch-prose,"
+	@echo "build-training-batch, audit-dataset, doctor):"
 	@echo "  python3 -m cspgen --help"
 	@echo "  python3 -m cspgen --schema   # full manifest as JSON"

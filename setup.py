@@ -39,7 +39,10 @@ class _BuildPyWithBundledData(build_py):
         for rel_dir in _DATA_DIRS:
             src_dir = _REPO_ROOT / rel_dir
             if not src_dir.is_dir():
-                continue
+                raise RuntimeError(
+                    f"Missing required runtime data directory for packaging: {rel_dir}"
+                )
+            copied = 0
             for src_file in sorted(src_dir.rglob("*.json")):
                 rel_file = src_file.relative_to(_REPO_ROOT)
                 if rel_file.as_posix() in _EXTERNAL_CATALOG_RELPATHS:
@@ -47,6 +50,11 @@ class _BuildPyWithBundledData(build_py):
                 dest_file = dest_root / rel_file
                 dest_file.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_file, dest_file)
+                copied += 1
+            if copied == 0:
+                raise RuntimeError(
+                    f"No JSON data files found in required packaging directory: {rel_dir}"
+                )
 
 
 setup(cmdclass={"build_py": _BuildPyWithBundledData})

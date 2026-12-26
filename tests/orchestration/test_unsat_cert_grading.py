@@ -1318,3 +1318,126 @@ def test_eval_pilot_cli_alcuin_deadlock_cert_flag(tmp_path: Path) -> None:
     assert report["alcuin_deadlock_cert"] is True
     assert report["summary"]["overall"]["passed_trials"] == 1
     assert report["trials"][0]["unsat_cert_status"] == "verified"
+
+
+@pytest.mark.parametrize(
+    "spec_override",
+    [
+        "missing_capacity",
+        {"capacity": True},
+        {"capacity": False},
+        {"capacity": -1},
+        {"capacity": 0.5},
+        {"capacity": "1"},
+        {"capacity": None},
+        {"predation": "not-a-list"},
+        {"predation": [["A"]]},
+        {"predation": [["A", "A"]]},
+        {"predation": [["A", "Ghost"]]},
+        {"predation": [["A", "B"], ["B", "C"], ["C", "A"]]},
+        "missing_objects",
+        "missing_escort",
+        {"start": {"Farmer": "L", "A": ["L"], "B": "L", "C": "L"}},
+    ],
+)
+@pytest.mark.parametrize("alcuin_deadlock_cert", [False, True])
+def test_pair_exclusion_unsat_grading_fails_closed_on_malformed_specs(
+    spec_override: str | dict[str, Any],
+    alcuin_deadlock_cert: bool,
+) -> None:
+    base_spec: dict[str, Any] = {
+        "theory": "pair_exclusion",
+        "objects": ["Farmer", "A", "B", "C", "D"],
+        "escort": "Farmer",
+        "start": {"Farmer": "L", "A": "L", "B": "L", "C": "L", "D": "L"},
+        "goal": {"Farmer": "R", "A": "R", "B": "R", "C": "R", "D": "R"},
+        # Bipartite graph with tau = 2 so both False (0 < 2) and True (1 < 2)
+        # previously bypassed supports/extract via cap < tau.
+        "predation": [["A", "C"], ["B", "D"]],
+        "capacity": 1,
+    }
+    bad_spec = copy.deepcopy(base_spec)
+    if spec_override == "missing_capacity":
+        bad_spec.pop("capacity")
+    elif spec_override == "missing_objects":
+        bad_spec.pop("objects")
+    elif spec_override == "missing_escort":
+        bad_spec.pop("escort")
+    else:
+        assert isinstance(spec_override, dict)
+        bad_spec.update(spec_override)
+
+    # Confirm the unmodified base_spec is genuinely certifiable before mutation.
+    assert supports_unsat_certificate(
+        "pair_exclusion", base_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
+    ) is True
+
+    # For the unhashable start bank test, set cap == tau = 1 on a bipartite graph
+    # so the Alcuin boundary check is actually reached.
+    if spec_override == {"start": {"Farmer": "L", "A": ["L"], "B": "L", "C": "L"}}:
+        bad_spec["start"] = {
+            "Farmer": "L",
+            "A": ["L"],
+            "B": "L",
+            "C": "L",
+            "D": "L",
+        }
+        bad_spec["predation"] = [["A", "B"], ["B", "C"]]
+        bad_spec["capacity"] = 1
+        assert (
+            supports_unsat_certificate(
+                "pair_exclusion", bad_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
+            )
+            is False
+        )
+        assert (
+            extract_oracle_unsat_certificate(
+                "pair_exclusion", bad_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
+            )
+            is None
+        )
+        return
+
+    assert (
+        supports_unsat_certificate(
+            "pair_exclusion", bad_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
+        )
+        is False
+    )
+    assert (
+        extract_oracle_unsat_certificate(
+            "pair_exclusion", bad_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
+        )
+        is None
+    )
+    ok, reason = verify_unsat_certificate(
+        "pair_exclusion",
+        bad_spec,
+        {"matching": []},
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
+    )
+    assert ok is False
+    if spec_override == {"predation": [["A", "B"], ["B", "C"], ["C", "A"]]}:
+        # Non-bipartite graphs have undefined tau (supports/extract fail closed),
+        # while the matching verifier still rejects an empty matching.
+        assert reason == "matching_too_small"
+    else:
+        assert reason == "invalid_pair_exclusion_spec"
+
+
+def test_pair_exclusion_negative_capacity_on_tau_zero_fails_closed() -> None:
+    spec: dict[str, Any] = {
+        "theory": "pair_exclusion",
+        "objects": ["Farmer", "A"],
+        "escort": "Farmer",
+        "start": {"Farmer": "L", "A": "L"},
+        "goal": {"Farmer": "R", "A": "R"},
+        "predation": [],
+        "capacity": -1,
+    }
+    assert supports_unsat_certificate("pair_exclusion", spec) is False
+    assert extract_oracle_unsat_certificate("pair_exclusion", spec) is None
+    assert verify_unsat_certificate("pair_exclusion", spec, {"matching": []}) == (
+        False,
+        "invalid_pair_exclusion_spec",
+    )

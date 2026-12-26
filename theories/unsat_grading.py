@@ -24,7 +24,6 @@ from theories.macro_dag import _edge_to_dim, _unit_id_from_slug
 from theories.pair_exclusion.prefilter import (
     alcuin_deadlock_certificate,
     build_predation_graph,
-    compute_tau,
     compute_tau_with_matching,
     is_alcuin_deadlocked,
     verify_alcuin_deadlock_certificate,
@@ -150,6 +149,8 @@ def _within_capacity(flow_sum: float, cap: float) -> bool:
 
 def _is_standard_alcuin_boundary(spec: dict[str, Any]) -> bool:
     """Return True iff start/goal place every object on opposite banks (all L->R or R->L)."""
+    if not isinstance(spec, dict):
+        return False
     objects = spec.get("objects")
     start = spec.get("start")
     goal = spec.get("goal")
@@ -162,12 +163,12 @@ def _is_standard_alcuin_boundary(spec: dict[str, Any]) -> bool:
         return False
     try:
         obj_set = set(objects)
+        if set(start.keys()) != obj_set or set(goal.keys()) != obj_set:
+            return False
+        start_banks = set(start.values())
+        goal_banks = set(goal.values())
     except TypeError:
         return False
-    if set(start.keys()) != obj_set or set(goal.keys()) != obj_set:
-        return False
-    start_banks = set(start.values())
-    goal_banks = set(goal.values())
     return (start_banks == {"L"} and goal_banks == {"R"}) or (
         start_banks == {"R"} and goal_banks == {"L"}
     )
@@ -175,17 +176,34 @@ def _is_standard_alcuin_boundary(spec: dict[str, Any]) -> bool:
 
 def _pair_exclusion_predation_context(
     spec: dict[str, Any],
-) -> tuple[int, int, list[tuple[Any, Any]]] | None:
-    """Return (capacity, tau, predation_edges_without_escort), or None on invalid spec."""
+) -> tuple[int, int, list[tuple[Any, Any]], list[list[Any]]] | None:
+    """Return (capacity, tau, predation_edges, matching), or None on invalid spec."""
+    if not isinstance(spec, dict):
+        return None
     cap = spec.get("capacity")
     if not _is_strict_int(cap) or cap < 0:
         return None
     try:
         pred_graph = build_predation_graph(spec)
-        tau = compute_tau(pred_graph)
+        tau, matching = compute_tau_with_matching(pred_graph)
     except (KeyError, TypeError, ValueError):
         return None
-    return cap, tau, list(pred_graph.edges())
+    return cap, int(tau), list(pred_graph.edges()), [list(pair) for pair in matching]
+
+
+def _is_alcuin_deadlock_applicable(
+    spec: dict[str, Any],
+    cap: int,
+    tau: int,
+) -> bool:
+    """Return True when spec satisfies the preconditions for an Alcuin deadlock cert."""
+    return (
+        _is_strict_int(cap)
+        and _is_strict_int(tau)
+        and tau >= 1
+        and cap == tau
+        and _is_standard_alcuin_boundary(spec)
+    )
 
 
 def supports_unsat_certificate(
@@ -198,19 +216,14 @@ def supports_unsat_certificate(
     _require_known_theory(theory_name)
     if theory_name in _CERTIFYING_THEORIES:
         return True
-    pred_graph = build_predation_graph(spec)
-    tau = compute_tau(pred_graph)
-    cap = spec["capacity"]
+    ctx = _pair_exclusion_predation_context(spec)
+    if ctx is None:
+        return False
+    cap, tau, pred_edges, _ = ctx
     if cap < tau:
         return True
-    if (
-        alcuin_deadlock_cert
-        and _is_strict_int(cap)
-        and cap == tau
-        and tau >= 1
-        and _is_standard_alcuin_boundary(spec)
-    ):
-        return is_alcuin_deadlocked(list(pred_graph.edges()), tau)
+    if alcuin_deadlock_cert and _is_alcuin_deadlock_applicable(spec, cap, tau):
+        return is_alcuin_deadlocked(pred_edges, tau)
     return False
 
 
@@ -756,8 +769,8 @@ def _verify_pair_exclusion(
             ctx = _pair_exclusion_predation_context(spec)
             if ctx is None:
                 return False, "invalid_alcuin_deadlock_spec"
-            cap, tau, pred_edges = ctx
-            if not (tau >= 1 and cap == tau and _is_standard_alcuin_boundary(spec)):
+            cap, tau, pred_edges, _ = ctx
+            if not _is_alcuin_deadlock_applicable(spec, cap, tau):
                 return False, "alcuin_deadlock_cert_not_applicable"
             if verify_alcuin_deadlock_certificate(pred_edges, tau, cert):
                 return True, None
@@ -766,23 +779,25 @@ def _verify_pair_exclusion(
             ctx = _pair_exclusion_predation_context(spec)
             if (
                 ctx is not None
-                and ctx[1] >= 1
-                and ctx[0] == ctx[1]
-                and _is_standard_alcuin_boundary(spec)
+                and _is_alcuin_deadlock_applicable(spec, ctx[0], ctx[1])
                 and is_alcuin_deadlocked(ctx[2], ctx[1])
             ):
                 return False, "missing_alcuin_deadlock_certificate"
             return False, "missing_matching"
 
-    escort = spec["escort"]
-    non_escort = {str(o) for o in spec["objects"] if o != escort}
-    edges = {
-        frozenset((str(u), str(v)))
-        for u, v in spec["predation"]
-        if u != escort and v != escort
-    }
+    if not isinstance(spec, dict):
+        return False, "invalid_pair_exclusion_spec"
+    cap_raw = spec.get("capacity")
+    if not _is_strict_int(cap_raw) or cap_raw < 0:
+        return False, "invalid_pair_exclusion_spec"
+    try:
+        pred_graph = build_predation_graph(spec)
+    except (KeyError, TypeError, ValueError):
+        return False, "invalid_pair_exclusion_spec"
+    non_escort = {str(o) for o in pred_graph.nodes()}
+    edges = {frozenset((str(u), str(v))) for u, v in pred_graph.edges()}
     return _verify_undirected_matching(
-        cert.get("matching"), non_escort, edges, int(spec["capacity"])
+        cert.get("matching"), non_escort, edges, cap_raw
     )
 
 
@@ -1436,19 +1451,14 @@ def extract_oracle_unsat_certificate(
     """Extract a receiver-schema UNSAT certificate from formal_record or solver."""
     _require_known_theory(theory_name)
     if theory_name == "pair_exclusion":
-        pred_graph = build_predation_graph(spec)
-        tau, matching = compute_tau_with_matching(pred_graph)
-        cap = spec["capacity"]
+        ctx = _pair_exclusion_predation_context(spec)
+        if ctx is None:
+            return None
+        cap, tau, pred_edges, matching = ctx
         if cap < tau:
-            return {"matching": [list(pair) for pair in matching]}
-        if (
-            alcuin_deadlock_cert
-            and _is_strict_int(cap)
-            and cap == tau
-            and tau >= 1
-            and _is_standard_alcuin_boundary(spec)
-        ):
-            return alcuin_deadlock_certificate(list(pred_graph.edges()), tau)
+            return {"matching": matching}
+        if alcuin_deadlock_cert and _is_alcuin_deadlock_applicable(spec, cap, tau):
+            return alcuin_deadlock_certificate(pred_edges, tau)
         return None
 
     raw_cert: object = (

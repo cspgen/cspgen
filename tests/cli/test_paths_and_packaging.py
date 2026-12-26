@@ -66,3 +66,13 @@ def test_paths_bundled_wheel_mode(
     assert _paths.data_root() == fake_bundled
     assert _paths.output_root() == cwd_dir
     assert _paths.resolve_data_file("configs/macro_dag/skel.json") == fake_skel
+
+
+def test_manifest_in_covers_bundled_data_dirs_and_excludes_external_catalogs() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    manifest_text = (repo_root / "MANIFEST.in").read_text(encoding="utf-8")
+    for rel_dir in ("configs", "generated/macro_dag", "specs", "catalogs"):
+        assert f"recursive-include {rel_dir} *.json" in manifest_text
+    assert "exclude catalogs/pair_exclusion/annotated_n9.json" in manifest_text
+    assert "exclude catalogs/pair_exclusion/annotated_n10.json" in manifest_text
+    assert "prune cspgen/_bundled_data" in manifest_text
