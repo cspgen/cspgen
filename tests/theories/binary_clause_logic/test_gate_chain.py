@@ -6,7 +6,7 @@ has_scalar_bound()=False so Gate 3 is skipped -- run_gates returns
 GateResult(passed=True, gate=None) immediately after Gate 2 passes.
 
 Gate sequence:
-  Pre  -- validate_boundary_conditions (no-op for this theory)
+  Pre  -- validate_boundary_conditions (enforces spec schema via SpecContractError)
   1    -- SAT twin is SAT (formula is satisfiable)
   2    -- UNSAT twin is UNSAT (make_twin injects a contradiction)
   replay_validator -- independent witness check between Gates 2 and 3

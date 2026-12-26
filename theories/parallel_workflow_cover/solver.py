@@ -27,7 +27,7 @@ import networkx as nx
 from networkx.algorithms import bipartite
 from pydantic import BaseModel
 
-from theories.base import SolveResult, TheoryBase
+from theories.base import SolveResult, SpecContractError, TheoryBase
 from theories.graph_utils import build_dependency_graph
 from theories.parallel_workflow_cover.prefilter import prefilter
 from theories.parallel_workflow_cover.valid_state import valid_state
@@ -298,6 +298,16 @@ class ParallelWorkflowCoverTheory(TheoryBase):
 
     def valid_state(self, spec: dict, state: dict) -> bool:
         return valid_state(spec, state)
+
+    def validate_boundary_conditions(self, spec: dict) -> None:
+        try:
+            _validate_spec_schema(spec)
+        except SpecContractError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SpecContractError(
+                f"spec structure invalid at boundary check: {exc}"
+            ) from exc
 
     def solve(self, spec: dict) -> SolveResult:
         self._antichain_size = None

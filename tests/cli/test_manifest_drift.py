@@ -417,6 +417,82 @@ def test_cli_envelope_helpers(capsys: pytest.CaptureFixture[str]) -> None:
     assert classify_synthesis_error(FileNotFoundError("missing.json"))[0] == "INVALID_ARGS"
     assert classify_synthesis_error(PermissionError("denied"))[0] == "INVALID_ARGS"
     assert classify_synthesis_error(IsADirectoryError("is a dir"))[0] == "INVALID_ARGS"
+    assert (
+        classify_synthesis_error(
+            RuntimeError(
+                "synthesize() for unit 'u1:T1.2' (theory='pair_exclusion') exhausted budget. "
+                "Params: {'target_tau': 2, 'check_nontriviality': True}. "
+                "Increase 'budget' in synthesizer_params or relax target constraints."
+            )
+        )[0]
+        == "BUDGET_EXHAUSTED"
+    )
+    assert (
+        classify_synthesis_error(
+            RuntimeError(
+                "synthesize() for unit 'u1:T1.2' exhausted budget. "
+                "Params: {'check_nontriviality': False}."
+            )
+        )[0]
+        == "BUDGET_EXHAUSTED"
+    )
+    assert (
+        classify_synthesis_error(
+            RuntimeError("exhausted budget while checking nontriviality")
+        )[0]
+        == "BUDGET_EXHAUSTED"
+    )
+    assert (
+        classify_synthesis_error(
+            RuntimeError("no certifiable nontrivial spec within 10 retries")
+        )[0]
+        == "BUDGET_EXHAUSTED"
+    )
+    assert (
+        classify_synthesis_error(
+            RuntimeError("Gate 4a violation: budget 10.0 >= U_triv 10.0")
+        )[0]
+        == "GATE_REJECTED"
+    )
+    assert (
+        classify_synthesis_error(
+            RuntimeError("Gate 4a failed on 'u_budget:T1.2b': scalar_bound=5 >= U_triv=4")
+        )[0]
+        == "GATE_REJECTED"
+    )
+    assert (
+        classify_synthesis_error(
+            RuntimeError("TC4 violation: expected UNSAT core {'u_budget:T1.2b'}")
+        )[0]
+        == "GATE_REJECTED"
+    )
+    assert (
+        classify_synthesis_error(TypeError("check_nontriviality must be bool, got int"))[0]
+        == "INVALID_ARGS"
+    )
+    from theories.base import SpecContractError
+
+    assert classify_synthesis_error(
+        SpecContractError("run_gates Gate 4: scalar_bound(spec) must be finite, got nan")
+    )[:2] == ("INVALID_ARGS", False)
+    assert classify_synthesis_error(
+        ValueError("target_tau must be >= 2 when slack > 0 or check_nontriviality=True")
+    )[:2] == ("INVALID_ARGS", False)
+    assert classify_synthesis_error(
+        ValueError("check_nontriviality must be a bool")
+    )[:2] == ("INVALID_ARGS", False)
+    assert classify_synthesis_error(
+        ValueError("TC4 fan-out sibling safety violation: source 'u1' x_unsat=1")
+    )[:2] == ("GATE_REJECTED", True)
+    assert classify_synthesis_error(
+        ValueError("target_antichain_size=3 with deficit=2 violates Gate 4b L_triv >= 2")
+    )[:2] == ("GATE_REJECTED", True)
+    assert classify_synthesis_error(
+        RuntimeError("Gate 4a failed on 'u_retries:T1'")
+    )[:2] == ("GATE_REJECTED", True)
+    assert classify_synthesis_error(
+        RuntimeError("within 10 retries\nParams: {'check_nontriviality': True}")
+    )[:2] == ("BUDGET_EXHAUSTED", True)
 
     emit_json({"ok": True, "value": 1})
     captured = capsys.readouterr()

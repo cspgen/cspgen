@@ -44,8 +44,8 @@ def _validate_spec(spec: dict) -> None:
         raise ValueError(f"spec['escort'] ({escort!r}) not in spec['objects']")
 
     capacity = spec["capacity"]
-    if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
-        raise ValueError("spec['capacity'] must be a positive integer")
+    if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 0:
+        raise ValueError("spec['capacity'] must be a non-negative integer")
 
     for field in ("start", "goal"):
         bank_map = spec[field]
