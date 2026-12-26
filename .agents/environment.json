@@ -1,0 +1,3 @@
+{
+  "install": "python3 -m pip install --no-input -e \".[dev]\" && (command -v pyenv >/dev/null 2>&1 && pyenv rehash || true) && if [ -d ../cspgen-datasets ]; then python3 -m tools.fetch_catalogs --source-dir ../cspgen-datasets; else python3 -m tools.fetch_catalogs; fi"
+}
