@@ -63,7 +63,7 @@ Three marks are registered in `pytest.ini`:
 
 | Mark | Applied to | Behaviour |
 |---|---|---|
-| `catalog` | `tests/theories/pair_exclusion/test_csorba_deadlock.py`, `test_golden_synthesizer.py`, `test_spec_models.py` | Optional external catalogs (`annotated_n9.json`, `annotated_n10.json` hosted in `cspgen/cspgen-datasets`). Skips cleanly when absent; fetch via `python3 -m tools.fetch_catalogs` and set `CSPGEN_REQUIRE_EXTERNAL_CATALOGS=1` in CI to forbid skipping. |
+| `catalog` | `tests/theories/pair_exclusion/test_csorba_deadlock.py`, `test_golden_synthesizer.py`, `test_spec_models.py` | Optional external catalogs (`annotated_n9.json`, `annotated_n10.json` hosted in `cspgen/cspgen-datasets`). Skips cleanly when absent; fetch via `python3 -m tools.fetch_catalogs`, override location with `CSPGEN_EXTERNAL_CATALOGS_DIR` (resolved via `cspgen/_paths.py:resolve_pair_exclusion_catalog`), and set `CSPGEN_REQUIRE_EXTERNAL_CATALOGS=1` in CI to forbid skipping. |
 | `llm` | `tests/prose/test_prose_pipeline.py` | Live external LLM API calls - network-bound, costs money, flaky. Excluded from the default run via `addopts`. |
 | `golden` | `tests/theories/pair_exclusion/test_golden_synthesizer.py` | Golden synthesizer regression suite -- frozen fixture (`tests/theories/pair_exclusion/golden/pair_exclusion_golden.json`), verified via `make golden-check`. |
 

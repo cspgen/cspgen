@@ -15,6 +15,22 @@ def is_repo_checkout(root: Path | None = None) -> bool:
     return (target / "catalogs").is_dir() and (target / "configs").is_dir()
 
 
+EXTERNAL_PAIR_EXCLUSION_CATALOGS: frozenset[str] = frozenset(
+    {"annotated_n9.json", "annotated_n10.json"}
+)
+
+
+def _env_dir(var_name: str) -> Path | None:
+    """Return a resolved Path from an env var after stripping whitespace, or None."""
+    raw = os.environ.get(var_name)
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    return Path(stripped).expanduser().resolve()
+
+
 def data_root() -> Path:
     """Return the root directory containing catalogs/, configs/, specs/, and generated/macro_dag/.
 
@@ -24,14 +40,53 @@ def data_root() -> Path:
       3. Bundled wheel data directory (cspgen/_bundled_data).
       4. Fallback to checkout root.
     """
-    override = os.environ.get("CSPGEN_DATA_DIR")
-    if override and override.strip():
-        return Path(override).expanduser().resolve()
+    override = _env_dir("CSPGEN_DATA_DIR")
+    if override is not None:
+        return override
     if is_repo_checkout(_CHECKOUT_ROOT):
         return _CHECKOUT_ROOT
     if _BUNDLED_DATA_ROOT.is_dir():
         return _BUNDLED_DATA_ROOT
     return _CHECKOUT_ROOT
+
+
+def external_catalogs_dir() -> Path:
+    """Return the directory for optional externalized pair_exclusion catalogs (n9/n10).
+
+    Resolution order:
+      1. CSPGEN_EXTERNAL_CATALOGS_DIR environment variable (when set and non-empty).
+      2. <data_root>/catalogs/pair_exclusion in a repo checkout or when CSPGEN_DATA_DIR is set.
+      3. The current working directory's catalogs/pair_exclusion/ in wheel installs.
+    """
+    ext_override = _env_dir("CSPGEN_EXTERNAL_CATALOGS_DIR")
+    if ext_override is not None:
+        return ext_override
+    if is_repo_checkout(_CHECKOUT_ROOT) or _env_dir("CSPGEN_DATA_DIR") is not None:
+        return data_root() / "catalogs" / "pair_exclusion"
+    return Path.cwd() / "catalogs" / "pair_exclusion"
+
+
+def resolve_pair_exclusion_catalog(filename: str) -> Path:
+    """Resolve an annotated pair_exclusion catalog without shadowing bundled data."""
+    primary = data_root() / "catalogs" / "pair_exclusion" / filename
+    if filename not in EXTERNAL_PAIR_EXCLUSION_CATALOGS:
+        return primary
+
+    ext_override = _env_dir("CSPGEN_EXTERNAL_CATALOGS_DIR")
+    if ext_override is not None:
+        flat = ext_override / filename
+        if flat.exists() and flat.is_file():
+            return flat
+        nested = ext_override / "catalogs" / "pair_exclusion" / filename
+        if nested.exists() and nested.is_file():
+            return nested
+        return flat
+
+    if primary.exists() and primary.is_file():
+        return primary
+    if _env_dir("CSPGEN_DATA_DIR") is None and not is_repo_checkout(_CHECKOUT_ROOT):
+        return Path.cwd() / "catalogs" / "pair_exclusion" / filename
+    return primary
 
 
 def output_root() -> Path:

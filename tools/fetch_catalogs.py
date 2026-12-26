@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import os
 import shutil
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
-from cspgen._paths import data_root, is_repo_checkout
+from cspgen._paths import external_catalogs_dir
 
 DATASETS_REPO = "https://github.com/cspgen/cspgen-datasets"
 DATASETS_COMMIT = "8ae67d45591be1ea5e2e1011fa7a522318e47705"
@@ -61,9 +61,7 @@ def sha256_file(path: Path) -> str:
 
 def default_dest_dir() -> Path:
     """Resolve the default destination directory for external catalogs."""
-    if is_repo_checkout() or os.environ.get("CSPGEN_DATA_DIR"):
-        return data_root() / "catalogs" / "pair_exclusion"
-    return Path.cwd() / "catalogs" / "pair_exclusion"
+    return external_catalogs_dir()
 
 
 def _download_to_tmp(url: str, tmp_path: Path, timeout: float) -> None:
@@ -171,7 +169,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--dest",
         type=Path,
         default=None,
-        help="Destination directory (default: <data_root>/catalogs/pair_exclusion).",
+        help=(
+            "Destination directory (default: $CSPGEN_EXTERNAL_CATALOGS_DIR if set, "
+            "<data_root>/catalogs/pair_exclusion in a repo checkout or with "
+            "$CSPGEN_DATA_DIR, else ./catalogs/pair_exclusion in wheel installs)."
+        ),
     )
     parser.add_argument(
         "--source-dir",
@@ -210,6 +212,15 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
             timeout=args.timeout,
         )
+    except (urllib.error.URLError, TimeoutError) as exc:
+        print(
+            f"error: failed to fetch catalog(s): {exc}. "
+            "For offline installs, copy the pinned files from a local cspgen-datasets "
+            "checkout using --source-dir <path> --dest <dir>, or set "
+            "CSPGEN_EXTERNAL_CATALOGS_DIR to the directory containing them.",
+            file=sys.stderr,
+        )
+        return 1
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

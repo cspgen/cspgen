@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from cspgen._paths import data_root
+from cspgen._paths import resolve_pair_exclusion_catalog
 from generators.pair_exclusion.backward_synthesizer import synthesize
 
 _FIXTURE_PATH = Path(__file__).parent / "golden" / "pair_exclusion_golden.json"
@@ -49,7 +49,7 @@ def _param(entry):
 def test_golden_synthesizer(entry):
     n_prey = entry["params"]["n_objects"] - 1
     if n_prey in _EXTERNAL_N_PREY:
-        cat_path = data_root() / "catalogs" / "pair_exclusion" / f"annotated_n{n_prey}.json"
+        cat_path = resolve_pair_exclusion_catalog(f"annotated_n{n_prey}.json")
         if not cat_path.is_file():
             msg = (
                 f"External catalog annotated_n{n_prey}.json not fetched; "

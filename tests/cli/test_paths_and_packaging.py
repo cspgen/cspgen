@@ -66,3 +66,40 @@ def test_paths_bundled_wheel_mode(
     assert _paths.data_root() == fake_bundled
     assert _paths.output_root() == cwd_dir
     assert _paths.resolve_data_file("configs/macro_dag/skel.json") == fake_skel
+
+
+def test_external_catalog_resolution_precedence_and_no_shadowing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    fake_checkout = tmp_path / "site_packages_root"
+    fake_checkout.mkdir()
+    fake_bundled = fake_checkout / "cspgen" / "_bundled_data"
+    bundled_n4 = fake_bundled / "catalogs" / "pair_exclusion" / "annotated_n4.json"
+    bundled_n4.parent.mkdir(parents=True)
+    bundled_n4.write_text("[]", encoding="utf-8")
+    cwd_dir = tmp_path / "work"
+    cwd_dir.mkdir()
+
+    monkeypatch.setattr(_paths, "_CHECKOUT_ROOT", fake_checkout)
+    monkeypatch.setattr(_paths, "_BUNDLED_DATA_ROOT", fake_bundled)
+    monkeypatch.chdir(cwd_dir)
+    monkeypatch.setenv("CSPGEN_DATA_DIR", "  ")
+    monkeypatch.delenv("CSPGEN_EXTERNAL_CATALOGS_DIR", raising=False)
+
+    assert _paths.data_root() == fake_bundled
+    assert _paths.external_catalogs_dir() == cwd_dir / "catalogs" / "pair_exclusion"
+    assert _paths.resolve_pair_exclusion_catalog("annotated_n4.json") == bundled_n4
+    assert (
+        _paths.resolve_pair_exclusion_catalog("annotated_n9.json")
+        == cwd_dir / "catalogs" / "pair_exclusion" / "annotated_n9.json"
+    )
+
+    custom_data = tmp_path / "custom_data"
+    custom_data.mkdir()
+    monkeypatch.setenv("CSPGEN_DATA_DIR", f" {custom_data} ")
+    assert _paths.data_root() == custom_data.resolve()
+    assert (
+        _paths.resolve_pair_exclusion_catalog("annotated_n9.json")
+        == custom_data.resolve() / "catalogs" / "pair_exclusion" / "annotated_n9.json"
+    )

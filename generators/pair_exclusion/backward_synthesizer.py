@@ -47,7 +47,7 @@ from cspgen._cli_envelope import (
     make_error_envelope,
     parse_args_json_aware,
 )
-from cspgen._paths import data_root, output_root
+from cspgen._paths import output_root, resolve_pair_exclusion_catalog
 from generators.pair_exclusion.puzzle_grade import grade_certified_spec
 from theories.pair_exclusion.prefilter import (
     build_predation_graph,
@@ -674,8 +674,8 @@ def _from_catalog(
     """
     import sys as _sys
     n_prey = n_objects - 1
-    catalog_path = data_root() / "catalogs" / "pair_exclusion" / f"annotated_n{n_prey}.json"
-    if not catalog_path.exists():
+    catalog_path = resolve_pair_exclusion_catalog(f"annotated_n{n_prey}.json")
+    if not (catalog_path.exists() and catalog_path.is_file()):
         if _CATALOG_MIN_N <= n_prey <= _CATALOG_MAX_N:
             if n_prey in (9, 10):
                 msg = (

@@ -14,6 +14,7 @@ import time
 import networkx as nx
 import pytest
 
+from cspgen._paths import resolve_pair_exclusion_catalog
 from theories.pair_exclusion.prefilter import (
     alcuin_deadlock_certificate,
     compute_tau,
@@ -86,7 +87,9 @@ def test_csorba_matches_bundled_annotated_catalogs() -> None:
 @pytest.mark.catalog
 def test_csorba_matches_external_annotated_catalogs() -> None:
     """Verify 0 FP / 0 FN across all 6,596 tau>=1 entries in annotated_n9..n10.json."""
-    catalog_files = [_CATALOG_DIR / name for name in _EXTERNAL_CATALOG_NAMES]
+    catalog_files = [
+        resolve_pair_exclusion_catalog(name) for name in _EXTERNAL_CATALOG_NAMES
+    ]
     missing = [p.name for p in catalog_files if not p.is_file()]
     if missing:
         msg = (
