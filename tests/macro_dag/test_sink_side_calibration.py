@@ -12,11 +12,13 @@ import pytest
 
 from scripts.macro_dag.synthesize_dag import (
     _align_pair_exclusion_sat_target,
+    _calibrate_intermediate_params,
     _compute_unsat_source_target,
     _parse_int_range,
     _solve_unsat_x,
     _solve_upstream_x,
     _synthesize_unsat_source_unit,
+    _validate_skeleton,
     synthesize_dag,
 )
 from theories.base import load_theory
@@ -937,3 +939,117 @@ def test_synthesize_dag_api_and_cli_validation_error_paths(tmp_path: Path) -> No
         check=False,
     )
     assert proc_bad.returncode != 0
+
+
+def test_non_fixed_t12_intermediate_rejected_in_skeleton_validation() -> None:
+    """Issue #26: non-fixed_spec T1.2 intermediates fail fast without blaming weighted_exclusion."""
+    skeleton = {
+        "edges": [
+            {"from": "u1:T2.2b.Antichain_size", "to": "u2:T1.2.capacity", "scale": 1, "offset": 0},
+            {"from": "u2:T1.2.Min_solution_steps", "to": "u3:T2.2a.deadline", "scale": 1, "offset": 0},
+        ],
+        "units": {
+            "u1:T2.2b": {"synthesizer_params": {}},
+            "u2:T1.2": {"synthesizer_params": {"target_tau": 2, "n_objects": 7}},
+            "u3:T2.2a": {
+                "synthesizer_params": {
+                    "target_n": 6,
+                    "duration_range": [1, 2],
+                    "target_critical_path_min": 5,
+                    "target_critical_path_max": 5,
+                    "budget": 500,
+                }
+            },
+        },
+    }
+    with pytest.raises(ValueError, match="non-passive T1.2 intermediate") as exc_info:
+        _validate_skeleton(skeleton)
+    msg = str(exc_info.value)
+    assert "pair_exclusion" in msg
+    assert "Min_solution_steps" in msg
+    assert "weighted_exclusion" not in msg
+
+    with pytest.raises(NotImplementedError, match="pair_exclusion") as cal_exc:
+        _calibrate_intermediate_params("u2:T1.2", "pair_exclusion", 5, {})
+    assert "weighted_exclusion" not in str(cal_exc.value)
+
+
+@pytest.mark.parametrize(
+    ("mode", "slack"),
+    [("benchmark", None), ("training", 0)],
+)
+def test_fixed_t12_intermediate_synthesizes_under_zero_slack(
+    tmp_path: Path,
+    mode: str,
+    slack: int | None,
+) -> None:
+    """Issue #26: fixed_spec T1.2 intermediates stay supported when sink_slack == 0."""
+    wgc_fixed = {
+        "theory": "pair_exclusion",
+        "objects": ["E", "a", "b", "c"],
+        "escort": "E",
+        "capacity": 1,
+        "start": {"E": "L", "a": "L", "b": "L", "c": "L"},
+        "goal": {"E": "R", "a": "R", "b": "R", "c": "R"},
+        "predation": [["a", "b"], ["b", "c"]],
+    }
+    skeleton: dict[str, Any] = {
+        "unsat_pattern": "upstream_induced",
+        "unsat_target_unit": "u3:T2.2a",
+        "edges": [
+            {"from": "u1:T1.1.Vertex_cover_size", "to": "u2:T1.2.capacity", "scale": 1, "offset": 0},
+            {"from": "u2:T1.2.Min_solution_steps", "to": "u3:T2.2a.deadline", "scale": 1, "offset": 0},
+        ],
+        "units": {
+            "u1:T1.1": {
+                "fixed_spec": {
+                    "theory": "bipartite_vertex_cover",
+                    "vertices": ["L1", "R1"],
+                    "edges": [["L1", "R1"]],
+                    "k": 1,
+                },
+                "fixed_spec_unsat": {
+                    "theory": "bipartite_vertex_cover",
+                    "vertices": ["L1", "L2", "R1", "R2"],
+                    "edges": [["L1", "R1"], ["L2", "R2"]],
+                    "k": 2,
+                },
+            },
+            "u2:T1.2": {
+                "fixed_spec": wgc_fixed,
+                "fixed_spec_unsat": copy.deepcopy(wgc_fixed),
+            },
+            "u3:T2.2a": {
+                "synthesizer_params": {
+                    "target_n": 6,
+                    "duration_range": [1, 2],
+                    "target_critical_path_min": 5,
+                    "target_critical_path_max": 5,
+                    "budget": 500,
+                }
+            },
+        },
+    }
+    _validate_skeleton(skeleton)
+    skel_path = tmp_path / f"fixed_t12_mid_{mode}.json"
+    skel_path.write_text(json.dumps(skeleton), encoding="utf-8")
+
+    sat_path_str, unsat_path_str = synthesize_dag(
+        str(skel_path),
+        name=f"fixed_t12_{mode}",
+        seed=42,
+        output_dir=tmp_path,
+        mode=mode,
+        slack=slack,
+    )
+    sat_path = Path(sat_path_str)
+    unsat_path = Path(unsat_path_str)
+    sat_doc = json.loads(sat_path.read_text(encoding="utf-8"))
+    unsat_doc = json.loads(unsat_path.read_text(encoding="utf-8"))
+
+    CertifiedMacroDAGSpec.model_validate(sat_doc)
+    CertifiedMacroDAGSpec.model_validate(unsat_doc)
+    assert sat_doc["formal_records"]["u2:T1.2"]["L_min"] == 7
+    assert unsat_doc["formal_records"]["u2:T1.2"]["L_min"] == 3
+    assert _verify_macro_dag(sat_doc, sat_path) is True
+    assert _verify_macro_dag(unsat_doc, unsat_path) is True

@@ -415,9 +415,9 @@ def _validate_skeleton_units(
 
 
 def _validate_no_non_passive_intermediates(skeleton: dict) -> None:
-    """Reject theories (like weighted_exclusion) that cannot act as passive intermediates."""
+    """Reject theories that cannot act as synthesized passive intermediates."""
     sink_unit_ids, source_unit_ids = _determine_unit_topology(skeleton)
-    for unit_id in skeleton["units"]:
+    for unit_id, unit_cfg in skeleton["units"].items():
         if unit_id in sink_unit_ids or unit_id in source_unit_ids:
             continue
         theory = _get_theory_from_unit_id(unit_id)
@@ -425,6 +425,14 @@ def _validate_no_non_passive_intermediates(skeleton: dict) -> None:
             raise ValueError(
                 f"unit {unit_id!r}: weighted_exclusion sets Cut_weight=None on UNSAT "
                 "and cannot act as a passive intermediate unit in Step 9"
+            )
+        if theory == "pair_exclusion" and "fixed_spec" not in unit_cfg:
+            raise ValueError(
+                f"unit {unit_id!r}: non-passive T1.2 intermediate (pair_exclusion) "
+                "cannot be synthesized for backward calibration because "
+                "Min_solution_steps depends functionally on capacity and lacks a "
+                "closed-form inverse; provide fixed_spec/fixed_spec_unsat or use a "
+                "passive intermediate theory"
             )
 
 
@@ -989,10 +997,15 @@ def _calibrate_intermediate_params(
         calibrated["target_n"] = x_star + 1
         calibrated["target_N_ord"] = 1
         return calibrated
+    if theory == "weighted_exclusion":
+        raise NotImplementedError(
+            f"No target injection rule for intermediate theory {theory!r} (unit {unit_id!r}). "
+            "weighted_exclusion sets Cut_weight=None on UNSAT and cannot act as a "
+            "passive intermediate unit in Step 9."
+        )
     raise NotImplementedError(
-        f"No target injection rule for intermediate theory {theory!r} (unit {unit_id!r}). "
-        "weighted_exclusion sets Cut_weight=None on UNSAT and cannot act as a "
-        "passive intermediate unit in Step 9."
+        f"No target injection rule for intermediate theory {theory!r} (unit {unit_id!r}); "
+        "this theory cannot be calibrated as a synthesized passive intermediate unit."
     )
 
 
