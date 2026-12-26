@@ -20,6 +20,7 @@ ROOT = pathlib.Path(__file__).parent.parent.parent.parent
 GENERATED = ROOT / "generated" / "pair_exclusion"
 CATALOG = ROOT / "catalogs" / "pair_exclusion"
 
+from cspgen._paths import resolve_pair_exclusion_catalog
 from theories.pair_exclusion.spec_models import (
     BFSFrontierOptimalityCertificate,
     CertifiedPuzzleSpec,
@@ -167,7 +168,7 @@ def test_catalog_entry(path):
 @pytest.mark.catalog
 @pytest.mark.parametrize("filename", _EXTERNAL_CATALOG_NAMES)
 def test_external_catalog_entry(filename):
-    path = CATALOG / filename
+    path = resolve_pair_exclusion_catalog(filename)
     if not path.is_file():
         msg = (
             f"External catalog {filename} not fetched; "

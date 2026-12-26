@@ -47,7 +47,11 @@ from cspgen._cli_envelope import (
     make_error_envelope,
     parse_args_json_aware,
 )
-from cspgen._paths import data_root, output_root
+from cspgen._paths import (
+    _is_existing_file,
+    output_root,
+    resolve_pair_exclusion_catalog,
+)
 from generators.pair_exclusion.puzzle_grade import grade_certified_spec
 from theories.pair_exclusion.prefilter import (
     build_predation_graph,
@@ -665,27 +669,32 @@ def _from_catalog(
 ):
     """Return a catalog entry matching the targets, or None if unavailable.
 
-    Reads catalogs/pair_exclusion/annotated_n{n_objects-1}.json. When an expected
-    catalog file (_CATALOG_MIN_N <= n_prey <= _CATALOG_MAX_N) is missing, raises
-    FileNotFoundError by default to prevent silent puzzle divergence; pass
-    allow_catalog_fallback=True to warn to stderr and fall back to random sampling.
+    Resolves annotated_n{n_objects-1}.json via resolve_pair_exclusion_catalog()
+    (using bundled/checkout catalogs, CSPGEN_DATA_DIR, or
+    CSPGEN_EXTERNAL_CATALOGS_DIR for externalized n=9/10 catalogs). When an
+    expected catalog file (_CATALOG_MIN_N <= n_prey <= _CATALOG_MAX_N) is
+    missing, raises FileNotFoundError by default to prevent silent puzzle
+    divergence; pass allow_catalog_fallback=True to warn to stderr and fall
+    back to random sampling.
     When n_prey is outside the catalog range or no entry matches, returns None.
     Uses seed to shuffle matches before picking the first.
     """
     import sys as _sys
     n_prey = n_objects - 1
-    catalog_path = data_root() / "catalogs" / "pair_exclusion" / f"annotated_n{n_prey}.json"
-    if not catalog_path.exists():
+    catalog_path = resolve_pair_exclusion_catalog(f"annotated_n{n_prey}.json")
+    if not _is_existing_file(catalog_path):
         if _CATALOG_MIN_N <= n_prey <= _CATALOG_MAX_N:
             if n_prey in (9, 10):
                 msg = (
-                    f"[catalog] annotated_n{n_prey}.json not found -- "
+                    f"[catalog] annotated_n{n_prey}.json not found (checked {catalog_path}) -- "
                     "run `python3 -m tools.fetch_catalogs` (or `make fetch-catalogs`) "
-                    f'to fetch from cspgen/cspgen-datasets, or `make catalog ARGS="{n_prey}"` to rebuild it'
+                    "to fetch from cspgen/cspgen-datasets, set CSPGEN_EXTERNAL_CATALOGS_DIR "
+                    "to an existing external catalogs directory, or run "
+                    f'`make catalog ARGS="{n_prey}"` to rebuild it'
                 )
             else:
                 msg = (
-                    f"[catalog] annotated_n{n_prey}.json not found -- "
+                    f"[catalog] annotated_n{n_prey}.json not found (checked {catalog_path}) -- "
                     f'run `make catalog ARGS="{n_prey}"` to build it'
                 )
             if not allow_catalog_fallback:
