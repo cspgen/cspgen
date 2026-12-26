@@ -50,6 +50,11 @@ def make_error_envelope(
     return envelope
 
 
+def _is_spec_contract_error(exc: Exception) -> bool:
+    """Detect SpecContractError without importing non-stdlib modules."""
+    return any(cls.__name__ == "SpecContractError" for cls in type(exc).__mro__)
+
+
 def classify_synthesis_error(exc: Exception) -> tuple[str, bool, str]:
     """Map an exception to (error_code, retryable, hint)."""
     if isinstance(exc, TimeoutError):
@@ -64,16 +69,20 @@ def classify_synthesis_error(exc: Exception) -> tuple[str, bool, str]:
             False,
             "Check input file paths, output path permissions, JSON syntax, and CLI arguments.",
         )
+    if isinstance(exc, TypeError) or _is_spec_contract_error(exc):
+        return (
+            "INVALID_ARGS",
+            False,
+            "Check CLI flags, input paths, and config or skeleton parameters.",
+        )
     msg = str(exc).lower()
     primary_msg = msg.split(" params:", 1)[0].split("\nparams:", 1)[0]
-    if not isinstance(exc, (ValueError, TypeError)) and any(
+    if not isinstance(exc, ValueError) and any(
         tok in primary_msg
         for tok in (
             "exhausted",
             "no certifiable",
             "unable to synthesize",
-            "retries",
-            "attempts",
             "within budget",
         )
     ):
@@ -82,7 +91,23 @@ def classify_synthesis_error(exc: Exception) -> tuple[str, bool, str]:
             True,
             "Increase --budget or --max-retries, or relax target constraints.",
         )
-    if not isinstance(exc, TypeError) and any(
+    if isinstance(exc, ValueError):
+        is_gate_value_error = "must be" not in primary_msg and any(
+            tok in primary_msg
+            for tok in (
+                "gate 4",
+                "gate chain",
+                "tc4",
+                "violation",
+            )
+        )
+        if is_gate_value_error:
+            return (
+                "GATE_REJECTED",
+                True,
+                "Adjust target bounds, slack/deficit, or nontriviality constraints.",
+            )
+    elif any(
         tok in primary_msg
         for tok in (
             "gate",
@@ -98,7 +123,9 @@ def classify_synthesis_error(exc: Exception) -> tuple[str, bool, str]:
             True,
             "Adjust target bounds, slack/deficit, or nontriviality constraints.",
         )
-    if not isinstance(exc, (ValueError, TypeError)) and "budget" in primary_msg:
+    if not isinstance(exc, ValueError) and any(
+        tok in primary_msg for tok in ("budget", "retries", "attempts")
+    ):
         return (
             "BUDGET_EXHAUSTED",
             True,

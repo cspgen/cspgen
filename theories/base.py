@@ -114,9 +114,11 @@ class TheoryBase:
 
     def validate_boundary_conditions(self, spec: dict) -> None:
         """
-        Validate initial/terminal boundaries of spec.
-        Called by run_gates at the pre-gate, before any solver runs.
-        Default is a no-op for constraint/schedule theories without explicit states.
+        Validate spec schema invariants and (when applicable) initial/terminal
+        boundaries of spec. Called by run_gates at the pre-gate, before any
+        solver runs. Base default is a no-op for minimal test stubs; Core Suite
+        theories override this to enforce deeper schema validation at Pre-gate
+        (and explicit start/goal state checks for state-transition theories).
 
         Raise TheoryBoundaryError for domain boundary violations (valid schema, but
         start/goal states break exclusion rules or similar). run_gates catches this

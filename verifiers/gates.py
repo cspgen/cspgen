@@ -92,6 +92,13 @@ def _run_gate4_nontriviality(
         else None
     )
     sat_bound = _read_finite_scalar(theory.scalar_bound, spec, "scalar_bound(spec)")
+    unsat_bound = (
+        _read_finite_scalar(
+            theory.scalar_bound, validated_twin, "scalar_bound(twin_spec)"
+        )
+        if validated_twin is not None
+        else None
+    )
     triv_sat = _read_finite_scalar(
         theory.trivial_sat_bound, spec, "trivial_sat_bound(spec)"
     )
@@ -104,11 +111,8 @@ def _run_gate4_nontriviality(
                 f"{triv_sat} -- trivially SAT; re-propose"
             ),
         )
-    if validated_twin is None:
+    if validated_twin is None or unsat_bound is None:
         return None
-    unsat_bound = _read_finite_scalar(
-        theory.scalar_bound, validated_twin, "scalar_bound(twin_spec)"
-    )
     triv_unsat = _read_finite_scalar(
         theory.trivial_unsat_bound, validated_twin, "trivial_unsat_bound(twin_spec)"
     )
@@ -158,16 +162,23 @@ def run_gates(
     if "theory" not in spec:
         raise SpecContractError("run_gates: missing required framework key 'theory'")
     theory_name = spec["theory"]
-    if not isinstance(theory_name, str) or not theory_name.strip():
+    if not isinstance(theory_name, str) or not theory_name.isidentifier():
         raise SpecContractError(
-            f"run_gates: 'theory' must be a non-empty string, got {theory_name!r}"
+            f"run_gates: 'theory' must be a valid identifier string, got {theory_name!r}"
         )
     try:
         theory = load_theory(theory_name)
-    except (ImportError, ValueError) as exc:
-        raise SpecContractError(
-            f"run_gates: unknown or unloadable theory {theory_name!r}: {exc}"
-        ) from exc
+    except ImportError as exc:
+        cause = exc.__cause__
+        if (
+            isinstance(cause, ModuleNotFoundError)
+            and cause.name
+            in {f"theories.{theory_name}", f"theories.{theory_name}.solver"}
+        ):
+            raise SpecContractError(
+                f"run_gates: unknown theory {theory_name!r}: {exc}"
+            ) from exc
+        raise
 
     # Phase 2: theory boundary -- delegate field contract to the theory
     missing = theory.solve_required_fields() - spec.keys()
@@ -206,15 +217,7 @@ def run_gates(
         raise RuntimeError(
             "CRITICAL SOLVER DEFECT: solver returned sat=True but model is None"
         )
-    try:
-        witness_valid = theory.validate_witness(spec, result_sat.model)
-    except SpecContractError:
-        raise
-    except (KeyError, TypeError, ValueError) as exc:
-        raise SpecContractError(
-            f"run_gates: validate_witness rejected malformed spec: {exc}"
-        ) from exc
-    if not witness_valid:
+    if not theory.validate_witness(spec, result_sat.model):
         raise RuntimeError(
             f"CRITICAL SOLVER DEFECT: solver returned SAT but witness failed replay validation. "
             f"model={result_sat.model}"

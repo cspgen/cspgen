@@ -5,7 +5,7 @@ Exercises run_gates() against SAT/UNSAT twin pairs. T2.2b has
 has_scalar_bound()=True so Gate 3 is applicable and must be tested.
 
 Gate sequence:
-  Pre  -- validate_boundary_conditions (no-op for this theory)
+  Pre  -- validate_boundary_conditions (enforces spec schema via SpecContractError)
   1    -- SAT twin is SAT (alpha(G) <= workers)
   2    -- UNSAT twin is UNSAT (alpha(G) > workers after make_twin)
   replay_validator -- independent witness check between Gates 2 and 3

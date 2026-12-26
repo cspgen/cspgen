@@ -178,13 +178,13 @@ If your theory has a structural invariant that is cheaper than the solver, imple
 
 ### 2g. `validate_boundary_conditions(spec) -> None`
 
-**Default: no-op.** Override for theories with explicit start/goal states.
+**Base default: no-op.** Override in every Core Suite theory to enforce deeper spec schema validation at Pre-gate (and explicit start/goal state checks for state-transition theories).
 
-Called by `run_gates` at the pre-gate, before any solver runs. Raises `TheoryBoundaryError` if the boundary states are invalid; `run_gates` catches this and returns `GateResult(gate=0)` with the error message as the signal. A `TheoryBoundaryError` is a generator-fixable re-propose case - it does not indicate a pipeline error.
+Called by `run_gates` at the pre-gate, before any solver runs. Raises `TheoryBoundaryError` if domain boundary states are invalid; `run_gates` catches this and returns `GateResult(gate=0)` with the error message as the signal. A `TheoryBoundaryError` is a generator-fixable re-propose case - it does not indicate a pipeline error.
 
-The default no-op is correct for theories whose solvability is structural (acyclicity, satisfiability) rather than state-reachability. Do not override unless your theory has explicit `start`/`goal` states.
+For theories without explicit `start`/`goal` states (structural and constraint/schedule theories), override `validate_boundary_conditions` to invoke the theory's spec schema validator and wrap `(KeyError, TypeError, ValueError)` as `SpecContractError` so malformed specs hard-abort at Pre-gate before Gates 1-4 or witness replay run.
 
-**pair_exclusion pattern:** delegate to `valid_state` for start and goal. `valid_state` internally calls `_require_spec`, which performs deeper schema checks (capacity type, escort membership, start/goal key-set consistency against objects) that the top-level key-presence check does not cover. Errors from `_require_spec` are schema violations - re-raise as `SpecContractError` so they hard-abort the pipeline rather than masking as a soft gate=0 re-propose signal:
+**pair_exclusion pattern (explicit states + schema check):** delegate to `valid_state` for start and goal. `valid_state` internally calls `_require_spec`, which performs deeper schema checks (capacity type, escort membership, start/goal key-set consistency against objects) that the top-level key-presence check does not cover. Errors from `_require_spec` are schema violations - re-raise as `SpecContractError` so they hard-abort the pipeline rather than masking as a soft gate=0 re-propose signal:
 
 ```python
 def validate_boundary_conditions(self, spec):
@@ -196,11 +196,11 @@ def validate_boundary_conditions(self, spec):
             raise TheoryBoundaryError("goal state violates constraints")
     except TheoryBoundaryError:
         raise
-    except (KeyError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise SpecContractError(f"spec structure invalid at boundary check: {exc}") from exc
 ```
 
-**Test:** `test_boundary_conditions.py` - verify that a valid spec raises nothing; that an invalid start and an invalid goal each raise `TheoryBoundaryError`.
+**Test:** `test_boundary_conditions.py` / `tests/verifiers/test_gates_boundary.py` - verify that a valid spec raises nothing, that malformed specs raise `SpecContractError`, and (for state-transition theories) that an invalid start and an invalid goal each raise `TheoryBoundaryError`.
 
 ---
 

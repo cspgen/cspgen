@@ -21,7 +21,7 @@ from typing import Any
 import networkx as nx
 
 from cspgen._paths import prompts_dir
-from theories.base import SolveResult, TheoryBase
+from theories.base import SolveResult, SpecContractError, TheoryBase
 from theories.step_precedence.constants import N_ORD_CAP, N_ORD_CAP_STR
 from theories.step_precedence.prefilter import build_dependency_graph, prefilter
 from theories.step_precedence.replay_validator import replay_validator
@@ -175,6 +175,16 @@ class StepPrecedenceTheory(TheoryBase):
 
     def valid_state(self, spec: dict, state: dict) -> bool:
         return valid_state(spec, state)
+
+    def validate_boundary_conditions(self, spec: dict) -> None:
+        try:
+            _validate_solver_spec(spec, "validate_boundary_conditions")
+        except SpecContractError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SpecContractError(
+                f"spec structure invalid at boundary check: {exc}"
+            ) from exc
 
     def solve(self, spec: dict) -> SolveResult:
         _validate_solver_spec(spec, "solve")

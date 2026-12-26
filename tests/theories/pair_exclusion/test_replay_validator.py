@@ -47,6 +47,7 @@ def test_replay_validator_tampered(wgc_spec, tamper_fn, label):
 
 @pytest.mark.parametrize("bad_override", [
     {"capacity": True},
+    {"capacity": -1},
     {"objects": [["F"], "W", "G", "C"]},
     {"objects": ["F"]},
     {"start": {"F": ["L"], "W": "L", "G": "L", "C": "L"}},
@@ -57,6 +58,38 @@ def test_replay_validator_tampered(wgc_spec, tamper_fn, label):
 def test_replay_validator_rejects_bad_spec_with_value_error(wgc_spec, bad_override):
     with pytest.raises(ValueError):
         replay_validator({**wgc_spec, **bad_override}, {0: wgc_spec["start"]})
+
+
+def test_capacity_zero_escort_only_passes_solve_validate_and_run_gates():
+    from theories.base import SolveResult
+    from verifiers.gates import run_gates
+
+    spec = {
+        "theory": "pair_exclusion",
+        "objects": ["E", "A"],
+        "escort": "E",
+        "capacity": 0,
+        "start": {"E": "L", "A": "R"},
+        "goal": {"E": "R", "A": "R"},
+        "predation": [],
+    }
+    res_sat = _THEORY.solve(spec)
+    assert res_sat.sat is True
+    assert res_sat.model is not None
+    assert replay_validator(spec, res_sat.model) is True
+    assert _THEORY.validate_witness(spec, res_sat.model) is True
+    gate = run_gates(spec, res_sat, SolveResult(sat=False, model=None, formal_record={}))
+    assert gate.passed is True
+    assert gate.gate is None
+
+    # Moving cargo with capacity=0 must still be rejected as a bad witness.
+    cargo_move_spec = {
+        **spec,
+        "start": {"E": "L", "A": "L"},
+        "goal": {"E": "R", "A": "R"},
+    }
+    bad_model = {0: {"E": "L", "A": "L"}, 1: {"E": "R", "A": "R"}}
+    assert replay_validator(cargo_move_spec, bad_model) is False
 
 
 @pytest.mark.parametrize("bad_model", [

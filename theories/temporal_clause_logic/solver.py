@@ -17,7 +17,7 @@ from typing import Literal
 import networkx as nx
 from pydantic import BaseModel
 
-from theories.base import SolveResult, TheoryBase
+from theories.base import SolveResult, SpecContractError, TheoryBase
 from theories.temporal_clause_logic.prefilter import prefilter as _prefilter
 from theories.temporal_clause_logic.replay_validator import (
     replay_validator as _replay_validator,
@@ -430,6 +430,16 @@ class TemporalClauseLogicTheory(TheoryBase):
 
     def valid_state(self, spec: dict, state: dict) -> bool:
         return _valid_state(spec, state)
+
+    def validate_boundary_conditions(self, spec: dict) -> None:
+        try:
+            _require_spec(spec, "validate_boundary_conditions")
+        except SpecContractError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SpecContractError(
+                f"spec structure invalid at boundary check: {exc}"
+            ) from exc
 
     def has_scalar_bound(self) -> bool:
         return False
