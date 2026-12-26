@@ -1,7 +1,7 @@
 """
 Backward synthesizer for weighted_exclusion puzzles (T1.2b).
 
-Sample-and-certify loop -- no structural planting.
+Sample-and-certify loop, with optional planted mixed-side frontier graphs.
 
 The min-cut weight tau_w(G) is computed by the solver after sampling.
 target_cut_weight filters for a specific tau_w, or None accepts any value.
@@ -30,6 +30,12 @@ from typing import Any
 
 from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_json_aware
 from cspgen._paths import output_root
+from generators._bipartite import (
+    ensure_min_degree,
+    neutralize,
+    resolve_min_degree,
+    split_cover_graph,
+)
 from theories.weighted_exclusion.certifying_verifier import verify_candidate
 from theories.weighted_exclusion.prefilter import prefilter
 from theories.weighted_exclusion.solver import WeightedExclusionTheory
@@ -80,9 +86,10 @@ def _validate_max_retries(max_retries: int) -> None:
 
 def _sample_bipartite_graph(
     rng: random.Random,
+    min_degree: int = 0,
 ) -> tuple[list[str], list[list[str]], dict[str, float]]:
-    n_left = rng.randint(2, 4)
-    n_right = rng.randint(2, 4)
+    n_left = rng.randint(max(2, min_degree), max(4, min_degree))
+    n_right = rng.randint(max(2, min_degree), max(4, min_degree))
     left = [f"L{i}" for i in range(n_left)]
     right = [f"R{i}" for i in range(n_right)]
     weights: dict[str, float] = {v: float(rng.randint(1, 5)) for v in left + right}
@@ -93,7 +100,56 @@ def _sample_bipartite_graph(
                 edges.append([u, v])
     entities = left + right
     rng.shuffle(entities)
-    return entities, edges, weights
+    if min_degree:
+        raw_edges = [(u, v) for u, v in edges]
+        ensure_min_degree(left, right, raw_edges, min_degree, rng)
+        edges = [list(e) for e in raw_edges]
+    # Keep the default sampling stream intact, but never expose partition IDs.
+    presentation_rng = random.Random(0)
+    presentation_rng.setstate(rng.getstate())
+    return _neutralize_weighted(entities, edges, weights, presentation_rng)
+
+
+def _neutralize_weighted(
+    nodes: list[str], edges: Sequence[Sequence[str]], weights: dict[str, float],
+    rng: random.Random,
+) -> tuple[list[str], list[list[str]], dict[str, float]]:
+    entities, conflicts, mapping = neutralize(nodes, edges, rng)
+    remapped_weights = {mapping[v]: weights[v] for v in nodes}
+    return entities, conflicts, {v: remapped_weights[v] for v in entities}
+
+
+def _sample_frontier_graph(
+    rng: random.Random, target_cut_weight: float | None, min_degree: int, slack: float,
+) -> tuple[list[str], list[list[str]], dict[str, float]]:
+    """Plant a mixed-side optimum with a disjoint matching as lower bound.
+
+    Each matched independent vertex weighs at least its paired cover vertex.
+    The sum of the cheaper endpoints of the disjoint matching therefore
+    proves the planted cover's exact weight. Unmatched independent vertices
+    make both whole-partition budgets strictly larger, even with slack.
+    """
+    min_size = 2 * min_degree
+    max_size = min_size + 3
+    if target_cut_weight is not None:
+        max_size = min(max_size, int(target_cut_weight))
+    size = rng.randint(min_size, max_size)
+    nodes, edges, matching = split_cover_graph(size, 1, False, min_degree, rng)
+    if target_cut_weight is None:
+        cover_weights = [rng.randint(1, 5) for _ in matching]
+    else:
+        # Random positive integer composition of the requested optimum.
+        cuts = [0, *sorted(rng.sample(range(1, int(target_cut_weight)), size - 1)),
+                int(target_cut_weight)]
+        cover_weights = [b - a for a, b in zip(cuts, cuts[1:], strict=False)]
+    weights: dict[str, float] = {}
+    for (u, v), w in zip(matching, cover_weights, strict=True):
+        weights[u] = float(w)
+        weights[v] = float(w + rng.randint(0, 4))
+    for v in nodes:
+        if v not in weights:
+            weights[v] = float(math.floor(slack) + rng.randint(1, 5))
+    return _neutralize_weighted(nodes, edges, weights, rng)
 
 
 def _bf_cross_check(
@@ -231,8 +287,16 @@ def _try_candidate(
     slack: float = 0.0,
     deficit: float = 1.0,
     check_nontriviality: bool = False,
+    *,
+    min_degree: int = 0,
+    frontier: bool = False,
 ) -> tuple[dict, dict, object] | None:
-    entities, edges, weights = _sample_bipartite_graph(rng)
+    if frontier:
+        entities, edges, weights = _sample_frontier_graph(
+            rng, target_cut_weight, min_degree, slack
+        )
+    else:
+        entities, edges, weights = _sample_bipartite_graph(rng, min_degree)
     if not edges:
         return None
 
@@ -298,6 +362,9 @@ def _synthesize_core(
     slack: float = 0.0,
     deficit: float = 1.0,
     check_nontriviality: bool = False,
+    *,
+    min_degree: int = 0,
+    frontier: bool = False,
 ) -> tuple[dict, dict, object]:
     """
     Internal: find a valid SAT+UNSAT pair.
@@ -316,6 +383,17 @@ def _synthesize_core(
         target_cut_weight=target_cut_weight,
     )
 
+    min_degree = resolve_min_degree(min_degree, frontier)
+    check_nontriviality = check_nontriviality or frontier
+    if target_cut_weight is not None:
+        required_weight = 2 * min_degree if frontier else min_degree
+        if target_cut_weight < required_weight:
+            raise ValueError(
+                f"target_cut_weight must be >= {required_weight} for min_degree={min_degree}"
+            )
+        if frontier and not float(target_cut_weight).is_integer():
+            raise ValueError("frontier requires an integer target_cut_weight")
+
     rng = random.Random(seed)
 
     for _ in range(max_retries):
@@ -325,6 +403,8 @@ def _synthesize_core(
             slack=slack,
             deficit=deficit,
             check_nontriviality=check_nontriviality,
+            min_degree=min_degree,
+            frontier=frontier,
         )
         if found is not None:
             return found
@@ -347,6 +427,9 @@ def synthesize(
     slack: float = 0.0,
     deficit: float = 1.0,
     check_nontriviality: bool = False,
+    *,
+    min_degree: int = 0,
+    frontier: bool = False,
 ) -> dict:
     """Return a certified SAT spec."""
     certified, _twin, _result_unsat = _synthesize_core(
@@ -356,6 +439,8 @@ def synthesize(
         slack=slack,
         deficit=deficit,
         check_nontriviality=check_nontriviality,
+        min_degree=min_degree,
+        frontier=frontier,
     )
     return certified
 
@@ -367,6 +452,9 @@ def synthesize_pair(
     slack: float = 0.0,
     deficit: float = 1.0,
     check_nontriviality: bool = False,
+    *,
+    min_degree: int = 0,
+    frontier: bool = False,
 ) -> tuple[dict, dict]:
     """Return (certified SAT dict, certified UNSAT dict)."""
     sat_dict, twin, result_unsat = _synthesize_core(
@@ -376,6 +464,8 @@ def synthesize_pair(
         slack=slack,
         deficit=deficit,
         check_nontriviality=check_nontriviality,
+        min_degree=min_degree,
+        frontier=frontier,
     )
     agreement = sat_dict.get("solver_agreement") or "NetworkX+BF"
     unsat_dict = _certify_unsat(twin, result_unsat, solver_agreement=agreement)
@@ -441,6 +531,12 @@ def build_parser(cfg: dict[str, Any] | None = None) -> argparse.ArgumentParser:
         default=None,
         help="Explicit output path for SAT file (UNSAT file derived by appending _unsat).",
     )
+    parser.add_argument("--frontier", action="store_true",
+                        help="Require mixed-side covers, Gate 4 and minimum degree >= 3.")
+    parser.add_argument("--min-degree", type=int, default=0,
+                        help="Minimum vertex degree (frontier raises this floor to 3).")
+    parser.add_argument("--check-nontriviality", action="store_true",
+                        help="Require the Gate 4 non-triviality window.")
     parser.add_argument(
         "--json",
         action="store_true",
@@ -461,6 +557,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             target_cut_weight=args.target_cut_weight,
             seed=args.seed,
             max_retries=args.max_retries,
+            frontier=args.frontier,
+            min_degree=args.min_degree,
+            check_nontriviality=args.check_nontriviality,
         )
         cut_val = sat_spec["cut_weight"]
         stem = f"cut{int(cut_val)}" if cut_val == int(cut_val) else f"cut{cut_val}"

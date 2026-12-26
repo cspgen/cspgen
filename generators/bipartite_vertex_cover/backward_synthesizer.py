@@ -11,7 +11,7 @@ Sampling strategy:
   1. Create target_tau left vertices and target_tau right vertices.
   2. Plant matched edges (l_i, r_i) for i in range(target_tau).
   3. Add random cross-edges (l_i, r_j) with i != j at probability extra_edge_prob.
-  4. Shuffle vertex names so the bipartition is not obvious from ordering.
+  4. Permute vertex IDs, vertex order and edge order/orientation.
   5. Set k = target_tau (tightest SAT budget).
   6. Run prefilter; verify compute_tau == target_tau.
   7. Solve unconstrained to confirm tau; derive SAT/UNSAT twin pair.
@@ -29,6 +29,12 @@ from typing import Any
 
 from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_json_aware
 from cspgen._paths import output_root
+from generators._bipartite import (
+    ensure_min_degree,
+    neutralize,
+    resolve_min_degree,
+    split_cover_graph,
+)
 from theories.bipartite_vertex_cover.prefilter import prefilter
 from theories.bipartite_vertex_cover.solver import BipartiteVertexCoverTheory
 from theories.bipartite_vertex_cover.spec_models import (
@@ -109,7 +115,7 @@ def _validate_slack_deficit_params(
 
 
 def _sample_bipartite_graph(
-    target_tau: int, extra_edge_prob: float, rng: random.Random
+    target_tau: int, extra_edge_prob: float, rng: random.Random, min_degree: int = 0
 ) -> tuple[list[str], list[list[str]]]:
     left = [f"v{i}" for i in range(target_tau)]
     right = [f"v{target_tau + i}" for i in range(target_tau)]
@@ -122,11 +128,25 @@ def _sample_bipartite_graph(
                 edges.append([left[i], right[j]])
     vertices = left + right
     rng.shuffle(vertices)
+    if min_degree:
+        raw_edges = [(u, v) for u, v in edges]
+        ensure_min_degree(left, right, raw_edges, min_degree, rng)
+        edges = [list(e) for e in raw_edges]
+    return _neutralize_legacy(vertices, edges, rng)
+
+
+def _neutralize_legacy(
+    vertices: list[str], edges: list[list[str]], rng: random.Random
+) -> tuple[list[str], list[list[str]]]:
+    # Do not disturb the legacy structural sampling stream on retries.
+    presentation_rng = random.Random(0)
+    presentation_rng.setstate(rng.getstate())
+    vertices, edges, _ = neutralize(vertices, edges, presentation_rng)
     return vertices, edges
 
 
 def _sample_unique_bipartite_graph(
-    target_tau: int, extra_edge_prob: float, rng: random.Random
+    target_tau: int, extra_edge_prob: float, rng: random.Random, min_degree: int = 0
 ) -> tuple[list[str], list[list[str]]]:
     """Sample a bipartite graph with strict Hall surplus so C*=left is the unique MVC."""
     left = [f"v{i}" for i in range(target_tau)]
@@ -140,6 +160,10 @@ def _sample_unique_bipartite_graph(
                 continue
             if rng.random() < extra_edge_prob:
                 raw_edges.append([left[i], right[j]])
+    if min_degree:
+        pairs = [(u, v) for u, v in raw_edges]
+        ensure_min_degree(left, right, pairs, min_degree, rng)
+        raw_edges = [list(e) for e in pairs]
     edges = [
         [v, u] if rng.random() < 0.5 else [u, v]
         for u, v in raw_edges
@@ -147,36 +171,7 @@ def _sample_unique_bipartite_graph(
     rng.shuffle(edges)
     vertices = left + right
     rng.shuffle(vertices)
-    return vertices, edges
-
-
-def _populate_split_cover_half(
-    cover_side: list[str],
-    indep_side: list[str],
-    unique_cover: bool,
-    rng: random.Random,
-) -> list[tuple[str, str]]:
-    """Build matching/Hall-surplus backbone and sparse edges for one split-cover half."""
-    edges: list[tuple[str, str]] = []
-    existing: set[tuple[str, str]] = set()
-    size = len(cover_side)
-    for idx in range(size):
-        edges.append((cover_side[idx], indep_side[idx]))
-        existing.add((cover_side[idx], indep_side[idx]))
-        if unique_cover:
-            edges.append((cover_side[idx], indep_side[idx + 1]))
-            existing.add((cover_side[idx], indep_side[idx + 1]))
-    start_extra = size + 1 if unique_cover else size
-    for j in range(start_extra, len(indep_side)):
-        pair = (rng.choice(cover_side), indep_side[j])
-        edges.append(pair)
-        existing.add(pair)
-    for u in cover_side:
-        for v in indep_side:
-            if (u, v) not in existing and rng.random() < 0.25:
-                edges.append((u, v))
-                existing.add((u, v))
-    return edges
+    return _neutralize_legacy(vertices, edges, rng)
 
 
 def _sample_split_cover_bipartite_graph(
@@ -184,47 +179,16 @@ def _sample_split_cover_bipartite_graph(
     slack: int,
     unique_cover: bool,
     rng: random.Random,
+    min_degree: int = 0,
 ) -> tuple[list[str], list[list[str]]]:
-    """Sample a split-cover bipartite graph with tau=target_tau and slack room.
-
-    Guaranteed single-component connected when unique_cover=True (via the
-    Hall-surplus path backbone); for unique_cover=False, rare disconnected
-    draws are filtered by trivial_sat_bound / Gate 4a in _synthesize_core.
-    """
+    """Plant a mixed-side cover with room for slack and optional degree floor."""
     if target_tau < 2:
-        raise ValueError(
-            f"_sample_split_cover_bipartite_graph requires target_tau >= 2, got {target_tau}"
-        )
-    a = target_tau // 2
-    b = target_tau - a
-    margin = max(1, slack + 1)
-    left_cover = [f"L1_{i}" for i in range(a)]
-    right_cover = [f"R1_{i}" for i in range(b)]
-    right_indep = [f"R2_{i}" for i in range(a + margin)]
-    left_indep = [f"L2_{i}" for i in range(b + margin)]
-
-    raw_edges = _populate_split_cover_half(
-        left_cover, right_indep, unique_cover, rng
-    ) + _populate_split_cover_half(
-        right_cover, left_indep, unique_cover, rng
+        raise ValueError("split-cover graph requires target_tau >= 2")
+    nodes, edges, _ = split_cover_graph(
+        target_tau, slack + 1, unique_cover, min_degree, rng
     )
-    for idx in range(min(a, b)):
-        raw_edges.append((left_cover[idx], right_cover[idx]))
-    if b > a:
-        raw_edges.append((left_cover[0], right_cover[a]))
-
-    raw_nodes = left_cover + right_cover + right_indep + left_indep
-    names = [f"v{i}" for i in range(len(raw_nodes))]
-    rng.shuffle(names)
-    mapping = dict(zip(raw_nodes, names, strict=True))
-    edges = [
-        [mapping[v], mapping[u]] if rng.random() < 0.5 else [mapping[u], mapping[v]]
-        for u, v in raw_edges
-    ]
-    rng.shuffle(edges)
-    vertices = list(names)
-    rng.shuffle(vertices)
-    return vertices, edges
+    vertices, new_edges, _ = neutralize(nodes, edges, rng)
+    return vertices, new_edges
 
 
 def _populate_random_split_half(
@@ -291,16 +255,7 @@ def _sample_general_small_bipartite_graph(
         raw_edges = [(u, v) for u in left for v in right if rng.random() < p]
         raw_nodes = left + right
 
-    names = [f"v{i}" for i in range(len(raw_nodes))]
-    rng.shuffle(names)
-    mapping = dict(zip(raw_nodes, names, strict=True))
-    edges = [
-        [mapping[v], mapping[u]] if rng.random() < 0.5 else [mapping[u], mapping[v]]
-        for u, v in raw_edges
-    ]
-    rng.shuffle(edges)
-    vertices = list(names)
-    rng.shuffle(vertices)
+    vertices, edges, _ = neutralize(raw_nodes, raw_edges, rng)
     return vertices, edges
 
 
@@ -312,15 +267,16 @@ def _sample_candidate_graph(
     rng: random.Random,
     *,
     prefer_general_small: bool = False,
+    min_degree: int = 0,
 ) -> tuple[list[str], list[list[str]]]:
-    """Dispatch graph sampling while preserving exact legacy RNG at defaults."""
-    if prefer_general_small and not unique_cover:
+    """Dispatch graph sampling; degree-constrained paths plant a matching."""
+    if prefer_general_small and not unique_cover and not min_degree:
         return _sample_general_small_bipartite_graph(target_tau, slack, rng)
     if slack > 0 or check_nontriviality:
-        return _sample_split_cover_bipartite_graph(target_tau, slack, unique_cover, rng)
+        return _sample_split_cover_bipartite_graph(target_tau, slack, unique_cover, rng, min_degree)
     if unique_cover:
-        return _sample_unique_bipartite_graph(target_tau, 0.25, rng)
-    return _sample_bipartite_graph(target_tau, 0.3, rng)
+        return _sample_unique_bipartite_graph(target_tau, 0.25, rng, min_degree)
+    return _sample_bipartite_graph(target_tau, 0.3, rng, min_degree)
 
 
 def _certify(spec: dict, result_sat) -> dict:
@@ -375,6 +331,8 @@ def _synthesize_core(
     check_nontriviality: bool = False,
     *,
     prefer_general_small: bool = False,
+    min_degree: int = 0,
+    frontier: bool = False,
 ) -> tuple[dict, dict, object]:
     """
     Internal: find a valid SAT+UNSAT pair.
@@ -386,7 +344,17 @@ def _synthesize_core(
     _validate_max_retries(max_retries)
     _validate_seed(seed)
     _validate_unique_cover(unique_cover)
+    min_degree = resolve_min_degree(min_degree, frontier)
+    if not isinstance(check_nontriviality, bool):
+        raise TypeError("check_nontriviality must be a bool")
+    check_nontriviality = check_nontriviality or frontier
     _validate_slack_deficit_params(target_tau, slack, deficit, check_nontriviality)
+    required_tau = 2 * min_degree if slack > 0 or check_nontriviality else min_degree
+    if target_tau < required_tau:
+        raise ValueError(
+            f"target_tau must be >= {required_tau} for min_degree={min_degree} "
+            "and the requested cover mode"
+        )
 
     rng = random.Random(seed)
 
@@ -398,6 +366,7 @@ def _synthesize_core(
             check_nontriviality,
             rng,
             prefer_general_small=prefer_general_small,
+            min_degree=min_degree,
         )
 
         candidate = {
@@ -467,6 +436,8 @@ def synthesize(
     check_nontriviality: bool = False,
     *,
     prefer_general_small: bool = False,
+    min_degree: int = 0,
+    frontier: bool = False,
 ) -> dict:
     """Return a certified SAT spec with tau == target_tau."""
     certified, _twin, _result_unsat = _synthesize_core(
@@ -478,6 +449,8 @@ def synthesize(
         deficit=deficit,
         check_nontriviality=check_nontriviality,
         prefer_general_small=prefer_general_small,
+        min_degree=min_degree,
+        frontier=frontier,
     )
     return certified
 
@@ -492,6 +465,8 @@ def synthesize_pair(
     check_nontriviality: bool = False,
     *,
     prefer_general_small: bool = False,
+    min_degree: int = 0,
+    frontier: bool = False,
 ) -> tuple[dict, dict]:
     """Return (certified SAT dict, certified UNSAT dict)."""
     sat_dict, twin, result_unsat = _synthesize_core(
@@ -503,6 +478,8 @@ def synthesize_pair(
         deficit=deficit,
         check_nontriviality=check_nontriviality,
         prefer_general_small=prefer_general_small,
+        min_degree=min_degree,
+        frontier=frontier,
     )
     unsat_dict = _certify_unsat(twin, result_unsat)
     CertifiedBipartiteVertexCoverSpec.model_validate(unsat_dict)
@@ -540,9 +517,9 @@ def build_parser(cfg: dict[str, Any] | None = None) -> argparse.ArgumentParser:
     parser.add_argument(
         "--target-tau",
         type=int,
-        default=2,
+        default=None,
         dest="target_tau",
-        help="Minimum vertex cover size tau. Default: 2.",
+        help="Minimum vertex cover size tau. Default: 2 (frontier: at least 6).",
     )
     parser.add_argument(
         "--seed",
@@ -564,6 +541,12 @@ def build_parser(cfg: dict[str, Any] | None = None) -> argparse.ArgumentParser:
         default=None,
         help="Explicit output path for SAT file (UNSAT file derived by appending _unsat).",
     )
+    parser.add_argument("--frontier", action="store_true",
+                        help="Require mixed-side covers, Gate 4 and minimum degree >= 3.")
+    parser.add_argument("--min-degree", type=int, default=0,
+                        help="Minimum vertex degree (frontier raises this floor to 3).")
+    parser.add_argument("--check-nontriviality", action="store_true",
+                        help="Require the Gate 4 non-triviality window.")
     parser.add_argument(
         "--json",
         action="store_true",
@@ -580,12 +563,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         return code
 
     try:
+        target_tau = args.target_tau
+        if target_tau is None:
+            degree = resolve_min_degree(args.min_degree, args.frontier)
+            mixed = args.frontier or args.check_nontriviality
+            target_tau = max(2, 2 * degree if mixed else degree)
         sat_spec, unsat_spec = synthesize_pair(
-            target_tau=args.target_tau,
+            target_tau=target_tau,
             seed=args.seed,
             max_retries=args.max_retries,
+            frontier=args.frontier,
+            min_degree=args.min_degree,
+            check_nontriviality=args.check_nontriviality,
         )
-        stem = f"tau{args.target_tau}"
+        stem = f"tau{target_tau}"
         sat_path, unsat_path = _prepare_output_paths(stem, args.output)
         sat_spec["twin_path"] = unsat_path.name
         unsat_spec["twin_path"] = sat_path.name
