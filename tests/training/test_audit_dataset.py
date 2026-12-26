@@ -160,15 +160,21 @@ def test_rlvr_sft_chat_and_separate_shards_formats(tmp_path: Path) -> None:
     assert sft_report["leakage"]["passed"] is True
     assert sft_report["telemetry"]["prose_length"]["chars"]["count"] == 8
 
-    # With verify_oracles=True on sft_chat: warns oracle_response_missing in default mode, fails under strict.
+    # SFT chat omits oracle metadata by design; skipped scores are not warnings.
     sft_oracle_non_strict = audit_dataset([sft_dir], verify_oracles=True, strict=False, repo_root=_REPO_ROOT)
     assert sft_oracle_non_strict["ok"] is True
     assert sft_oracle_non_strict["oracle_verification"]["oracles_skipped"] == 8
-    assert any(f["code"] == "oracle_response_missing" for f in sft_oracle_non_strict["findings"])
+    assert not any(f["code"] == "oracle_response_missing" for f in sft_oracle_non_strict["findings"])
 
     sft_oracle_strict = audit_dataset([sft_dir], verify_oracles=True, strict=True, repo_root=_REPO_ROOT)
-    assert sft_oracle_strict["ok"] is False
-    assert any(f["code"] == "oracle_response_missing" for f in sft_oracle_strict["findings"])
+    assert sft_oracle_strict["ok"] is True
+    assert sft_oracle_strict["findings"] == []
+    assert sft_oracle_strict["oracle_verification"]["oracles_skipped"] == 8
+    assert sft_oracle_strict["oracle_verification"]["oracles_verified"] == 0
+
+    proc = _run_cli(str(sft_dir), "--verify-oracles", "--strict", "--json")
+    assert proc.returncode == 0, f"CLI failed:\n{proc.stdout}\n{proc.stderr}"
+    assert json.loads(proc.stdout)["ok"] is True
 
 
 def test_empty_manifest_and_loose_files_and_spec_dirs(tmp_path: Path) -> None:

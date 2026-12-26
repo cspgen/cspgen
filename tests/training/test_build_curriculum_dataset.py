@@ -774,6 +774,19 @@ def test_max_prompt_chars_enforcement(tmp_path: Path) -> None:
         )
 
 
+def test_max_prompt_chars_rejects_macro_dag_slices(tmp_path: Path) -> None:
+    out_dir = tmp_path / "capped_macro"
+    with pytest.raises(ValueError, match="max_prompt_chars.*MacroDAG"):
+        build_curriculum_dataset(
+            pairs_per_theory=0,
+            pairs_per_motif=1,
+            motifs=("linear_2",),
+            max_prompt_chars=2000,
+            output_dir=out_dir,
+        )
+    assert not out_dir.exists()
+
+
 def test_size_profile_and_max_prompt_chars_validation(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="size_profile"):
         build_curriculum_dataset(

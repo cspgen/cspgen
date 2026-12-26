@@ -1213,6 +1213,12 @@ def build_curriculum_dataset(
         max_prompt_chars=max_prompt_chars,
     )
 
+    if max_prompt_chars is not None and pairs_per_motif > 0 and resolved_motifs:
+        raise ValueError(
+            "max_prompt_chars is not supported for MacroDAG slices; "
+            "set pairs_per_motif=0 to cap single-theory prompts only"
+        )
+
     rng = random.Random(seed)
     dedup_index = DedupIndex.from_repo_held_out(_REPO_ROOT)
     records: list[dict[str, Any]] = []
@@ -1453,7 +1459,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-prompt-chars",
         type=int,
         default=None,
-        help="Optional hard upper bound on rendered user prompt character count per single-theory twin.",
+        help="Optional hard upper bound on rendered user prompt character count per single-theory twin. Requires --pairs-per-motif 0 (or no MacroDAG motifs).",
     )
     return parser
 

@@ -124,7 +124,7 @@ All flags match `cspgen/_manifest.py` (`python3 -m cspgen build-training-batch -
 | `--require-unsat-cert` / `--no-require-unsat-cert` | `--require-unsat-cert` | Require `unsat_certificate` in RLVR/SFT prompts and oracle responses |
 | `--prompt-style` | `json_only` | System/user prompt framing for RLVR/SFT exports (`json_only` or `reasoning_json`) |
 | `--size-profile` | `eval_matched` | Single-theory graph size profile (`default` or `eval_matched`) |
-| `--max-prompt-chars` | `None` | Optional hard upper bound on rendered user prompt character count per single-theory twin |
+| `--max-prompt-chars` | `None` | Optional hard upper bound on rendered user prompt character count per single-theory twin; requires no MacroDAG slices |
 
 ---
 
@@ -309,7 +309,7 @@ rlvr_res = score_completion(rlvr_row["ground_truth"], completion_text, require_u
 - **3-stage JSON extraction (`_parse_json_object()`):** Parses completions by trying (1) direct `json.loads`, (2) Markdown fenced code blocks searched last-to-first (`json`-tagged blocks first, then generic fenced blocks), and (3) outer `{` to `rindex("}")` searched backward from the last `{`.
 - **Shaped reward breakdown (`score_completion(..., shaped=True)`):** By default (`shaped=False`), `score_completion()` returns binary `1.0` / `0.0`. With `shaped=True`, `components` allocates `format` (`0.10`), `sat` (`0.20`), and `proof` (`0.70 * proof_credit`), capped at `0.999999` on any non-passing completion. Bare-verdict guesses without a valid witness or UNSAT certificate therefore cap at `<= 0.30`.
 - **Concurrency & `_SOLVE_LOCK`:** `verifiers/rlvr_reward.py` guards `theory.solve()` with a process-local `threading.Lock` (`_SOLVE_LOCK`) because Z3's C++ global context is not thread-safe. For parallel reward evaluation across a batch, use `ProcessPoolExecutor` rather than `ThreadPoolExecutor`.
-- **MacroDAG prompt-length tail sizing:** Multi-unit `MacroDAG` prompts (especially `hourglass`, `chain4`, and `latent` supergraphs) have a heavier token tail than single-theory prompts. Size trainer `max_prompt_length` and `max_completion_length` for the MacroDAG tail, and pass `--max-prompt-chars` when you need a strict cap on single-theory prompts.
+- **MacroDAG prompt-length tail sizing:** Multi-unit `MacroDAG` prompts (especially `hourglass`, `chain4`, and `latent` supergraphs) have a heavier token tail than single-theory prompts. Size trainer `max_prompt_length` and `max_completion_length` for the MacroDAG tail, and pass `--max-prompt-chars` with `--pairs-per-motif 0` when you need a strict cap on single-theory prompts. Combining the cap with generated MacroDAG slices is rejected instead of silently ignoring it.
 - **Shared 3-theme caveat:** All 8 Core Suite theories share 3 universal narrative themes (`lab_protocol`, `logistics`, `server_ops`; `3 x 8 = 24` files, plus `2` `pair_exclusion`-only themes `river` and `space_station` = `26` total under `prose/prompts/*/themes/`). Large deterministic training draws therefore cycle a compact surface grammar; pair synthetic shards with broader mixtures or `L3` adaptation to limit template overfitting.
 
 ---
@@ -342,7 +342,7 @@ To verify generated specs directly with the Core Suite verifiers and Gate 4 clif
 - **Integrity:** Pure-ASCII UTF-8 bytes, `manifest.json` required keys and aggregate counts, per-shard SHA-256 and record counts, `shard["split"]` polarity matching, unlisted `shard_*.json(l)` detection (`unlisted_shard_file` warning), per-format record schema validation, and pure-ASCII prose/prompt/message text.
 - **Leakage & Deduplication:** Fresh `fingerprint_spec()` verification against stored hashes (`hash_mismatch`), held-out leakage checks via `DedupIndex.from_repo_held_out()` (`held_out_leak` with source provenance), and intra-dataset duplicate checks (`intra_dataset_duplicate`). For `sft_chat` records without `spec`, audits stored `metadata` hashes.
 - **Telemetry & Gate 4 Cliffs:** SAT/UNSAT balance (`sat_unsat_imbalance` warning when imbalanced), slice distributions (`kind`, `theory`, `motif`, `level`, `theme`, `bridge_mode`), `slack`/`deficit` histograms, prose char/word percentiles, and Gate 4 cliff margins across all scalar-bounded single-theory and MacroDAG units (`gate4_cliff_violation`).
-- **Oracle Verification (`--verify-oracles`):** Re-verifies every `spec` via `THEORY_REGISTRY` or `_check_macro_dag_spec(..., allow_unpaired=True)` and grades every present `oracle_response` via `verifiers.rlvr_reward.score_completion(..., require_unsat_cert=...)`. Missing `oracle_response` records increment `oracles_skipped` and emit `oracle_response_missing` warning.
+- **Oracle Verification (`--verify-oracles`):** Re-verifies every `spec` via `THEORY_REGISTRY` or `_check_macro_dag_spec(..., allow_unpaired=True)` and grades every present `oracle_response` via `verifiers.rlvr_reward.score_completion(..., require_unsat_cert=...)`. Missing `oracle_response` records increment `oracles_skipped`. Raw/RLVR records with missing scoring metadata still emit an `oracle_response_missing` warning, while SFT chat records intentionally omit it and do not warn.
 
 **Exit semantics:** Exits `0` iff `ok` is `True` (zero `"error"` findings, and zero `"warning"` findings under `--strict`), else exits `1` (printing pure-ASCII JSON to stdout when `--json` is passed).
 
