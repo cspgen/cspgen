@@ -135,8 +135,13 @@ def test_backward_synthesizer_missing_external_catalog_mentions_fetch_tool(
         return orig_exists(path_obj)
 
     monkeypatch.setattr(Path, "exists", _fake_exists)
-    with pytest.raises(FileNotFoundError, match=r"annotated_n9\.json.*tools\.fetch_catalogs"):
+    with pytest.raises(
+        FileNotFoundError, match=r"annotated_n9\.json.*tools\.fetch_catalogs"
+    ) as exc_info:
         backward_synthesizer._from_catalog(10, 2, None, None, 0)
+    message = str(exc_info.value)
+    assert "(checked " in message
+    assert "CSPGEN_EXTERNAL_CATALOGS_DIR" in message
 
 
 def test_wheel_mode_fetch_and_lookup_agree_without_shadowing_bundled_data(
@@ -190,6 +195,7 @@ def test_wheel_mode_fetch_and_lookup_agree_without_shadowing_bundled_data(
     assert (expected_dest / "annotated_n9.json").is_file()
     assert not (bundled_n4.parent / "annotated_n9.json").exists()
     assert _paths.data_root() == fake_bundled
+    assert _paths.resolve_data_file("configs/macro_dag/skel.json") == bundled_cfg
     assert _paths.resolve_pair_exclusion_catalog("annotated_n4.json") == bundled_n4
     entry = backward_synthesizer._from_catalog(10, 2, None, None, 0)
     assert entry is not None
@@ -247,9 +253,25 @@ def test_external_catalogs_env_override_flat_and_nested_without_shadowing(
     entry = backward_synthesizer._from_catalog(10, 2, None, None, 0)
     assert entry is not None and entry["L_min"] == 7
 
-    # Nested cspgen-datasets clone layout is also supported.
+    # Even if a nested subdir also exists, a flat external catalog keeps ext_dir active.
+    (ext_dir / "catalogs" / "pair_exclusion").mkdir(parents=True)
+    assert fetch_catalogs.default_dest_dir() == ext_dir.resolve()
+
+    # Nested cspgen-datasets clone layout is auto-detected consistently by lookup and fetch.
+    nested_dir = (src / "catalogs" / "pair_exclusion").resolve()
     monkeypatch.setenv("CSPGEN_EXTERNAL_CATALOGS_DIR", f"  {src}  ")
+    assert fetch_catalogs.default_dest_dir() == nested_dir
     assert _paths.resolve_pair_exclusion_catalog("annotated_n9.json") == n9_src.resolve()
+    assert (
+        _paths.resolve_pair_exclusion_catalog("annotated_n10.json")
+        == nested_dir / "annotated_n10.json"
+    )
+    assert fetch_catalogs.fetch_catalogs(
+        names=["annotated_n9.json"], verify_only=True
+    ) == {"annotated_n9.json": "verified"}
+    assert fetch_catalogs.fetch_catalogs(names=["annotated_n9.json"]) == {
+        "annotated_n9.json": "cached"
+    }
 
 
 def test_whitespace_env_vars_treated_consistently_in_wheel_mode(
@@ -285,7 +307,10 @@ def test_whitespace_env_vars_treated_consistently_in_wheel_mode(
     "exc",
     [
         "url_error",
+        "http_error",
         "timeout_error",
+        "incomplete_read",
+        "connection_reset",
     ],
 )
 def test_fetch_catalogs_offline_errors_emit_actionable_hint(
@@ -294,20 +319,45 @@ def test_fetch_catalogs_offline_errors_emit_actionable_hint(
     capsys: pytest.CaptureFixture[str],
     exc: str,
 ) -> None:
+    import http.client
     import urllib.error
 
     dest = tmp_path / "dest"
 
-    def _fail_download(*_args: object, **_kwargs: object) -> None:
+    def _fail_download(url: str, tmp_file: Path, timeout: float) -> None:
+        del timeout
+        tmp_file.write_bytes(b"partial-download")
+        assert tmp_file.is_file()
         if exc == "url_error":
             raise urllib.error.URLError("offline")
-        raise TimeoutError("timed out")
+        if exc == "http_error":
+            raise urllib.error.HTTPError(
+                url,
+                503,
+                "Service Unavailable",
+                hdrs=http.client.HTTPMessage(),
+                fp=None,
+            )
+        if exc == "timeout_error":
+            raise TimeoutError("timed out")
+        if exc == "incomplete_read":
+            raise http.client.IncompleteRead(b"partial-download", expected=128)
+        raise ConnectionResetError("connection reset by peer")
 
     monkeypatch.setattr(fetch_catalogs, "_download_to_tmp", _fail_download)
     rc = fetch_catalogs.main(["--dest", str(dest), "annotated_n9.json"])
     assert rc == 1
     captured = capsys.readouterr()
-    assert "--source-dir" in captured.err
-    assert "--dest" in captured.err
+    assert "--source-dir <path> [--dest <dir>]" in captured.err
     assert "CSPGEN_EXTERNAL_CATALOGS_DIR" in captured.err
     assert not (dest / "annotated_n9.json.tmp").exists()
+
+
+def test_fetch_catalogs_non_network_value_error_omits_offline_hint(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rc = fetch_catalogs.main(["annotated_n99.json"])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert "Unknown catalog name" in captured.err
+    assert "--source-dir" not in captured.err

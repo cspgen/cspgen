@@ -12,13 +12,11 @@ Usage:
 import argparse
 import json
 from collections import defaultdict
-from pathlib import Path
 
+from cspgen._paths import _is_existing_file, output_root, resolve_pair_exclusion_catalog
 from theories.pair_exclusion.spec_models import PairExclusionSemantics
 
 _TIER_ORDER = {"S": 0, "A": 1, "B": 2, "REJECT": 3}
-_CATALOG_DIR = Path(__file__).resolve().parent.parent.parent / "catalogs" / "pair_exclusion"
-_OUT_DIR = Path(__file__).resolve().parent.parent.parent / "puzzles" / "pair_exclusion"
 
 _REQUIRED_ENTRY_KEYS = {"puzzle_grade", "N_paths", "L_min"}
 
@@ -76,7 +74,7 @@ def _to_spec(entry):
     }
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Extract S/A/B-tier catalog entries as certified puzzle specs."
     )
@@ -88,13 +86,13 @@ def main():
         "--split", action="store_true",
         help="Also write one JSON file per puzzle in addition to the merged array.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     threshold = _TIER_ORDER[args.min_tier]
 
     entries = []
     for n in range(4, 11):
-        path = _CATALOG_DIR / f"annotated_n{n}.json"
-        if not path.exists():
+        path = resolve_pair_exclusion_catalog(f"annotated_n{n}.json")
+        if not _is_existing_file(path):
             continue
         try:
             loaded = json.loads(path.read_text())
@@ -117,14 +115,15 @@ def main():
         -e["L_min"],
     ))
 
-    _OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = output_root() / "puzzles" / "pair_exclusion"
+    out_dir.mkdir(parents=True, exist_ok=True)
     specs = [_to_spec(e) for e in playable]
 
-    merged_path = _OUT_DIR / "graded_puzzles.json"
+    merged_path = out_dir / "graded_puzzles.json"
     merged_path.write_text(json.dumps(specs, indent=2))
     print(f"Wrote {len(specs)} puzzles -> {merged_path}")
 
-    tier_counts = defaultdict(int)
+    tier_counts: dict[str, int] = defaultdict(int)
     for e in playable:
         tier_counts[e["puzzle_grade"]["tier"]] += 1
     for tier in ["S", "A", "B"]:
@@ -140,10 +139,10 @@ def main():
             stem_counts[stem] += 1
             idx = stem_counts[stem]
             fname = f"{stem}.json" if idx == 1 else f"{stem}_{idx}.json"
-            out = _OUT_DIR / fname
+            out = out_dir / fname
             out.write_text(json.dumps(_to_spec(e), indent=2))
             written.append(fname)
-        print(f"\nAlso wrote {len(written)} individual files to {_OUT_DIR}/")
+        print(f"\nAlso wrote {len(written)} individual files to {out_dir}/")
 
 
 if __name__ == "__main__":

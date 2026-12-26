@@ -80,6 +80,10 @@ def test_external_catalog_resolution_precedence_and_no_shadowing(
     bundled_n4.write_text("[]", encoding="utf-8")
     cwd_dir = tmp_path / "work"
     cwd_dir.mkdir()
+    # Decoy annotated_n4.json in cwd must never shadow bundled data.
+    cwd_decoy_n4 = cwd_dir / "catalogs" / "pair_exclusion" / "annotated_n4.json"
+    cwd_decoy_n4.parent.mkdir(parents=True)
+    cwd_decoy_n4.write_text('[{"tau": 999}]', encoding="utf-8")
 
     monkeypatch.setattr(_paths, "_CHECKOUT_ROOT", fake_checkout)
     monkeypatch.setattr(_paths, "_BUNDLED_DATA_ROOT", fake_bundled)
@@ -96,10 +100,86 @@ def test_external_catalog_resolution_precedence_and_no_shadowing(
     )
 
     custom_data = tmp_path / "custom_data"
-    custom_data.mkdir()
+    custom_data_n9 = custom_data / "catalogs" / "pair_exclusion" / "annotated_n9.json"
+    custom_data_n9.parent.mkdir(parents=True)
+    custom_data_n9.write_text("[]", encoding="utf-8")
     monkeypatch.setenv("CSPGEN_DATA_DIR", f" {custom_data} ")
     assert _paths.data_root() == custom_data.resolve()
     assert (
         _paths.resolve_pair_exclusion_catalog("annotated_n9.json")
-        == custom_data.resolve() / "catalogs" / "pair_exclusion" / "annotated_n9.json"
+        == custom_data_n9.resolve()
     )
+
+    # CSPGEN_EXTERNAL_CATALOGS_DIR takes precedence over CSPGEN_DATA_DIR for n9/n10 only.
+    ext_dir = tmp_path / "ext_override"
+    ext_dir.mkdir()
+    monkeypatch.setenv("CSPGEN_EXTERNAL_CATALOGS_DIR", f" {ext_dir} ")
+    assert _paths.data_root() == custom_data.resolve()
+    assert _paths.external_catalogs_dir() == ext_dir.resolve()
+    assert (
+        _paths.resolve_pair_exclusion_catalog("annotated_n9.json")
+        == ext_dir.resolve() / "annotated_n9.json"
+    )
+    assert (
+        _paths.resolve_pair_exclusion_catalog("annotated_n4.json")
+        == custom_data.resolve() / "catalogs" / "pair_exclusion" / "annotated_n4.json"
+    )
+
+
+def test_extract_graded_puzzles_respects_external_catalogs_and_output_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from generators.pair_exclusion import extract_graded_puzzles
+
+    def _entry(n: int, tier: str, score: int) -> dict[str, object]:
+        objects = ["E"] + [f"o{i}" for i in range(n)]
+        return {
+            "objects": objects,
+            "escort": "E",
+            "predation": [["o0", "o1"]],
+            "capacity": 2,
+            "tau": 1,
+            "L_min": 5,
+            "N_paths": 1,
+            "unsat_certificate": "UNSAT",
+            "witness": [],
+            "puzzle_grade": {"tier": tier, "score": score},
+            "n": n,
+            "N": n + 1,
+            "regime": "shuttle",
+            "alcuin": 1,
+        }
+
+    fake_checkout = tmp_path / "site_packages_root"
+    fake_checkout.mkdir()
+    fake_bundled = fake_checkout / "cspgen" / "_bundled_data"
+    bundled_n4 = fake_bundled / "catalogs" / "pair_exclusion" / "annotated_n4.json"
+    bundled_n4.parent.mkdir(parents=True)
+    bundled_n4.write_text(json.dumps([_entry(4, "A", 80)]), encoding="utf-8")
+
+    ext_root = tmp_path / "datasets_clone"
+    ext_n9 = ext_root / "catalogs" / "pair_exclusion" / "annotated_n9.json"
+    ext_n9.parent.mkdir(parents=True)
+    ext_n9.write_text(json.dumps([_entry(9, "S", 95)]), encoding="utf-8")
+
+    cwd_dir = tmp_path / "work"
+    cwd_dir.mkdir()
+    monkeypatch.delenv("CSPGEN_DATA_DIR", raising=False)
+    monkeypatch.setenv("CSPGEN_EXTERNAL_CATALOGS_DIR", str(ext_root))
+    monkeypatch.setattr(_paths, "_CHECKOUT_ROOT", fake_checkout)
+    monkeypatch.setattr(_paths, "_BUNDLED_DATA_ROOT", fake_bundled)
+    monkeypatch.chdir(cwd_dir)
+
+    extract_graded_puzzles.main(["--min-tier", "B", "--split"])
+
+    out_dir = cwd_dir / "puzzles" / "pair_exclusion"
+    merged_path = out_dir / "graded_puzzles.json"
+    assert merged_path.is_file()
+    specs = json.loads(merged_path.read_text(encoding="utf-8"))
+    assert [spec["n"] for spec in specs] == [9, 4]
+    assert (out_dir / "grade_S_n9_tau1_lmin5_np1.json").is_file()
+    assert (out_dir / "grade_A_n4_tau1_lmin5_np1.json").is_file()
+    assert not (fake_checkout / "puzzles").exists()

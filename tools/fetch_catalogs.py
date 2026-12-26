@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import shutil
 import sys
 import urllib.error
@@ -171,8 +172,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Destination directory (default: $CSPGEN_EXTERNAL_CATALOGS_DIR if set, "
-            "<data_root>/catalogs/pair_exclusion in a repo checkout or with "
-            "$CSPGEN_DATA_DIR, else ./catalogs/pair_exclusion in wheel installs)."
+            "auto-detecting a nested catalogs/pair_exclusion/ subdirectory when no "
+            "flat external catalog exists; <data_root>/catalogs/pair_exclusion in a "
+            "repo checkout or with $CSPGEN_DATA_DIR; else ./catalogs/pair_exclusion "
+            "in wheel installs)."
         ),
     )
     parser.add_argument(
@@ -212,11 +215,16 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
             timeout=args.timeout,
         )
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        http.client.HTTPException,
+        ConnectionError,
+    ) as exc:
         print(
             f"error: failed to fetch catalog(s): {exc}. "
             "For offline installs, copy the pinned files from a local cspgen-datasets "
-            "checkout using --source-dir <path> --dest <dir>, or set "
+            "checkout using --source-dir <path> [--dest <dir>], or set "
             "CSPGEN_EXTERNAL_CATALOGS_DIR to the directory containing them.",
             file=sys.stderr,
         )
