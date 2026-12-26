@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from theories.critical_path_scheduling.solver import CriticalPathTheory
 from theories.interlock import (
+    DuplicateInputPortError,
     InjectContract,
     ScaleConstraintError,
     inject,
@@ -261,6 +262,13 @@ def test_numeric_edge_adversarial_bool_nan_inf_and_mixed_sign_infeasibility() ->
         "u3:T1.2b": {"theory": "weighted_exclusion", "entities": ["x"], "conflicts": [], "weights": {"x": 1.0}, "budget": 1.0},
         "u4:T2.2b": {"theory": "parallel_workflow_cover", "entities": ["p0", "p1", "p2", "p3", "p4"], "dependencies": []},
     }
+    with pytest.raises(DuplicateInputPortError, match=r"u4:T2\.2b\.workers"):
+        MacroDAG.from_edge_list(diamond_edges, diamond_specs)
+
+    # Identical sinks preserve the bounds (x >= 5 and 7 - x >= 5) without
+    # binding both branches to the same workers port.
+    diamond_specs["u5:T2.2b"] = copy.deepcopy(diamond_specs["u4:T2.2b"])
+    diamond_edges[-1]["to"] = "u5:T2.2b.workers"
     diamond_dag = MacroDAG.from_edge_list(diamond_edges, diamond_specs)
     with pytest.raises(ValueError, match="contradictory outgoing bounds"):
         diamond_dag.backward_bounds(include_intermediates=True)

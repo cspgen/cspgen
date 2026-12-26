@@ -128,7 +128,7 @@ dag = MacroDAG.from_edge_list(edges, unit_specs)
 
 `from_edge_list()` runs these checks in order before returning:
 
-1. **Edge-list structural validation** (`validate_inline_edge_list()`): `scale` / `offset` integer checks (rejecting `bool` and `scale == 0`), slug syntax, type consistency, port casing, mnemonic-axis consistency, registry membership, port existence (Check 5b -> `UnregisteredPortError`), dimension compatibility, and unit `ENTITY_SET` transform (`scale=1, offset=0`).
+1. **Edge-list structural validation** (`validate_inline_edge_list()`): `scale` / `offset` integer checks (rejecting `bool` and `scale == 0`), slug syntax, type consistency, port casing, mnemonic-axis consistency, registry membership, port existence (Check 5b -> `UnregisteredPortError`), dimension compatibility, unit `ENTITY_SET` transform (`scale=1, offset=0`), and unique destination ports. Two edges cannot both set `u3:T1.2b.budget`, even with different sources or scales. Bind distinct inputs instead. Both `synthesize-dag --json` and `verify --json` report a duplicate as `INVALID_ARGS`.
 2. **Unit completeness**: every unit ID in the edge list must appear in `unit_specs`.
 3. **Registry membership**: every bare type (e.g. `T1.2`, `T2.2a`) must be in `INTERLOCK_REGISTRY`.
 4. **Acyclicity**: raises `MacroDAGValidationError` (topology) if the unit graph has a directed cycle.
@@ -287,6 +287,7 @@ The integer affine calibration and single-UNSAT-core (TC4) isolation logic are m
 | `MnemonicAxisMismatchError` | `from_edge_list()` | Mnemonic tag contradicts axis index (e.g. `T1_prec`) |
 | `UnregisteredTheoryError` | `from_edge_list()` | Bare type not in `INTERLOCK_REGISTRY` |
 | `UnregisteredPortError` | `from_edge_list()` | Out-port or in-port not declared in `INTERLOCK_REGISTRY[bare_type]` |
+| `DuplicateInputPortError` | `from_edge_list()` / skeleton validation | Two edges bind the same input of a single unit |
 | `DimensionMismatchError` | `from_edge_list()` | Port pair not in `DIMENSION_COMPATIBILITY` (e.g. `MULTIPLICITY -> TEMPORAL_BUDGET`) |
 | `ScaleConstraintError` | `from_edge_list()` / `inject()` | `scale=0`, non-int/`bool` `scale` or `offset`, or non-identity `(scale, offset)` on an `ENTITY_SET` target (`scale<0` is permitted on scalar edges for upper-bound primitives) |
 | `theories.macro_dag.MacroDAGValidationError` | `from_edge_list()` | Missing `unit_specs` entry, unregistered unit type, or directed cycle in unit graph |

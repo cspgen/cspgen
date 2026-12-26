@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from cspgen._cli_envelope import emit_json, parse_args_json_aware
 from theories.base import load_theory
 from theories.dimensions import Dimension
-from theories.interlock import InjectContract, inject
+from theories.interlock import DuplicateInputPortError, InjectContract, inject
 from theories.interlock_registry import INTERLOCK_REGISTRY
 from theories.macro_dag import (
     MacroDAG,
@@ -595,21 +595,19 @@ def _verify_single_file(
     out_cm = contextlib.redirect_stdout(out_buf) if quiet else contextlib.nullcontext()
     err_cm = contextlib.redirect_stderr(err_buf) if quiet else contextlib.nullcontext()
 
+    is_macro_dag = False
     try:
         with out_cm, err_cm:
             with open(path) as f:
                 spec = json.load(f)
-            fmt = spec.get("format")
-            if fmt in ("macro_dag", "macro_dag_v1"):
-                ok = _verify_macro_dag(
+            is_macro_dag = spec.get("format") in ("macro_dag", "macro_dag_v1")
+            if is_macro_dag:
+                _check_macro_dag_spec(
                     spec,
                     path,
                     check_nontriviality=check_nontriviality,
                     allow_unpaired=allow_unpaired,
                 )
-                if not ok:
-                    err_text = err_buf.getvalue().strip() or f"{path.name}: MacroDAG verification failed."
-                    return False, err_text
                 return True, None
 
             theory = spec.get("theory")
@@ -643,9 +641,12 @@ def _verify_single_file(
                     )
             return True, None
     except Exception as exc:
+        message = f"[ERROR] {path.name}: {exc}"
         if not quiet:
-            print(f"[ERROR] {path.name}: {exc}", file=sys.stderr)
-        return False, str(exc)
+            print(message, file=sys.stderr)
+        if isinstance(exc, DuplicateInputPortError):
+            raise
+        return False, message if is_macro_dag else str(exc)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -655,13 +656,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         return code
 
     results: list[dict[str, Any]] = []
+    error_code = "GATE_REJECTED"
     for path in args.files:
-        ok, error = _verify_single_file(
-            path,
-            check_nontriviality=args.check_nontriviality,
-            allow_unpaired=args.allow_unpaired,
-            quiet=json_mode,
-        )
+        try:
+            ok, error = _verify_single_file(
+                path,
+                check_nontriviality=args.check_nontriviality,
+                allow_unpaired=args.allow_unpaired,
+                quiet=json_mode,
+            )
+        except DuplicateInputPortError as exc:
+            error_code = "INVALID_ARGS"
+            ok, error = False, str(exc)
         results.append({"path": str(path), "ok": ok, "error": error})
 
     total = len(args.files)
@@ -678,7 +684,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "results": results,
         }
         if not all_ok:
-            payload["error_code"] = "GATE_REJECTED"
+            payload["error_code"] = error_code
             payload["retryable"] = False
             payload["message"] = (
                 f"Verification failed for {failed_count} of {total} file(s)."

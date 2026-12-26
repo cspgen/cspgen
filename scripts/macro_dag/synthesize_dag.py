@@ -370,6 +370,7 @@ def _validate_skeleton_edges(edges: list[dict], units: set[str]) -> None:
             raise ValueError(
                 f"edge 'to' references unit {to_unit!r} not in skeleton['units']"
             )
+    validate_inline_edge_list(edges)
 
 
 def _validate_skeleton_units(
@@ -2177,7 +2178,6 @@ def synthesize_dag(
 
     skeleton = json.loads(resolve_data_file(skeleton_path).read_text())
     _validate_skeleton(skeleton)
-    validate_inline_edge_list(skeleton["edges"])
 
     edges = skeleton["edges"]
     sink_unit_ids, source_unit_ids = _determine_unit_topology(skeleton)
