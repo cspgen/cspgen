@@ -17,6 +17,7 @@ Gate sequence:
 """
 
 import math
+from collections.abc import Callable
 
 from theories.base import (
     GateResult,
@@ -40,6 +41,23 @@ def _require_finite_scalar(value: object, label: str) -> int | float:
             f"run_gates Gate 4: {label} must be finite, got {value!r}"
         )
     return value
+
+
+def _read_finite_scalar(
+    fn: Callable[[dict], object],
+    spec: dict,
+    label: str,
+) -> int | float:
+    """Call a Gate 4 scalar/cliff accessor and require a finite non-bool numeric value."""
+    try:
+        value = fn(spec)
+    except SpecContractError:
+        raise
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SpecContractError(
+            f"run_gates Gate 4: {label} rejected malformed spec: {exc}"
+        ) from exc
+    return _require_finite_scalar(value, label)
 
 
 def _validate_twin_spec(theory: TheoryBase, spec: dict, twin_spec: object) -> dict:
@@ -73,9 +91,9 @@ def _run_gate4_nontriviality(
         if twin_spec is not None
         else None
     )
-    sat_bound = _require_finite_scalar(theory.scalar_bound(spec), "scalar_bound(spec)")
-    triv_sat = _require_finite_scalar(
-        theory.trivial_sat_bound(spec), "trivial_sat_bound(spec)"
+    sat_bound = _read_finite_scalar(theory.scalar_bound, spec, "scalar_bound(spec)")
+    triv_sat = _read_finite_scalar(
+        theory.trivial_sat_bound, spec, "trivial_sat_bound(spec)"
     )
     if not (sat_bound < triv_sat):
         return GateResult(
@@ -88,11 +106,11 @@ def _run_gate4_nontriviality(
         )
     if validated_twin is None:
         return None
-    unsat_bound = _require_finite_scalar(
-        theory.scalar_bound(validated_twin), "scalar_bound(twin_spec)"
+    unsat_bound = _read_finite_scalar(
+        theory.scalar_bound, validated_twin, "scalar_bound(twin_spec)"
     )
-    triv_unsat = _require_finite_scalar(
-        theory.trivial_unsat_bound(validated_twin), "trivial_unsat_bound(twin_spec)"
+    triv_unsat = _read_finite_scalar(
+        theory.trivial_unsat_bound, validated_twin, "trivial_unsat_bound(twin_spec)"
     )
     if unsat_bound < triv_unsat:
         return GateResult(
@@ -133,16 +151,29 @@ def run_gates(
              scalar_bound(twin_spec) >= trivial_unsat_bound(twin_spec).
     """
     # Phase 1: framework boundary -- 'theory' is the only framework-level key
-    if 'theory' not in spec:
+    if not isinstance(spec, dict):
+        raise SpecContractError(
+            f"run_gates: spec must be a dict, got {type(spec).__name__}"
+        )
+    if "theory" not in spec:
         raise SpecContractError("run_gates: missing required framework key 'theory'")
-
-    theory = load_theory(spec['theory'])
+    theory_name = spec["theory"]
+    if not isinstance(theory_name, str) or not theory_name.strip():
+        raise SpecContractError(
+            f"run_gates: 'theory' must be a non-empty string, got {theory_name!r}"
+        )
+    try:
+        theory = load_theory(theory_name)
+    except (ImportError, ValueError) as exc:
+        raise SpecContractError(
+            f"run_gates: unknown or unloadable theory {theory_name!r}: {exc}"
+        ) from exc
 
     # Phase 2: theory boundary -- delegate field contract to the theory
     missing = theory.solve_required_fields() - spec.keys()
     if missing:
         raise SpecContractError(
-            f"run_gates: spec for theory {spec['theory']!r} missing required fields: "
+            f"run_gates: spec for theory {theory_name!r} missing required fields: "
             f"{sorted(missing)}"
         )
 
@@ -175,7 +206,15 @@ def run_gates(
         raise RuntimeError(
             "CRITICAL SOLVER DEFECT: solver returned sat=True but model is None"
         )
-    if not theory.validate_witness(spec, result_sat.model):
+    try:
+        witness_valid = theory.validate_witness(spec, result_sat.model)
+    except SpecContractError:
+        raise
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SpecContractError(
+            f"run_gates: validate_witness rejected malformed spec: {exc}"
+        ) from exc
+    if not witness_valid:
         raise RuntimeError(
             f"CRITICAL SOLVER DEFECT: solver returned SAT but witness failed replay validation. "
             f"model={result_sat.model}"

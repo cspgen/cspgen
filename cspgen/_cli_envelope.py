@@ -65,8 +65,25 @@ def classify_synthesis_error(exc: Exception) -> tuple[str, bool, str]:
             "Check input file paths, output path permissions, JSON syntax, and CLI arguments.",
         )
     msg = str(exc).lower()
-    if any(
-        tok in msg
+    primary_msg = msg.split(" params:", 1)[0].split("\nparams:", 1)[0]
+    if not isinstance(exc, (ValueError, TypeError)) and any(
+        tok in primary_msg
+        for tok in (
+            "exhausted",
+            "no certifiable",
+            "unable to synthesize",
+            "retries",
+            "attempts",
+            "within budget",
+        )
+    ):
+        return (
+            "BUDGET_EXHAUSTED",
+            True,
+            "Increase --budget or --max-retries, or relax target constraints.",
+        )
+    if not isinstance(exc, TypeError) and any(
+        tok in primary_msg
         for tok in (
             "gate",
             "nontrivial",
@@ -81,17 +98,7 @@ def classify_synthesis_error(exc: Exception) -> tuple[str, bool, str]:
             True,
             "Adjust target bounds, slack/deficit, or nontriviality constraints.",
         )
-    if not isinstance(exc, (ValueError, TypeError)) and any(
-        tok in msg
-        for tok in (
-            "budget",
-            "retries",
-            "attempts",
-            "no certifiable",
-            "exhausted",
-            "unable to synthesize",
-        )
-    ):
+    if not isinstance(exc, (ValueError, TypeError)) and "budget" in primary_msg:
         return (
             "BUDGET_EXHAUSTED",
             True,
