@@ -10,17 +10,19 @@ import pytest
 
 from generators._bipartite import neutralize
 from generators.bipartite_vertex_cover.backward_synthesizer import (
-    synthesize_pair as bvc_pair,
+    synthesize_pair as bipartite_vertex_cover_pair,
 )
 from generators.weighted_exclusion.backward_synthesizer import _neutralize_weighted
 from generators.weighted_exclusion.backward_synthesizer import (
     synthesize_pair as weighted_pair,
 )
 from theories.bipartite_vertex_cover.certifying_verifier import (
-    verify_candidate as verify_bvc,
+    verify_candidate as verify_bipartite_vertex_cover,
 )
 from theories.bipartite_vertex_cover.solver import BipartiteVertexCoverTheory
-from theories.bipartite_vertex_cover.verifier import verify as verify_bvc_consensus
+from theories.bipartite_vertex_cover.verifier import (
+    verify as verify_bipartite_vertex_cover_consensus,
+)
 from theories.macro_dag_witness import count_min_vertex_covers
 from theories.weighted_exclusion.certifying_verifier import (
     verify_candidate as verify_weighted,
@@ -63,7 +65,7 @@ def test_neutralize_preserves_graph_and_weights() -> None:
 
 @pytest.mark.parametrize("unique", [False, True])
 def test_seed_77_no_contiguous_partition_labels(unique: bool) -> None:
-    sat, _ = bvc_pair(target_tau=10, seed=77, unique_cover=unique)
+    sat, _ = bipartite_vertex_cover_pair(target_tau=10, seed=77, unique_cover=unique)
     graph = _graph(sat)
     _assert_neutral_names(graph)
     colors = nx.bipartite.color(graph)
@@ -83,8 +85,10 @@ def test_seed_77_weighted_labels_neutral() -> None:
 
 @pytest.mark.parametrize("seed", [0, 7, 42, 77])
 @pytest.mark.parametrize("degree,slack", [(3, 0), (4, 1)])
-def test_bvc_frontier_pair(seed: int, degree: int, slack: int) -> None:
-    sat, unsat = bvc_pair(
+def test_bipartite_vertex_cover_frontier_pair(
+    seed: int, degree: int, slack: int
+) -> None:
+    sat, unsat = bipartite_vertex_cover_pair(
         target_tau=10, seed=seed, frontier=True, min_degree=degree, slack=slack
     )
     graph = _graph(sat)
@@ -97,10 +101,10 @@ def test_bvc_frontier_pair(seed: int, degree: int, slack: int) -> None:
     assert set(sat["Vertex_cover"]) & left and set(sat["Vertex_cover"]) & right
     assert sat["edges"] == unsat["edges"]
     assert unsat["k"] == 9
-    assert verify_bvc(sat) == (True, "")
-    assert verify_bvc(unsat) == (True, "")
-    assert verify_bvc_consensus(sat, require_cert=True)
-    assert verify_bvc_consensus(unsat, require_cert=True)
+    assert verify_bipartite_vertex_cover(sat) == (True, "")
+    assert verify_bipartite_vertex_cover(unsat) == (True, "")
+    assert verify_bipartite_vertex_cover_consensus(sat, require_cert=True)
+    assert verify_bipartite_vertex_cover_consensus(unsat, require_cert=True)
     theory = BipartiteVertexCoverTheory()
     assert run_gates(
         sat,
@@ -109,7 +113,7 @@ def test_bvc_frontier_pair(seed: int, degree: int, slack: int) -> None:
         check_nontriviality=True,
         twin_spec=unsat,
     ).passed
-    assert bvc_pair(
+    assert bipartite_vertex_cover_pair(
         target_tau=10, seed=seed, frontier=True, min_degree=degree, slack=slack
     ) == (sat, unsat)
 
@@ -173,7 +177,7 @@ def test_solver_invariant_to_vertex_permutation(weighted: bool) -> None:
             "cut_weight",
         )
     else:
-        sat, unsat = bvc_pair(target_tau=10, seed=77, frontier=True)
+        sat, unsat = bipartite_vertex_cover_pair(target_tau=10, seed=77, frontier=True)
         theory = BipartiteVertexCoverTheory()
         vertex_key, edge_key, scalar, optimum = "vertices", "edges", "k", "tau"
     for original in (sat, unsat):
@@ -194,20 +198,24 @@ def test_solver_invariant_to_vertex_permutation(weighted: bool) -> None:
 
 
 def test_independent_degree_floor_and_unique_cover() -> None:
-    sat, _ = bvc_pair(target_tau=3, seed=4, min_degree=3, unique_cover=True)
+    sat, _ = bipartite_vertex_cover_pair(
+        target_tau=3, seed=4, min_degree=3, unique_cover=True
+    )
     assert all(d >= 3 for _, d in _graph(sat).degree())
     assert count_min_vertex_covers(sat) == 1
     weighted, _ = weighted_pair(target_cut_weight=14, seed=77, min_degree=3)
     assert all(d >= 3 for _, d in _graph(weighted).degree())
-    unique, _ = bvc_pair(target_tau=8, seed=5, frontier=True, unique_cover=True)
+    unique, _ = bipartite_vertex_cover_pair(
+        target_tau=8, seed=5, frontier=True, unique_cover=True
+    )
     assert count_min_vertex_covers(unique) == 1
 
 
 @pytest.mark.parametrize(
     "pair,kwargs",
     [
-        (bvc_pair, {"target_tau": 5, "frontier": True}),
-        (bvc_pair, {"target_tau": 3, "min_degree": 4}),
+        (bipartite_vertex_cover_pair, {"target_tau": 5, "frontier": True}),
+        (bipartite_vertex_cover_pair, {"target_tau": 3, "min_degree": 4}),
         (weighted_pair, {"target_cut_weight": 5, "frontier": True}),
         (weighted_pair, {"target_cut_weight": 7.5, "frontier": True}),
     ],
@@ -220,7 +228,7 @@ def test_impossible_targets_rejected(pair, kwargs) -> None:
 @pytest.mark.parametrize(
     "pair,kwargs",
     [
-        (bvc_pair, {"target_tau": 6}),
+        (bipartite_vertex_cover_pair, {"target_tau": 6}),
         (weighted_pair, {}),
     ],
 )
