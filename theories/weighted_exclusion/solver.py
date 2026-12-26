@@ -226,6 +226,16 @@ class WeightedExclusionTheory(TheoryBase):
     def prefilter(self, spec: dict) -> bool:
         return _prefilter(spec)
 
+    def validate_boundary_conditions(self, spec: dict) -> None:
+        try:
+            _validate_spec_schema(spec)
+        except SpecContractError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SpecContractError(
+                f"spec structure invalid at boundary check: {exc}"
+            ) from exc
+
     def solve(self, spec: dict) -> SolveResult:
         self._cut_weight = None
         _validate_spec_schema(spec)

@@ -23,7 +23,7 @@ import math
 
 import networkx as nx
 
-from theories.base import SolveResult, TheoryBase
+from theories.base import SolveResult, SpecContractError, TheoryBase
 from theories.critical_path_scheduling.prefilter import check_dag_equivalence, prefilter
 from theories.critical_path_scheduling.valid_state import (
     valid_state,
@@ -168,6 +168,16 @@ class CriticalPathTheory(TheoryBase):
 
     def valid_state(self, spec: dict, state: dict) -> bool:
         return valid_state(spec, state)
+
+    def validate_boundary_conditions(self, spec: dict) -> None:
+        try:
+            _validate_spec_schema(spec)
+        except SpecContractError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SpecContractError(
+                f"spec structure invalid at boundary check: {exc}"
+            ) from exc
 
     def solve(self, spec: dict) -> SolveResult:
         self._critical_path_length = None

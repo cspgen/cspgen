@@ -597,7 +597,7 @@ class PairExclusionTheory(TheoryBase):
                 raise TheoryBoundaryError("goal state violates pair_exclusion constraints")
         except TheoryBoundaryError:
             raise
-        except (KeyError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError) as exc:
             raise SpecContractError(f"spec structure invalid at boundary check: {exc}") from exc
 
     def validate_witness(self, spec: dict, model: dict) -> bool:

@@ -377,3 +377,7 @@ def test_doctor_required_vs_optional_package_classification(
         assert req_report["ok"] is False
         assert req_report["python"]["required_ok"] is False
         assert req_report["python"]["missing_required"] == [req_pkg]
+        hint = req_report["hint"]
+        assert isinstance(hint, str)
+        for pkg in ("networkx", "pydantic", "z3", "clingo"):
+            assert pkg in hint

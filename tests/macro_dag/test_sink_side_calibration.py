@@ -12,11 +12,14 @@ import pytest
 
 from scripts.macro_dag.synthesize_dag import (
     _align_pair_exclusion_sat_target,
+    _calibrate_intermediate_params,
     _compute_unsat_source_target,
     _parse_int_range,
     _solve_unsat_x,
     _solve_upstream_x,
     _synthesize_unsat_source_unit,
+    _validate_skeleton,
+    _validate_skeleton_units,
     synthesize_dag,
 )
 from theories.base import load_theory
@@ -937,3 +940,175 @@ def test_synthesize_dag_api_and_cli_validation_error_paths(tmp_path: Path) -> No
         check=False,
     )
     assert proc_bad.returncode != 0
+
+
+def test_non_fixed_t12_intermediate_rejected_in_skeleton_validation() -> None:
+    """Issue #26: non-fixed_spec T1.2 intermediates and malformed configs fail cleanly."""
+    base_skeleton: dict[str, Any] = {
+        "edges": [
+            {"from": "u1:T2.2b.Antichain_size", "to": "u2:T1.2.capacity", "scale": 1, "offset": 0},
+            {"from": "u2:T1.2.Min_solution_steps", "to": "u3:T2.2a.deadline", "scale": 1, "offset": 0},
+        ],
+        "units": {
+            "u1:T2.2b": {"synthesizer_params": {}},
+            "u2:T1.2": {"synthesizer_params": {"target_tau": 2, "n_objects": 7}},
+            "u3:T2.2a": {
+                "synthesizer_params": {
+                    "target_n": 6,
+                    "duration_range": [1, 2],
+                    "target_critical_path_min": 5,
+                    "target_critical_path_max": 5,
+                    "budget": 500,
+                }
+            },
+        },
+    }
+    for t12_cfg in (
+        {"synthesizer_params": {"target_tau": 2, "n_objects": 7}},
+        {"synthesizer_params": {}},
+        {"fixed_spec": None, "fixed_spec_unsat": None},
+    ):
+        skeleton = copy.deepcopy(base_skeleton)
+        skeleton["units"]["u2:T1.2"] = t12_cfg
+        with pytest.raises(ValueError, match="non-passive T1.2 intermediate") as exc_info:
+            _validate_skeleton(skeleton)
+        msg = str(exc_info.value)
+        assert "pair_exclusion" in msg
+        assert "Min_solution_steps" in msg
+        assert "weighted_exclusion" not in msg
+
+    # Non-dict unit_cfg must raise ValueError cleanly (never TypeError).
+    for bad_cfg in (None, "not-a-dict", ["bad"]):
+        bad_mid = copy.deepcopy(base_skeleton)
+        bad_mid["units"]["u2:T1.2"] = bad_cfg
+        with pytest.raises(ValueError, match="must be a dict"):
+            _validate_skeleton(bad_mid)
+        with pytest.raises(ValueError, match="must be a dict"):
+            _validate_skeleton_units({"u1:T2.2b": bad_cfg})
+
+    # Valid dict fixed_spec without fixed_spec_unsat falls through to _validate_skeleton_units.
+    missing_unsat = copy.deepcopy(base_skeleton)
+    missing_unsat["units"]["u2:T1.2"] = {"fixed_spec": _t12_spec(capacity=1)}
+    with pytest.raises(ValueError, match="fixed_spec_unsat"):
+        _validate_skeleton(missing_unsat)
+
+    # Non-dict fixed_spec / fixed_spec_unsat values raise ValueError in _validate_skeleton_units.
+    none_unsat = copy.deepcopy(base_skeleton)
+    none_unsat["units"]["u2:T1.2"] = {
+        "fixed_spec": _t12_spec(capacity=1),
+        "fixed_spec_unsat": None,
+    }
+    with pytest.raises(ValueError, match="'fixed_spec_unsat' must be a dict"):
+        _validate_skeleton(none_unsat)
+
+    none_src_fixed = copy.deepcopy(base_skeleton)
+    none_src_fixed["units"]["u1:T2.2b"] = {
+        "fixed_spec": None,
+        "fixed_spec_unsat": None,
+    }
+    none_src_fixed["units"]["u2:T1.2"] = {
+        "fixed_spec": _t12_spec(capacity=1),
+        "fixed_spec_unsat": _t12_spec(capacity=1),
+    }
+    with pytest.raises(ValueError, match="'fixed_spec' must be a dict"):
+        _validate_skeleton(none_src_fixed)
+
+    with pytest.raises(NotImplementedError, match="pair_exclusion") as cal_exc:
+        _calibrate_intermediate_params("u2:T1.2", "pair_exclusion", 5, {})
+    assert "weighted_exclusion" not in str(cal_exc.value)
+
+
+def _fixed_t12_intermediate_skeleton(
+    unsat_pattern: str = "upstream_induced",
+) -> dict[str, Any]:
+    """Build a valid skeleton with a fixed_spec T1.2 intermediate."""
+    return {
+        "unsat_pattern": unsat_pattern,
+        "unsat_target_unit": "u3:T2.2a",
+        "edges": [
+            {"from": "u1:T1.1.Vertex_cover_size", "to": "u2:T1.2.capacity", "scale": 1, "offset": 0},
+            {"from": "u2:T1.2.Min_solution_steps", "to": "u3:T2.2a.deadline", "scale": 1, "offset": 0},
+        ],
+        "units": {
+            "u1:T1.1": {
+                "fixed_spec": {
+                    "theory": "bipartite_vertex_cover",
+                    "vertices": ["L1", "R1"],
+                    "edges": [["L1", "R1"]],
+                    "k": 1,
+                },
+                "fixed_spec_unsat": {
+                    "theory": "bipartite_vertex_cover",
+                    "vertices": ["L1", "L2", "R1", "R2"],
+                    "edges": [["L1", "R1"], ["L2", "R2"]],
+                    "k": 2,
+                },
+            },
+            "u2:T1.2": {
+                "fixed_spec": _t12_spec(capacity=1),
+                "fixed_spec_unsat": _t12_spec(capacity=1),
+            },
+            "u3:T2.2a": {
+                "synthesizer_params": {
+                    "target_n": 6,
+                    "duration_range": [1, 2],
+                    "target_critical_path_min": 5,
+                    "target_critical_path_max": 5,
+                    "budget": 500,
+                }
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("mode", "slack", "unsat_pattern", "expected_unsat_l_min"),
+    [
+        ("benchmark", None, "upstream_induced", 3),
+        ("training", 0, "upstream_induced", 3),
+        ("training", 0, "sink_local", 7),
+    ],
+)
+def test_fixed_t12_intermediate_synthesizes_under_zero_slack(
+    tmp_path: Path,
+    mode: str,
+    slack: int | None,
+    unsat_pattern: str,
+    expected_unsat_l_min: int,
+) -> None:
+    """Issue #26: fixed_spec T1.2 intermediates synthesize under slack=0 and reject slack>0."""
+    skeleton = _fixed_t12_intermediate_skeleton(unsat_pattern=unsat_pattern)
+    _validate_skeleton(skeleton)
+    skel_path = tmp_path / f"fixed_t12_mid_{mode}_{unsat_pattern}.json"
+    skel_path.write_text(json.dumps(skeleton), encoding="utf-8")
+
+    sat_path_str, unsat_path_str = synthesize_dag(
+        str(skel_path),
+        name=f"fixed_t12_{mode}_{unsat_pattern}",
+        seed=42,
+        output_dir=tmp_path,
+        mode=mode,
+        slack=slack,
+    )
+    sat_path = Path(sat_path_str)
+    unsat_path = Path(unsat_path_str)
+    sat_doc = json.loads(sat_path.read_text(encoding="utf-8"))
+    unsat_doc = json.loads(unsat_path.read_text(encoding="utf-8"))
+
+    CertifiedMacroDAGSpec.model_validate(sat_doc)
+    CertifiedMacroDAGSpec.model_validate(unsat_doc)
+    assert sat_doc["formal_records"]["u2:T1.2"]["L_min"] == 7
+    assert unsat_doc["formal_records"]["u2:T1.2"]["L_min"] == expected_unsat_l_min
+    assert _verify_macro_dag(sat_doc, sat_path) is True
+    assert _verify_macro_dag(unsat_doc, unsat_path) is True
+
+    # Positive training slack must still be rejected on the same valid fixed_spec skeleton.
+    with pytest.raises(ValueError, match="non-passive T1.2 intermediate"):
+        synthesize_dag(
+            str(skel_path),
+            name=f"fixed_t12_pos_slack_{unsat_pattern}",
+            seed=42,
+            output_dir=tmp_path,
+            mode="training",
+            slack=1,
+        )

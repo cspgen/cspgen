@@ -585,7 +585,7 @@ def run_doctor(
         retryable = False
         message = "; ".join(all_issues)
         hint = (
-            "Verify required packages (networkx, pydantic), registries, "
+            f"Verify required packages ({', '.join(_REQUIRED_PACKAGES)}), registries, "
             "configs/macro_dag/, generated/macro_dag/, and held-out catalogs."
         )
     elif not endpoint_ok:

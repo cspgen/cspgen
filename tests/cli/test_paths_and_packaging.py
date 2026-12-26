@@ -183,3 +183,44 @@ def test_extract_graded_puzzles_respects_external_catalogs_and_output_root(
     assert (out_dir / "grade_S_n9_tau1_lmin5_np1.json").is_file()
     assert (out_dir / "grade_A_n4_tau1_lmin5_np1.json").is_file()
     assert not (fake_checkout / "puzzles").exists()
+
+
+def test_manifest_in_covers_bundled_data_dirs_and_excludes_external_catalogs() -> None:
+    import ast
+
+    repo_root = Path(__file__).resolve().parents[2]
+    setup_ast = ast.parse((repo_root / "setup.py").read_text(encoding="utf-8"))
+    data_dirs: tuple[str, ...] = ()
+    external_relpaths: set[str] = set()
+    for node in setup_ast.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            name = node.targets[0].id
+            if name == "_DATA_DIRS":
+                data_dirs = ast.literal_eval(node.value)
+            elif (
+                name == "_EXTERNAL_CATALOG_RELPATHS"
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+                and node.value.func.id == "frozenset"
+            ):
+                external_relpaths = ast.literal_eval(node.value.args[0])
+
+    assert data_dirs
+    assert external_relpaths
+    lines = [
+        line.strip()
+        for line in (repo_root / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    for rel_dir in data_dirs:
+        assert f"recursive-include {rel_dir} *.json" in lines
+    catalogs_idx = lines.index("recursive-include catalogs *.json")
+    for rel_path in external_relpaths:
+        excl_line = f"exclude {rel_path}"
+        assert excl_line in lines
+        assert lines.index(excl_line) > catalogs_idx
+    assert "prune cspgen/_bundled_data" in lines

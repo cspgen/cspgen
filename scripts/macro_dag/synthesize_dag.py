@@ -24,7 +24,7 @@ Synthesis procedure (9 steps):
 
 Supported theories in skeleton:
   T1.1  (bipartite_vertex_cover)     - source, intermediate, sink, or fixed unit
-  T1.2  (pair_exclusion)             - source unit or fixed sink unit
+  T1.2  (pair_exclusion)             - source, synthesized sink, fixed intermediate (fixed_spec only under slack=0), or fixed sink
   T1.2b (weighted_exclusion)         - sink unit, source unit, or fixed source/sink unit
   T2.1  (step_precedence)            - source unit (linear chain, N_ord=1)
   T2.2a (critical_path_scheduling)   - sink unit or source unit
@@ -48,6 +48,7 @@ import random
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import networkx as nx
 
@@ -374,17 +375,30 @@ def _validate_skeleton_edges(edges: list[dict], units: set[str]) -> None:
 
 
 def _validate_skeleton_units(
-    units_map: dict[str, dict],
+    units_map: dict[str, Any],
     sink_unit_ids: set[str] | None = None,
 ) -> None:
     """Validate each unit entry in skeleton['units']."""
     for unit_id, unit_info in units_map.items():
+        if not isinstance(unit_info, dict):
+            raise ValueError(
+                f"unit {unit_id!r} config must be a dict, got {type(unit_info).__name__}"
+            )
         theory = _get_theory_from_unit_id(unit_id)
-        if "fixed_spec" in unit_info:
+        if "fixed_spec" in unit_info or "fixed_spec_unsat" in unit_info:
             if theory not in _FIXED_SPEC_THEORIES:
                 raise ValueError(
                     f"unit {unit_id!r}: 'fixed_spec' is only supported for theories "
                     f"{sorted(_FIXED_SPEC_THEORIES)}, got theory {theory!r}"
+                )
+            if "fixed_spec" not in unit_info:
+                raise ValueError(
+                    f"unit {unit_id!r}: 'fixed_spec_unsat' requires a 'fixed_spec' key"
+                )
+            if not isinstance(unit_info["fixed_spec"], dict):
+                raise ValueError(
+                    f"unit {unit_id!r}: 'fixed_spec' must be a dict, got "
+                    f"{type(unit_info['fixed_spec']).__name__}"
                 )
             if "fixed_spec_unsat" not in unit_info:
                 # Schema requires fixed_spec_unsat for all fixed_spec units for uniformity,
@@ -394,9 +408,19 @@ def _validate_skeleton_units(
                     f"unit {unit_id!r}: 'fixed_spec' requires a 'fixed_spec_unsat' key "
                     "for UNSAT twin generation"
                 )
+            if not isinstance(unit_info["fixed_spec_unsat"], dict):
+                raise ValueError(
+                    f"unit {unit_id!r}: 'fixed_spec_unsat' must be a dict, got "
+                    f"{type(unit_info['fixed_spec_unsat']).__name__}"
+                )
             continue
         if "synthesizer_params" not in unit_info:
             raise ValueError(f"unit {unit_id!r} missing 'synthesizer_params'")
+        if not isinstance(unit_info["synthesizer_params"], dict):
+            raise ValueError(
+                f"unit {unit_id!r}: 'synthesizer_params' must be a dict, got "
+                f"{type(unit_info['synthesizer_params']).__name__}"
+            )
         if (
             theory == "critical_path_scheduling"
             and sink_unit_ids is not None
@@ -415,9 +439,13 @@ def _validate_skeleton_units(
 
 
 def _validate_no_non_passive_intermediates(skeleton: dict) -> None:
-    """Reject theories (like weighted_exclusion) that cannot act as passive intermediates."""
+    """Reject weighted_exclusion and non-fixed_spec pair_exclusion intermediates."""
     sink_unit_ids, source_unit_ids = _determine_unit_topology(skeleton)
-    for unit_id in skeleton["units"]:
+    for unit_id, unit_cfg in skeleton["units"].items():
+        if not isinstance(unit_cfg, dict):
+            raise ValueError(
+                f"unit {unit_id!r} config must be a dict, got {type(unit_cfg).__name__}"
+            )
         if unit_id in sink_unit_ids or unit_id in source_unit_ids:
             continue
         theory = _get_theory_from_unit_id(unit_id)
@@ -425,6 +453,16 @@ def _validate_no_non_passive_intermediates(skeleton: dict) -> None:
             raise ValueError(
                 f"unit {unit_id!r}: weighted_exclusion sets Cut_weight=None on UNSAT "
                 "and cannot act as a passive intermediate unit in Step 9"
+            )
+        if theory == "pair_exclusion" and not isinstance(
+            unit_cfg.get("fixed_spec"), dict
+        ):
+            raise ValueError(
+                f"unit {unit_id!r}: non-passive T1.2 intermediate (pair_exclusion) "
+                "cannot be synthesized for backward calibration because "
+                "Min_solution_steps depends functionally on capacity and lacks a "
+                "closed-form inverse; provide fixed_spec/fixed_spec_unsat or use a "
+                "passive intermediate theory"
             )
 
 
@@ -438,8 +476,8 @@ def _validate_skeleton(skeleton: dict) -> None:
     units = set(skeleton["units"].keys())
     _validate_skeleton_edges(skeleton["edges"], units)
     sink_unit_ids, _ = _determine_unit_topology(skeleton)
-    _validate_skeleton_units(skeleton["units"], sink_unit_ids=sink_unit_ids)
     _validate_no_non_passive_intermediates(skeleton)
+    _validate_skeleton_units(skeleton["units"], sink_unit_ids=sink_unit_ids)
 
     unsat_target_unit = skeleton.get("unsat_target_unit")
     if unsat_target_unit is not None and (
@@ -989,10 +1027,15 @@ def _calibrate_intermediate_params(
         calibrated["target_n"] = x_star + 1
         calibrated["target_N_ord"] = 1
         return calibrated
+    if theory == "weighted_exclusion":
+        raise NotImplementedError(
+            f"No target injection rule for intermediate theory {theory!r} (unit {unit_id!r}). "
+            "weighted_exclusion sets Cut_weight=None on UNSAT and cannot act as a "
+            "passive intermediate unit in Step 9."
+        )
     raise NotImplementedError(
-        f"No target injection rule for intermediate theory {theory!r} (unit {unit_id!r}). "
-        "weighted_exclusion sets Cut_weight=None on UNSAT and cannot act as a "
-        "passive intermediate unit in Step 9."
+        f"No target injection rule for intermediate theory {theory!r} (unit {unit_id!r}); "
+        "this theory cannot be calibrated as a synthesized passive intermediate unit."
     )
 
 

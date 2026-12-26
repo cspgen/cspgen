@@ -47,10 +47,27 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build wheel
+      - name: Build sdist and wheel
         run: |
           python -m pip install --upgrade pip build
-          python -m build --wheel --outdir /tmp/cspgen-dist
+          python -m build --outdir /tmp/cspgen-dist
+
+      - name: Verify sdist contents
+        run: |
+          python - <<'PY'
+          import glob, tarfile
+          paths = glob.glob("/tmp/cspgen-dist/*.tar.gz")
+          assert len(paths) == 1, paths
+          with tarfile.open(paths[0], "r:gz") as tf:
+              names = tf.getnames()
+          for prefix in ("configs/", "generated/macro_dag/", "specs/", "catalogs/"):
+              assert any(
+                  n.endswith(".json") and f"/{prefix}" in n for n in names
+              ), f"Missing JSON files under {prefix} in sdist"
+          for excluded in ("annotated_n9.json", "annotated_n10.json"):
+              assert not any(n.endswith(f"/{excluded}") for n in names), f"Unexpected {excluded} in sdist"
+          assert not any("/cspgen/_bundled_data" in n for n in names), "Unexpected _bundled_data in sdist"
+          PY
 
       - name: Install wheel into isolated venv and smoke-test from /tmp
         run: |
@@ -67,6 +84,22 @@ jobs:
           /tmp/wheel-venv/bin/cspgen synthesize-dag configs/macro_dag/linear_t11_t12b.json --seed 0 --output-dir /tmp/w_dag >/dev/null
           /tmp/wheel-venv/bin/cspgen build-training-batch --output-dir /tmp/w_train --pairs-per-theory 1 --pairs-per-motif 0 --theories step_precedence --levels 0 --seed 0 >/dev/null
           /tmp/wheel-venv/bin/cspgen audit-dataset /tmp/w_train >/dev/null
+
+      - name: Install sdist into isolated venv and smoke-test from /tmp
+        run: |
+          python -m venv /tmp/sdist-venv
+          /tmp/sdist-venv/bin/pip install --upgrade pip
+          /tmp/sdist-venv/bin/pip install /tmp/cspgen-dist/*.tar.gz
+          cd /tmp
+          /tmp/sdist-venv/bin/cspgen --help >/dev/null
+          /tmp/sdist-venv/bin/cspgen --schema >/dev/null
+          /tmp/sdist-venv/bin/cspgen doctor
+          /tmp/sdist-venv/bin/cspgen synthesize --theory step_precedence --n 4 --n-ord 1 --vocab xenoforge --seed 0 --output /tmp/s_sp.json >/dev/null
+          /tmp/sdist-venv/bin/cspgen verify /tmp/s_sp_sat.json >/dev/null
+          /tmp/sdist-venv/bin/cspgen synthesize --theory pair_exclusion --tau 2 --n 4 --budget 50 --seed 0 --output /tmp/s_pe.json >/dev/null
+          /tmp/sdist-venv/bin/cspgen synthesize-dag configs/macro_dag/linear_t11_t12b.json --seed 0 --output-dir /tmp/s_dag >/dev/null
+          /tmp/sdist-venv/bin/cspgen build-training-batch --output-dir /tmp/s_train --pairs-per-theory 1 --pairs-per-motif 0 --theories step_precedence --levels 0 --seed 0 >/dev/null
+          /tmp/sdist-venv/bin/cspgen audit-dataset /tmp/s_train >/dev/null
 
   external-catalog-checks:
     runs-on: ubuntu-latest

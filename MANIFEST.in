@@ -1,0 +1,7 @@
+recursive-include configs *.json
+recursive-include generated/macro_dag *.json
+recursive-include specs *.json
+recursive-include catalogs *.json
+exclude catalogs/pair_exclusion/annotated_n9.json
+exclude catalogs/pair_exclusion/annotated_n10.json
+prune cspgen/_bundled_data
