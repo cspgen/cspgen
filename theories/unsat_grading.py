@@ -28,6 +28,9 @@ from theories.pair_exclusion.prefilter import (
     is_alcuin_deadlocked,
     verify_alcuin_deadlock_certificate,
 )
+from theories.pair_exclusion.valid_state import (
+    validate_semantics as validate_pair_exclusion_semantics,
+)
 from theories.weighted_exclusion.certifying_verifier import (
     verify_candidate as verify_weighted_exclusion_candidate,
 )
@@ -184,6 +187,7 @@ def _pair_exclusion_predation_context(
     if not _is_strict_int(cap) or cap < 0:
         return None
     try:
+        validate_pair_exclusion_semantics(spec)
         pred_graph = build_predation_graph(spec)
         tau, matching = compute_tau_with_matching(pred_graph)
     except (KeyError, TypeError, ValueError):
@@ -217,7 +221,7 @@ def supports_unsat_certificate(
     if theory_name in _CERTIFYING_THEORIES:
         return True
     ctx = _pair_exclusion_predation_context(spec)
-    if ctx is None:
+    if ctx is None or not _is_standard_alcuin_boundary(spec):
         return False
     cap, tau, pred_edges, _ = ctx
     if cap < tau:
@@ -777,9 +781,10 @@ def _verify_pair_exclusion(
             return False, "invalid_alcuin_deadlock_certificate"
         if not has_matching:
             ctx = _pair_exclusion_predation_context(spec)
+            if ctx is None:
+                return False, "invalid_pair_exclusion_spec"
             if (
-                ctx is not None
-                and _is_alcuin_deadlock_applicable(spec, ctx[0], ctx[1])
+                _is_alcuin_deadlock_applicable(spec, ctx[0], ctx[1])
                 and is_alcuin_deadlocked(ctx[2], ctx[1])
             ):
                 return False, "missing_alcuin_deadlock_certificate"
@@ -791,8 +796,11 @@ def _verify_pair_exclusion(
     if not _is_strict_int(cap_raw) or cap_raw < 0:
         return False, "invalid_pair_exclusion_spec"
     try:
+        validate_pair_exclusion_semantics(spec)
         pred_graph = build_predation_graph(spec)
     except (KeyError, TypeError, ValueError):
+        return False, "invalid_pair_exclusion_spec"
+    if not _is_standard_alcuin_boundary(spec):
         return False, "invalid_pair_exclusion_spec"
     non_escort = {str(o) for o in pred_graph.nodes()}
     edges = {frozenset((str(u), str(v))) for u, v in pred_graph.edges()}
@@ -1452,7 +1460,7 @@ def extract_oracle_unsat_certificate(
     _require_known_theory(theory_name)
     if theory_name == "pair_exclusion":
         ctx = _pair_exclusion_predation_context(spec)
-        if ctx is None:
+        if ctx is None or not _is_standard_alcuin_boundary(spec):
             return None
         cap, tau, pred_edges, matching = ctx
         if cap < tau:

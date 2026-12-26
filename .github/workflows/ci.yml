@@ -61,9 +61,12 @@ jobs:
           with tarfile.open(paths[0], "r:gz") as tf:
               names = tf.getnames()
           for prefix in ("configs/", "generated/macro_dag/", "specs/", "catalogs/"):
-              assert any(f"/{prefix}" in n for n in names), f"Missing {prefix} in sdist"
+              assert any(
+                  n.endswith(".json") and f"/{prefix}" in n for n in names
+              ), f"Missing JSON files under {prefix} in sdist"
           for excluded in ("annotated_n9.json", "annotated_n10.json"):
               assert not any(n.endswith(f"/{excluded}") for n in names), f"Unexpected {excluded} in sdist"
+          assert not any("/cspgen/_bundled_data" in n for n in names), "Unexpected _bundled_data in sdist"
           PY
 
       - name: Install wheel into isolated venv and smoke-test from /tmp

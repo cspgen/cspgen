@@ -1328,6 +1328,9 @@ def test_eval_pilot_cli_alcuin_deadlock_cert_flag(tmp_path: Path) -> None:
         {"capacity": False},
         {"capacity": -1},
         {"capacity": 0.5},
+        {"capacity": float("nan")},
+        {"capacity": float("inf")},
+        {"capacity": float("-inf")},
         {"capacity": "1"},
         {"capacity": None},
         {"predation": "not-a-list"},
@@ -1335,9 +1338,9 @@ def test_eval_pilot_cli_alcuin_deadlock_cert_flag(tmp_path: Path) -> None:
         {"predation": [["A", "A"]]},
         {"predation": [["A", "Ghost"]]},
         {"predation": [["A", "B"], ["B", "C"], ["C", "A"]]},
+        {"semantics": {"capacity_excludes_escort": False}},
         "missing_objects",
         "missing_escort",
-        {"start": {"Farmer": "L", "A": ["L"], "B": "L", "C": "L"}},
     ],
 )
 @pytest.mark.parametrize("alcuin_deadlock_cert", [False, True])
@@ -1356,6 +1359,21 @@ def test_pair_exclusion_unsat_grading_fails_closed_on_malformed_specs(
         "predation": [["A", "C"], ["B", "D"]],
         "capacity": 1,
     }
+    valid_matching_cert = {"matching": [["A", "C"], ["B", "D"]]}
+    # Confirm unmodified base_spec is genuinely certifiable before mutation.
+    assert (
+        supports_unsat_certificate(
+            "pair_exclusion", base_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
+        )
+        is True
+    )
+    assert verify_unsat_certificate(
+        "pair_exclusion",
+        base_spec,
+        valid_matching_cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
+    ) == (True, None)
+
     bad_spec = copy.deepcopy(base_spec)
     if spec_override == "missing_capacity":
         bad_spec.pop("capacity")
@@ -1366,37 +1384,6 @@ def test_pair_exclusion_unsat_grading_fails_closed_on_malformed_specs(
     else:
         assert isinstance(spec_override, dict)
         bad_spec.update(spec_override)
-
-    # Confirm the unmodified base_spec is genuinely certifiable before mutation.
-    assert supports_unsat_certificate(
-        "pair_exclusion", base_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
-    ) is True
-
-    # For the unhashable start bank test, set cap == tau = 1 on a bipartite graph
-    # so the Alcuin boundary check is actually reached.
-    if spec_override == {"start": {"Farmer": "L", "A": ["L"], "B": "L", "C": "L"}}:
-        bad_spec["start"] = {
-            "Farmer": "L",
-            "A": ["L"],
-            "B": "L",
-            "C": "L",
-            "D": "L",
-        }
-        bad_spec["predation"] = [["A", "B"], ["B", "C"]]
-        bad_spec["capacity"] = 1
-        assert (
-            supports_unsat_certificate(
-                "pair_exclusion", bad_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
-            )
-            is False
-        )
-        assert (
-            extract_oracle_unsat_certificate(
-                "pair_exclusion", bad_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
-            )
-            is None
-        )
-        return
 
     assert (
         supports_unsat_certificate(
@@ -1410,19 +1397,118 @@ def test_pair_exclusion_unsat_grading_fails_closed_on_malformed_specs(
         )
         is None
     )
-    ok, reason = verify_unsat_certificate(
+    for cert in ({"matching": []}, valid_matching_cert, {}):
+        ok, reason = verify_unsat_certificate(
+            "pair_exclusion",
+            bad_spec,
+            cert,
+            alcuin_deadlock_cert=alcuin_deadlock_cert,
+        )
+        assert ok is False
+        if spec_override == {"predation": [["A", "B"], ["B", "C"], ["C", "A"]]}:
+            # Non-bipartite graphs have undefined tau (supports/extract fail closed),
+            # while the matching verifier rejects both empty and mismatched matchings.
+            assert reason in {
+                "missing_matching",
+                "matching_too_small",
+                "matching_edge_not_in_graph",
+                "invalid_pair_exclusion_spec",
+            }
+        else:
+            assert reason == "invalid_pair_exclusion_spec"
+
+    if alcuin_deadlock_cert:
+        alcuin_cert = extract_oracle_unsat_certificate(
+            "pair_exclusion", _alcuin_k13_spec(), alcuin_deadlock_cert=True
+        )
+        assert alcuin_cert is not None
+        assert verify_unsat_certificate(
+            "pair_exclusion",
+            bad_spec,
+            alcuin_cert,
+            alcuin_deadlock_cert=True,
+        ) == (False, "invalid_alcuin_deadlock_spec")
+
+
+@pytest.mark.parametrize("bad_spec", [None, "not-a-dict", ["objects"]])
+@pytest.mark.parametrize("alcuin_deadlock_cert", [False, True])
+def test_pair_exclusion_unsat_grading_rejects_non_dict_spec(
+    bad_spec: Any,
+    alcuin_deadlock_cert: bool,
+) -> None:
+    assert (
+        supports_unsat_certificate(
+            "pair_exclusion", bad_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
+        )
+        is False
+    )
+    assert (
+        extract_oracle_unsat_certificate(
+            "pair_exclusion", bad_spec, alcuin_deadlock_cert=alcuin_deadlock_cert
+        )
+        is None
+    )
+    assert verify_unsat_certificate(
         "pair_exclusion",
         bad_spec,
         {"matching": []},
         alcuin_deadlock_cert=alcuin_deadlock_cert,
+    ) == (False, "invalid_pair_exclusion_spec")
+    assert verify_unsat_certificate(
+        "pair_exclusion",
+        bad_spec,
+        {},
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
+    ) == (False, "invalid_pair_exclusion_spec")
+
+
+def test_pair_exclusion_unhashable_start_and_non_standard_sat_boundary_fail_closed() -> None:
+    # 1. Genuinely Alcuin-deadlocked K_{1,3}: certifiable before mutating start["A"] = ["L"].
+    k13_valid = _alcuin_k13_spec()
+    assert supports_unsat_certificate(
+        "pair_exclusion", k13_valid, alcuin_deadlock_cert=True
+    ) is True
+    valid_alcuin_cert = extract_oracle_unsat_certificate(
+        "pair_exclusion", k13_valid, alcuin_deadlock_cert=True
     )
-    assert ok is False
-    if spec_override == {"predation": [["A", "B"], ["B", "C"], ["C", "A"]]}:
-        # Non-bipartite graphs have undefined tau (supports/extract fail closed),
-        # while the matching verifier still rejects an empty matching.
-        assert reason == "matching_too_small"
-    else:
-        assert reason == "invalid_pair_exclusion_spec"
+    assert valid_alcuin_cert is not None
+    assert verify_unsat_certificate(
+        "pair_exclusion", k13_valid, valid_alcuin_cert, alcuin_deadlock_cert=True
+    ) == (True, None)
+
+    k13_unhashable = copy.deepcopy(k13_valid)
+    k13_unhashable["start"]["A"] = ["L"]
+    assert supports_unsat_certificate(
+        "pair_exclusion", k13_unhashable, alcuin_deadlock_cert=True
+    ) is False
+    assert (
+        extract_oracle_unsat_certificate(
+            "pair_exclusion", k13_unhashable, alcuin_deadlock_cert=True
+        )
+        is None
+    )
+    assert verify_unsat_certificate(
+        "pair_exclusion", k13_unhashable, valid_alcuin_cert, alcuin_deadlock_cert=True
+    ) == (False, "alcuin_deadlock_cert_not_applicable")
+
+    # 2. Non-standard boundary where capacity < tau yet the puzzle is SAT (Farmer crosses alone).
+    sat_non_std = {
+        "theory": "pair_exclusion",
+        "objects": ["Farmer", "A", "B", "C", "D"],
+        "escort": "Farmer",
+        "start": {"Farmer": "L", "A": "L", "B": "L", "C": "R", "D": "R"},
+        "goal": {"Farmer": "R", "A": "L", "B": "L", "C": "R", "D": "R"},
+        "predation": [["A", "C"], ["B", "D"]],
+        "capacity": 1,
+    }
+    assert load_theory("pair_exclusion").solve(sat_non_std).sat is True
+    assert supports_unsat_certificate("pair_exclusion", sat_non_std) is False
+    assert extract_oracle_unsat_certificate("pair_exclusion", sat_non_std) is None
+    assert verify_unsat_certificate(
+        "pair_exclusion",
+        sat_non_std,
+        {"matching": [["A", "C"], ["B", "D"]]},
+    ) == (False, "invalid_pair_exclusion_spec")
 
 
 def test_pair_exclusion_negative_capacity_on_tau_zero_fails_closed() -> None:
