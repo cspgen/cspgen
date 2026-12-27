@@ -1304,12 +1304,15 @@ def build_curriculum_dataset(
     )
 
 
-def _parse_int_range(raw: str, flag_name: str) -> tuple[int, int]:
-    """Parse 'MIN,MAX' integer range flag."""
-    parts = [p.strip() for p in raw.split(",")]
-    if len(parts) != 2 or not parts[0] or not parts[1]:
-        raise ValueError(f"{flag_name} must be MIN,MAX, got {raw!r}")
-    return int(parts[0]), int(parts[1])
+def _parse_int_range(raw: str, minimum: int) -> tuple[int, int]:
+    """Parse an inclusive MIN,MAX range for argparse."""
+    try:
+        lo, hi = map(int, raw.split(","))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected integers MIN,MAX, got {raw!r}") from exc
+    if not minimum <= lo <= hi:
+        raise argparse.ArgumentTypeError(f"expected {minimum} <= MIN <= MAX, got {raw!r}")
+    return lo, hi
 
 
 def _parse_int_tuple(raw: str, flag_name: str) -> tuple[int, ...]:
@@ -1365,12 +1368,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--slack-range",
+        type=lambda raw: _parse_int_range(raw, minimum=0),
         default="0,2",
         metavar="MIN,MAX",
         help="Inclusive SAT slack range MIN,MAX (default: 0,2).",
     )
     parser.add_argument(
         "--deficit-range",
+        type=lambda raw: _parse_int_range(raw, minimum=1),
         default="1,2",
         metavar="MIN,MAX",
         help="Inclusive UNSAT deficit range MIN,MAX (default: 1,2).",
@@ -1474,8 +1479,6 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_cli_args(argv)
     theories = _parse_csv_tuple(args.theories, "--theories")
     motifs = _parse_csv_tuple(args.motifs, "--motifs")
-    slack_range = _parse_int_range(args.slack_range, "--slack-range")
-    deficit_range = _parse_int_range(args.deficit_range, "--deficit-range")
     levels = _parse_int_tuple(args.levels, "--levels")
     themes = _parse_csv_tuple(args.themes, "--themes") or ()
     bridge_modes = _parse_csv_tuple(args.bridge_modes, "--bridge-modes") or ()
@@ -1486,8 +1489,8 @@ def main(argv: list[str] | None = None) -> int:
         pairs_per_motif=args.pairs_per_motif,
         theories=theories,
         motifs=motifs,
-        slack_range=slack_range,
-        deficit_range=deficit_range,
+        slack_range=args.slack_range,
+        deficit_range=args.deficit_range,
         levels=levels,
         themes=themes,
         bridge_modes=bridge_modes,
