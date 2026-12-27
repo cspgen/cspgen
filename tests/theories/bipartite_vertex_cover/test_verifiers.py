@@ -288,3 +288,101 @@ def test_certifying_verifier_never_raises(bad_candidate: Any) -> None:
     ok, reason = certifying_verifier.verify_candidate(copy.deepcopy(bad_candidate))
     assert ok is False
     assert isinstance(reason, str) and len(reason) > 0
+
+
+# ---------------------------------------------------------------------------
+# Ticket #55 regressions: unsat_certificate.tau strict int and equality check
+# ---------------------------------------------------------------------------
+
+
+def _certified_unsat_tau_one() -> dict[str, Any]:
+    spec = {
+        "theory": "bipartite_vertex_cover",
+        "vertices": ["a", "b", "c"],
+        "edges": [["a", "b"], ["b", "c"]],
+        "k": 0,
+    }
+    res = _THEORY.solve(spec)
+    rec = res.formal_record
+    assert rec["tau"] == 1
+    return {
+        **spec,
+        "tau": rec["tau"],
+        "sat": False,
+        "Vertex_cover": None,
+        "Max_matching": rec["Max_matching"],
+        "sat_certificate": None,
+        "unsat_certificate": copy.deepcopy(rec["unsat_certificate"]),
+    }
+
+
+def _with_bad_unsat_tau(base: dict[str, Any], bad_tau: Any, *, omit: bool = False) -> dict[str, Any]:
+    candidate = copy.deepcopy(base)
+    if omit:
+        candidate["unsat_certificate"].pop("tau", None)
+    else:
+        candidate["unsat_certificate"]["tau"] = bad_tau
+    return candidate
+
+
+@pytest.mark.parametrize(
+    "bad_tau,omit",
+    [
+        (3, False),
+        (1, False),
+        (None, True),
+        (None, False),
+        (True, False),
+        (False, False),
+        (2.0, False),
+        ("2", False),
+        ([2], False),
+    ],
+    ids=[
+        "too_high",
+        "too_low",
+        "missing_key",
+        "none",
+        "bool_true",
+        "bool_false",
+        "float_eq",
+        "str",
+        "list",
+    ],
+)
+def test_unsat_certificate_tau_rejected_pattern1_and_pattern2(
+    bad_tau: Any,
+    omit: bool,
+) -> None:
+    from theories.registry import THEORY_REGISTRY
+
+    registry_verify: Any = THEORY_REGISTRY["bipartite_vertex_cover"]
+    candidate = _with_bad_unsat_tau(_certified_unsat(), bad_tau, omit=omit)
+
+    assert verifier.verify(candidate, require_cert=True) is False
+    assert registry_verify(candidate) is False
+    assert verifier.verify(candidate, require_cert=False) is False
+
+    ok, reason = certifying_verifier.verify_candidate(candidate)
+    assert ok is False
+    assert isinstance(reason, str) and len(reason) > 0
+
+
+def test_unsat_certificate_tau_bool_true_rejected_when_tau_is_one() -> None:
+    from theories.registry import THEORY_REGISTRY
+
+    registry_verify: Any = THEORY_REGISTRY["bipartite_vertex_cover"]
+    candidate = _with_bad_unsat_tau(_certified_unsat_tau_one(), True)
+
+    assert verifier.verify(candidate, require_cert=True) is False
+    assert registry_verify(candidate) is False
+    assert verifier.verify(candidate, require_cert=False) is False
+
+    ok, reason = certifying_verifier.verify_candidate(candidate)
+    assert ok is False
+    assert isinstance(reason, str) and len(reason) > 0
+
+
+def test_bare_unsat_spec_still_passes_without_require_cert() -> None:
+    assert verifier.verify(_UNSAT_SPEC, require_cert=False) is True
+    assert verifier.verify(_UNSAT_SPEC, require_cert=True) is False

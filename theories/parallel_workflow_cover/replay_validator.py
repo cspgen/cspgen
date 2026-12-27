@@ -1,3 +1,6 @@
+from collections.abc import Iterable, Sequence
+from typing import Any
+
 import networkx as nx
 
 from theories.graph_utils import build_dependency_graph
@@ -44,6 +47,26 @@ def _validate_spec(spec: dict) -> set:
     return entity_set
 
 
+def _validate_order(
+    order: object,
+    entity_set: set[Any],
+    dependencies: Iterable[Sequence[Any]],
+) -> bool:
+    if not isinstance(order, list):
+        return False
+    try:
+        order_set = set(order)
+    except TypeError:
+        return False
+    if len(order) != len(entity_set) or order_set != entity_set:
+        return False
+    pos = {entity: idx for idx, entity in enumerate(order)}
+    for u, v in dependencies:
+        if pos[u] >= pos[v]:
+            return False
+    return True
+
+
 def replay_validator(spec: dict, model: dict) -> bool:
     # P5: spec defects are benchmark corruption - raise, not return False
     entity_set = _validate_spec(spec)
@@ -81,5 +104,11 @@ def replay_validator(spec: dict, model: dict) -> bool:
         for i in range(len(chain) - 1):
             if not G_star.has_edge(chain[i], chain[i + 1]):
                 return False
+
+    # Check 4: if Order is provided, it must be a valid topological ordering of entities
+    if "Order" in model and not _validate_order(
+        model["Order"], entity_set, spec["dependencies"]
+    ):
+        return False
 
     return True
