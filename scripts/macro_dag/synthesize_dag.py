@@ -2223,6 +2223,19 @@ def synthesize_dag(
     _validate_skeleton(skeleton)
 
     edges = skeleton["edges"]
+    # Fixed ENTITY_SET consumers use authored vertex IDs. Preserve the unique
+    # cover's canonical prefix only for these linked suppliers; standalone
+    # synthesis keeps partition-neutral randomized IDs.
+    for edge in edges:
+        if not _is_entity_set_edge(edge):
+            continue
+        source = _unit_id_from_slug(edge["from"])
+        target = _unit_id_from_slug(edge["to"])
+        if (_get_theory_from_unit_id(source) == "bipartite_vertex_cover"
+                and "fixed_spec" in skeleton["units"][target]):
+            params = skeleton["units"][source].get("synthesizer_params", {})
+            if params.get("unique_cover"):
+                params["preserve_cover_ids"] = True
     sink_unit_ids, source_unit_ids = _determine_unit_topology(skeleton)
     is_training, sink_slack, sink_deficit, target_uid = _resolve_curriculum_config(
         skeleton,
