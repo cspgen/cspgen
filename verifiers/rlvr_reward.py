@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import threading
 from dataclasses import dataclass, field
 from typing import Any
@@ -132,43 +131,176 @@ def _solve_theory(theory_name: str, spec: dict[str, Any]) -> SolveResult:
         return theory.solve(spec)
 
 
+class _JsonRecursionError(ValueError):
+    """Raised when JSON nesting depth exceeds Python's recursion limit."""
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant not allowed: {token!r}")
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
+def _strict_json_loads(text: str) -> Any:
+    try:
+        return json.loads(
+            text,
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
+    except RecursionError as exc:
+        raise _JsonRecursionError(
+            "JSON nesting depth exceeded recursion limit"
+        ) from exc
+
+
+def _extract_final_fenced_block(raw: str) -> str | None:
+    """Return the body of the final closed Markdown fenced block, or None if absent."""
+    if "```" not in raw:
+        return None
+    n = len(raw)
+    pos = 0
+    last_block: str | None = None
+    last_end = 0
+    while True:
+        open_idx = raw.find("```", pos)
+        if open_idx == -1:
+            break
+        body_start = open_idx + 3
+        while body_start < n:
+            ch = raw[body_start]
+            if ch.isascii() and (ch.isalnum() or ch in "_-"):
+                body_start += 1
+            else:
+                break
+        while body_start < n and raw[body_start] in " \t":
+            body_start += 1
+        if body_start < n and raw[body_start] == "\r":
+            body_start += 1
+        if body_start < n and raw[body_start] == "\n":
+            body_start += 1
+        close_idx = raw.find("```", body_start)
+        if close_idx == -1:
+            raise ValueError("Unclosed Markdown fenced code block")
+        last_block = raw[body_start:close_idx]
+        last_end = close_idx + 3
+        pos = last_end
+    if last_block is None:
+        raise ValueError("Unclosed Markdown fenced code block")
+    if raw[last_end:].strip():
+        raise ValueError("Trailing non-whitespace text after final fenced code block")
+    return last_block
+
+
+def _find_trailing_json_object_start(stripped: str) -> int:
+    """Scan backward from a trailing '}' to find the matching '{', or -1."""
+    depth = 0
+    in_string = False
+    for i in range(len(stripped) - 1, -1, -1):
+        ch = stripped[i]
+        if in_string:
+            if ch == '"':
+                bs = 0
+                j = i - 1
+                while j >= 0 and stripped[j] == "\\":
+                    bs += 1
+                    j -= 1
+                if bs % 2 == 0:
+                    in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch == "}":
+                depth += 1
+            elif ch == "{":
+                depth -= 1
+                if depth == 0:
+                    return i
+    return -1
+
+
+def _is_valid_stage3_prefix(prefix: str) -> bool:
+    """Return True if an unfenced prefix cleanly precedes a standalone JSON object."""
+    prefix_r = prefix.rstrip()
+    if not prefix_r:
+        return True
+    if prefix_r[-1] in '}]"([{':
+        return False
+    if prefix_r.endswith(",") and prefix_r[:-1].rstrip().endswith(("}", "]")):
+        return False
+    in_dq = False
+    brace_depth = 0
+    bracket_depth = 0
+    i = 0
+    n = len(prefix)
+    while i < n:
+        ch = prefix[i]
+        if in_dq:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+        else:
+            if ch == '"':
+                in_dq = True
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth = max(0, brace_depth - 1)
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+        i += 1
+    return not in_dq and brace_depth == 0 and bracket_depth == 0
+
+
 def _parse_json_object(raw: str) -> dict[str, Any]:
-    """Parse a JSON object from raw text using 3-stage fallback heuristics."""
+    """Parse a strict JSON object from raw text using 3 hardened stages."""
     if not isinstance(raw, str):
         raise ValueError("Receiver response must be a string")
+    stripped = raw.strip()
+    if not stripped:
+        raise ValueError("Empty receiver response")
 
-    # 1. Direct JSON parse
+    # 1. Direct full-string JSON object
     try:
-        data = json.loads(raw)
-        if isinstance(data, dict):
-            return data
+        data = _strict_json_loads(stripped)
+    except _JsonRecursionError:
+        raise
     except (json.JSONDecodeError, ValueError):
         pass
+    else:
+        if isinstance(data, dict):
+            return data
+        raise ValueError("Receiver response JSON is not an object")
 
-    # 2. Markdown fenced code blocks (last to first)
-    for pattern in (r"```json\s*(.*?)```", r"```\w*\s*(.*?)```"):
-        blocks = re.findall(pattern, raw, re.DOTALL)
-        for block in reversed(blocks):
-            try:
-                data = json.loads(block.strip())
-                if isinstance(data, dict):
-                    return data
-            except (json.JSONDecodeError, ValueError):
-                continue
+    # 2. Markdown fenced code blocks (O(N) scan; final block only, no fallback)
+    fenced_block = _extract_final_fenced_block(raw)
+    if fenced_block is not None:
+        data = _strict_json_loads(fenced_block.strip())
+        if not isinstance(data, dict):
+            raise ValueError("Final fenced code block does not contain a JSON object")
+        return data
 
-    # 3. Outer brace candidate search
-    matches = list(re.finditer(r"\{", raw))
-    for match in reversed(matches):
-        candidate = raw[match.start() :]
-        try:
-            closing_idx = candidate.rindex("}")
-            data = json.loads(candidate[: closing_idx + 1])
-            if isinstance(data, dict):
-                return data
-        except (ValueError, json.JSONDecodeError):
-            continue
-
-    raise ValueError("No valid JSON object found in receiver response")
+    # 3. Unfenced reasoning prefix + single trailing balanced JSON object
+    if not stripped.endswith("}"):
+        raise ValueError("No valid JSON object found at end of receiver response")
+    start = _find_trailing_json_object_start(stripped)
+    if start < 0 or not _is_valid_stage3_prefix(stripped[:start]):
+        raise ValueError("No valid JSON object found in receiver response")
+    data = _strict_json_loads(stripped[start:])
+    if not isinstance(data, dict):
+        raise ValueError("No valid JSON object found in receiver response")
+    return data
 
 
 def _validate_macro_dag_spec_local(spec: dict[str, Any]) -> CertifiedMacroDAGSpec:
@@ -729,26 +861,33 @@ def _grade_unit_unsat_cert(
     return True, None, "verified"
 
 
-def grade_single_theory_response(
+def _grade_single_theory_parsed(
     item: EvalItem,
-    raw_text: str,
+    parsed: dict[str, Any],
     *,
     require_unsat_cert: bool = False,
     alcuin_deadlock_cert: bool = False,
 ) -> GradeResult:
-    """Grade a single-theory receiver response using Core Suite validate_witness()."""
-    try:
-        parsed = _parse_json_object(raw_text)
-    except ValueError:
-        return GradeResult(passed=False, reason="parse_error", predicted_sat=None)
-
     pred_sat = parsed.get("sat")
     if type(pred_sat) is not bool:
         return GradeResult(passed=False, reason="invalid_sat_flag", predicted_sat=None)
     if pred_sat != item.expected_sat:
         return GradeResult(passed=False, reason="sat_mismatch", predicted_sat=pred_sat)
     if not item.expected_sat:
+        if parsed.get("witness") is not None:
+            return GradeResult(
+                passed=False,
+                reason="unexpected_witness",
+                predicted_sat=False,
+                unsat_cert_status="failed" if require_unsat_cert else None,
+            )
         if not require_unsat_cert:
+            if parsed.get("unsat_certificate") is not None:
+                return GradeResult(
+                    passed=False,
+                    reason="unexpected_unsat_certificate",
+                    predicted_sat=False,
+                )
             return GradeResult(passed=True, reason=None, predicted_sat=False)
         ok, err, status = _grade_unit_unsat_cert(
             item.theory,
@@ -764,10 +903,36 @@ def grade_single_theory_response(
             unsat_cert_status=status,
         )
 
+    if parsed.get("unsat_certificate") is not None:
+        return GradeResult(
+            passed=False,
+            reason="unexpected_unsat_certificate",
+            predicted_sat=True,
+        )
     ok, err = _grade_unit_witness(
         item.theory, item.spec, parsed.get("witness"), name_map=item.name_map
     )
     return GradeResult(passed=ok, reason=err, predicted_sat=True)
+
+
+def grade_single_theory_response(
+    item: EvalItem,
+    raw_text: str,
+    *,
+    require_unsat_cert: bool = False,
+    alcuin_deadlock_cert: bool = False,
+) -> GradeResult:
+    """Grade a single-theory receiver response using Core Suite validate_witness()."""
+    try:
+        parsed = _parse_json_object(raw_text)
+    except ValueError:
+        return GradeResult(passed=False, reason="parse_error", predicted_sat=None)
+    return _grade_single_theory_parsed(
+        item,
+        parsed,
+        require_unsat_cert=require_unsat_cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
+    )
 
 
 def _expected_unit_sat_map(item: EvalItem) -> dict[str, bool]:
@@ -1036,6 +1201,20 @@ def _grade_macro_dag_unsat(
 
 
 def _grade_macro_dag_sat_units(item: EvalItem, parsed: dict[str, Any]) -> GradeResult:
+    if parsed.get("unsat_unit") is not None:
+        return GradeResult(
+            passed=False,
+            reason="unexpected_unsat_unit",
+            predicted_sat=True,
+            unit_results={uid: False for uid in item.unit_order},
+        )
+    if parsed.get("unsat_certificate") is not None:
+        return GradeResult(
+            passed=False,
+            reason="unexpected_unsat_certificate",
+            predicted_sat=True,
+            unit_results={uid: False for uid in item.unit_order},
+        )
     unit_witnesses = parsed.get("unit_witnesses")
     if not isinstance(unit_witnesses, dict):
         return GradeResult(
@@ -1067,24 +1246,14 @@ def _grade_macro_dag_sat_units(item: EvalItem, parsed: dict[str, Any]) -> GradeR
     )
 
 
-def grade_macro_dag_response(
+def _grade_macro_dag_parsed(
     item: EvalItem,
-    raw_text: str,
+    parsed: dict[str, Any],
     *,
     diagnostic_trace: bool = False,
     require_unsat_cert: bool = False,
     alcuin_deadlock_cert: bool = False,
 ) -> GradeResult:
-    """Grade a MacroDAG receiver response across every unit using Core Suite replay validators."""
-    parsed: dict[str, Any] | None = None
-    try:
-        parsed = _parse_json_object(raw_text)
-    except ValueError:
-        result = GradeResult(passed=False, reason="parse_error", predicted_sat=None)
-        if diagnostic_trace:
-            result.diagnostic_trace = _analyze_diagnostic_trace(item, None, result)
-        return result
-
     pred_sat = parsed.get("sat")
     if type(pred_sat) is not bool:
         result = GradeResult(passed=False, reason="invalid_sat_flag", predicted_sat=None)
@@ -1092,12 +1261,34 @@ def grade_macro_dag_response(
         result = GradeResult(passed=False, reason="sat_mismatch", predicted_sat=pred_sat)
     elif not item.expected_sat:
         if not require_unsat_cert:
-            result = GradeResult(
-                passed=True,
-                reason=None,
-                predicted_sat=False,
-                unit_results={uid: True for uid in item.unit_order},
-            )
+            if parsed.get("unit_witnesses") is not None:
+                result = GradeResult(
+                    passed=False,
+                    reason="unexpected_unit_witnesses",
+                    predicted_sat=False,
+                    unit_results={uid: False for uid in item.unit_order},
+                )
+            elif parsed.get("unsat_unit") is not None:
+                result = GradeResult(
+                    passed=False,
+                    reason="unexpected_unsat_unit",
+                    predicted_sat=False,
+                    unit_results={uid: False for uid in item.unit_order},
+                )
+            elif parsed.get("unsat_certificate") is not None:
+                result = GradeResult(
+                    passed=False,
+                    reason="unexpected_unsat_certificate",
+                    predicted_sat=False,
+                    unit_results={uid: False for uid in item.unit_order},
+                )
+            else:
+                result = GradeResult(
+                    passed=True,
+                    reason=None,
+                    predicted_sat=False,
+                    unit_results={uid: True for uid in item.unit_order},
+                )
         else:
             result = _grade_macro_dag_unsat(
                 item, parsed, alcuin_deadlock_cert=alcuin_deadlock_cert
@@ -1108,6 +1299,31 @@ def grade_macro_dag_response(
     if diagnostic_trace:
         result.diagnostic_trace = _analyze_diagnostic_trace(item, parsed, result)
     return result
+
+
+def grade_macro_dag_response(
+    item: EvalItem,
+    raw_text: str,
+    *,
+    diagnostic_trace: bool = False,
+    require_unsat_cert: bool = False,
+    alcuin_deadlock_cert: bool = False,
+) -> GradeResult:
+    """Grade a MacroDAG receiver response across every unit using Core Suite replay validators."""
+    try:
+        parsed = _parse_json_object(raw_text)
+    except ValueError:
+        result = GradeResult(passed=False, reason="parse_error", predicted_sat=None)
+        if diagnostic_trace:
+            result.diagnostic_trace = _analyze_diagnostic_trace(item, None, result)
+        return result
+    return _grade_macro_dag_parsed(
+        item,
+        parsed,
+        diagnostic_trace=diagnostic_trace,
+        require_unsat_cert=require_unsat_cert,
+        alcuin_deadlock_cert=alcuin_deadlock_cert,
+    )
 
 
 def grade_response(
@@ -1790,17 +2006,27 @@ def score_completion(
 ) -> RewardResult:
     """Grade a receiver completion and return deterministic binary or shaped RLVR reward."""
     item = _record_to_eval_item(record, need_prose=False)
-    grade = grade_response(
-        item,
-        completion_text,
-        require_unsat_cert=require_unsat_cert,
-        alcuin_deadlock_cert=alcuin_deadlock_cert,
-    )
     parsed: dict[str, Any] | None
     try:
         parsed = _parse_json_object(completion_text)
     except ValueError:
         parsed = None
+        grade = GradeResult(passed=False, reason="parse_error", predicted_sat=None)
+    else:
+        if item.kind == "macro_dag":
+            grade = _grade_macro_dag_parsed(
+                item,
+                parsed,
+                require_unsat_cert=require_unsat_cert,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
+            )
+        else:
+            grade = _grade_single_theory_parsed(
+                item,
+                parsed,
+                require_unsat_cert=require_unsat_cert,
+                alcuin_deadlock_cert=alcuin_deadlock_cert,
+            )
 
     format_ok = _check_format_ok(
         item, parsed, require_unsat_cert=require_unsat_cert

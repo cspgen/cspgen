@@ -609,8 +609,12 @@ def test_parse_fallback_and_require_unsat_cert_false() -> None:
     fenced = f"Here is the draft:\n```json\n{{\"sat\": false}}\n```\nFinal:\n```json\n{oracle_sat}\n```"
     assert score_completion(sat_step, fenced, require_unsat_cert=False).reward == 1.0
 
-    brace_wrapped = f"Thinking... ignored {{not json}} then result: {oracle_sat} done."
+    brace_wrapped = f"Thinking... ignored {{not json}} then result: {oracle_sat}\n  "
     assert score_completion(sat_step, brace_wrapped, require_unsat_cert=False).reward == 1.0
+
+    trailing_text = f"Thinking... ignored {{not json}} then result: {oracle_sat} done."
+    trailing_res = score_completion(sat_step, trailing_text, require_unsat_cert=False)
+    assert trailing_res.reward == 0.0 and trailing_res.reason == "parse_error"
 
     bare_unsat = '{"sat": false, "witness": null}'
     assert score_completion(unsat_step, bare_unsat, require_unsat_cert=False).reward == 1.0
