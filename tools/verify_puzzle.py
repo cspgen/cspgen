@@ -24,6 +24,8 @@ from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from pydantic import ValidationError
+
 from cspgen._cli_envelope import emit_json, parse_args_json_aware
 from theories.base import load_theory
 from theories.dimensions import Dimension
@@ -339,6 +341,62 @@ def _build_edge_contract(edge: dict[str, Any]) -> tuple[str, str, Dimension | No
     return src_uid, dst_uid, to_dim, contract
 
 
+def _verify_scalar_materialization(
+    spec: dict[str, Any],
+    fresh_records: dict[str, dict[str, Any]],
+) -> None:
+    """Verify unit_specs scalar input ports match inject(fresh_records[src])."""
+    unit_specs = spec["unit_specs"]
+    for edge in spec["edges"]:
+        src_uid, dst_uid, to_dim, contract = _build_edge_contract(edge)
+        if contract is None or to_dim == Dimension.ENTITY_SET:
+            continue
+        from_port = _port_from_slug(edge["from"])
+        to_port = _port_from_slug(edge["to"])
+        if from_port is None or to_port is None:
+            continue
+        from_bare = _bare_type_from_unit_id(src_uid)
+        to_bare = _bare_type_from_unit_id(dst_uid)
+        from_type = (
+            INTERLOCK_REGISTRY.get(from_bare, {})
+            .get("ports_out", {})
+            .get(from_port, {})
+            .get("type")
+        )
+        to_type = (
+            INTERLOCK_REGISTRY.get(to_bare, {})
+            .get("ports_in", {})
+            .get(to_port, {})
+            .get("type")
+        )
+        if from_type not in (int, float) or to_type not in (int, float):
+            continue
+        injected = inject(
+            fresh_records[src_uid],
+            contract,
+            copy.deepcopy(unit_specs[dst_uid]),
+        )
+        expected = injected[to_port]
+        actual = unit_specs[dst_uid].get(to_port)
+        invalid = (
+            isinstance(actual, bool)
+            or not isinstance(actual, (int, float))
+            or not math.isfinite(actual)
+        )
+        if not invalid:
+            if to_type is int:
+                invalid = not (isinstance(actual, int) and actual == expected)
+            else:
+                invalid = not math.isclose(
+                    float(actual), float(expected), rel_tol=0.0, abs_tol=1e-9
+                )
+        if invalid:
+            raise RuntimeError(
+                f"scalar materialization mismatch for {dst_uid!r}.{to_port}: "
+                f"expected {expected!r}, got {actual!r}"
+            )
+
+
 def _verify_supergraph_replay(spec: dict[str, Any]) -> None:
     """Replay MacroDAG.run() from supergraph_unit_specs and check projection parity."""
     supergraphs = spec.get("supergraph_unit_specs")
@@ -525,6 +583,7 @@ def _check_macro_dag_spec(
         )
 
     _check_sat_consistency(fresh_records, spec)
+    _verify_scalar_materialization(spec, fresh_records)
     _verify_supergraph_replay(spec)
     if check_nontriviality:
         _check_macro_dag_nontriviality(spec, fresh_records)
@@ -574,6 +633,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit structured JSON verification report to stdout.",
     )
     return parser
+
+
+def _extract_duplicate_input_port_error(
+    exc: BaseException,
+) -> DuplicateInputPortError | None:
+    """Return DuplicateInputPortError directly or when wrapped inside ValidationError."""
+    if isinstance(exc, DuplicateInputPortError):
+        return exc
+    if isinstance(exc, ValidationError):
+        for err in exc.errors():
+            ctx_err = err.get("ctx", {}).get("error")
+            if isinstance(ctx_err, DuplicateInputPortError):
+                return ctx_err
+    return None
 
 
 def _verify_single_file(
@@ -644,8 +717,9 @@ def _verify_single_file(
         message = f"[ERROR] {path.name}: {exc}"
         if not quiet:
             print(message, file=sys.stderr)
-        if isinstance(exc, DuplicateInputPortError):
-            raise
+        dup_exc = _extract_duplicate_input_port_error(exc)
+        if dup_exc is not None:
+            raise dup_exc from exc
         return False, message if is_macro_dag else str(exc)
 
 

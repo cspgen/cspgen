@@ -100,7 +100,7 @@ MacroDAG edges use compact inline slugs of the form `u{id}:T{axis}.{level}{varia
 Python types (`int`, `float`) cannot distinguish a crossing count from a worker count or a multiplicity. `theories/dimensions.py` defines a closed 8-primitive `Dimension` enum and `DIMENSION_COMPATIBILITY` matrix enforced by `validate_inline_edge_list()` (`theories/interlock.py`):
 
 - Identity bindings (same dimension) require no causal bridge token.
-- Permitted cross-dimensional bindings (`STEP_COUNT -> TEMPORAL_BUDGET`, `CARDINALITY -> SPATIAL_CAPACITY`, `ORDERED_SEQUENCE -> ENTITY_SET`) require a non-empty `causal_primitive`.
+- Permitted cross-dimensional bindings (`STEP_COUNT -> TEMPORAL_BUDGET`, `CARDINALITY -> SPATIAL_CAPACITY`, `ORDERED_SEQUENCE -> ENTITY_SET`) may omit `causal_primitive` at Stage 1 and require a non-empty `causal_primitive` at Stage 2 prose rendering.
 - `DIMENSION_COMPATIBILITY` acts as a **safety blocker** against incoherent bindings, not a universal semantic guarantee.
 - `MULTIPLICITY` (e.g., `N_paths`) never appears as a source dimension: there is no grounded downstream driving role for solution multiplicity.
 

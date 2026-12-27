@@ -126,12 +126,12 @@ def test_validate_skeleton_rejects_weighted_exclusion_intermediate_synth() -> No
     skeleton = {
         "edges": [
             {"from": "u1:T1.1.Vertex_cover_size", "to": "u2:T1.2b.budget", "scale": 1, "offset": 0},
-            {"from": "u2:T1.2b.Cut_weight", "to": "u3:T1.1.k", "scale": 1, "offset": 0},
+            {"from": "u2:T1.2b.Cut_weight", "to": "u3:T1.2b.budget", "scale": 1, "offset": 0},
         ],
         "units": {
             "u1:T1.1": {"synthesizer_params": {}},
             "u2:T1.2b": {"synthesizer_params": {}},
-            "u3:T1.1": {"synthesizer_params": {"target_tau": 2}},
+            "u3:T1.2b": {"synthesizer_params": {"target_cut_weight": 4.0}},
         },
     }
     with pytest.raises(ValueError, match="intermediate"):
@@ -150,12 +150,12 @@ def test_validate_skeleton_rejects_weighted_exclusion_intermediate_fixed_spec() 
     skeleton = {
         "edges": [
             {"from": "u1:T1.1.Vertex_cover_size", "to": "u2:T1.2b.budget", "scale": 1, "offset": 0},
-            {"from": "u2:T1.2b.Cut_weight", "to": "u3:T1.1.k", "scale": 1, "offset": 0},
+            {"from": "u2:T1.2b.Cut_weight", "to": "u3:T1.2b.budget", "scale": 1, "offset": 0},
         ],
         "units": {
             "u1:T1.1": {"synthesizer_params": {}},
             "u2:T1.2b": {"fixed_spec": fixed_sat, "fixed_spec_unsat": fixed_unsat},
-            "u3:T1.1": {"synthesizer_params": {"target_tau": 2}},
+            "u3:T1.2b": {"synthesizer_params": {"target_cut_weight": 4.0}},
         },
     }
     with pytest.raises(ValueError, match="intermediate"):
@@ -271,7 +271,7 @@ def test_validate_skeleton_accepts_fixed_spec_weighted_exclusion() -> None:
         "edges": [
             {
                 "from": "u1:T1.2b.Cut_weight",
-                "to": "u2:T1.1.k",
+                "to": "u2:T1.2b.budget",
                 "scale": 1,
                 "offset": 0,
             }
@@ -281,8 +281,8 @@ def test_validate_skeleton_accepts_fixed_spec_weighted_exclusion() -> None:
                 "fixed_spec": fixed_sat,
                 "fixed_spec_unsat": fixed_unsat,
             },
-            "u2:T1.1": {
-                "synthesizer_params": {"target_tau": 2},
+            "u2:T1.2b": {
+                "synthesizer_params": {"target_cut_weight": 4.0},
             },
         },
     }

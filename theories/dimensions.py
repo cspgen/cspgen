@@ -7,7 +7,9 @@ used by the current theory suite (T1-T3 and their Level 2 composites).
 DIMENSION_COMPATIBILITY: permitted (from_dim, to_dim) bindings for inject edges.
 Pairs absent from this set raise DimensionMismatchError in validate_inline_edge_list().
 Identity bindings (same dimension) require no causal primitive.
-Cross-dimensional bindings require a non-empty causal_primitive in the InjectContract.
+Cross-dimensional bindings may omit causal_primitive at Stage 1
+(validate_inline_edge_list() / MacroDAG.run()) and require a non-empty
+causal_primitive at Stage 2 prose rendering (prose/macro_dag_render.py).
 
 MULTIPLICITY appears in no entry as a left element: no mathematically or
 narratively grounded downstream role exists for solution multiplicity as a
@@ -38,7 +40,7 @@ DIMENSION_COMPATIBILITY: frozenset[tuple[Dimension, Dimension]] = frozenset({
     (Dimension.ENTITY_SET,        Dimension.ENTITY_SET),
     (Dimension.ORDERED_SEQUENCE,  Dimension.ORDERED_SEQUENCE),
     (Dimension.STATE_ASSIGNMENT,  Dimension.STATE_ASSIGNMENT),
-    # Cross-dimensional - permitted; non-empty causal_primitive required in InjectContract
+    # Cross-dimensional - permitted; non-empty causal_primitive required at Stage 2 prose rendering
     (Dimension.STEP_COUNT,        Dimension.TEMPORAL_BUDGET),   # path length -> time budget
     (Dimension.CARDINALITY,       Dimension.SPATIAL_CAPACITY),  # cover size -> slot count
     (Dimension.ORDERED_SEQUENCE,  Dimension.ENTITY_SET),        # completion order -> task set

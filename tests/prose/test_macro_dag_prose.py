@@ -128,9 +128,20 @@ def test_topological_order_rejects_cycle_and_malformed_spec() -> None:
             "causal_primitive": "CAPACITY_ALLOCATION",
         }
     )
-    validated = validate_macro_dag_spec(cyclic)
+    with pytest.raises(ValidationError):
+        validate_macro_dag_spec(cyclic)
+
+    validated = validate_macro_dag_spec(sample)
+    cyclic_model = validated.model_copy(
+        update={
+            "edges": [
+                *validated.edges,
+                MacroDAGEdge.model_validate(cyclic["edges"][-1]),
+            ]
+        }
+    )
     with pytest.raises(ValueError, match="cycle"):
-        topological_unit_order(validated)
+        topological_unit_order(cyclic_model)
 
 
 def test_bridge_primitives_and_affine_scaling_rendering() -> None:

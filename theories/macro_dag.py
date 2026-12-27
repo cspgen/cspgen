@@ -32,6 +32,7 @@ from theories.interlock import (
     InjectContract,
     inject,
     validate_inline_edge_list,
+    validate_unit_id,
 )
 from theories.interlock_registry import INTERLOCK_REGISTRY
 
@@ -231,8 +232,28 @@ class MacroDAG:
             theories.dimensions.DimensionMismatchError: if an edge binds incompatible
                 dimensional ports.
         """
-        # Step 1: validate edge list (raises on structural violations)
-        validate_inline_edge_list(edges)
+        if not isinstance(unit_specs, dict):
+            raise MacroDAGValidationError(
+                f"unit_specs must be a dict, got {type(unit_specs).__name__}"
+            )
+
+        # Step 1: validate edge list and all unit_specs entries (including orphans)
+        instance_registry = validate_inline_edge_list(edges)
+        seen_spec_ids: dict[str, str] = {}
+        for unit_id, unit_spec in unit_specs.items():
+            parsed = validate_unit_id(unit_id, instance_registry)
+            u_id = parsed["id"]
+            if u_id in seen_spec_ids:
+                raise MacroDAGValidationError(
+                    f"Duplicate unit instance u{u_id} in unit_specs: "
+                    f"{seen_spec_ids[u_id]!r} and {unit_id!r}"
+                )
+            seen_spec_ids[u_id] = unit_id
+            if not isinstance(unit_spec, dict):
+                raise MacroDAGValidationError(
+                    f"unit_specs[{unit_id!r}] must be a dict, "
+                    f"got {type(unit_spec).__name__}"
+                )
 
         referenced_unit_ids: set[str] = set()
         for edge in edges:
