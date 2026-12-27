@@ -101,3 +101,113 @@ def test_missing_workers_key_raises():
             {"entities": ["A", "B"], "dependencies": []},
             {"chain_cover": [["A"], ["B"]]},
         )
+
+
+# ---------------------------------------------------------------------------
+# Ticket #55 regressions: optional Order witness validation
+# ---------------------------------------------------------------------------
+
+
+def _make_diamond():
+    return {
+        "entities": ["A", "B", "C", "D"],
+        "dependencies": [["A", "B"], ["A", "C"], ["B", "D"], ["C", "D"]],
+        "workers": 2,
+    }
+
+
+def test_accepts_valid_order_and_omitted_order():
+    spec = _make_fan_in()
+    theory = ParallelWorkflowCoverTheory()
+    solved = theory.solve(spec)
+    assert solved.sat is True
+    assert solved.model is not None
+
+    # Solver output (includes Order)
+    assert replay_validator(spec, solved.model) is True
+    assert theory.validate_witness(spec, solved.model) is True
+
+    # Alternative valid topological ordering
+    alt_model = {"chain_cover": [["A", "C"], ["B"]], "Order": ["B", "A", "C"]}
+    assert replay_validator(spec, alt_model) is True
+    assert theory.validate_witness(spec, alt_model) is True
+
+    # Omitted Order (RLVR receiver contract)
+    no_order_model = {"chain_cover": [["A", "C"], ["B"]]}
+    assert replay_validator(spec, no_order_model) is True
+    assert theory.validate_witness(spec, no_order_model) is True
+
+
+@pytest.mark.parametrize(
+    "bad_order",
+    [
+        None,
+        "ABC",
+        ("A", "B", "C"),
+        123,
+        True,
+        {},
+        ["A", "B"],
+        [],
+        ["A", "B", "C", "A"],
+        ["A", "A", "C"],
+        ["A", "B", "D"],
+        [["A"], "B", "C"],
+        ["C", "A", "B"],
+    ],
+)
+def test_rejects_invalid_order_when_present(bad_order):
+    spec = _make_fan_in()
+    model = {"chain_cover": [["A", "C"], ["B"]], "Order": bad_order}
+    assert replay_validator(spec, model) is False
+    assert ParallelWorkflowCoverTheory().validate_witness(spec, model) is False
+
+
+def test_rejects_reversed_edge_order_in_four_node_dag():
+    spec = _make_diamond()
+    good_model = {"chain_cover": [["A", "B", "D"], ["C"]], "Order": ["A", "C", "B", "D"]}
+    bad_model = {"chain_cover": [["A", "B", "D"], ["C"]], "Order": ["A", "B", "D", "C"]}
+    assert replay_validator(spec, good_model) is True
+    assert replay_validator(spec, bad_model) is False
+    assert ParallelWorkflowCoverTheory().validate_witness(spec, bad_model) is False
+
+
+def test_rlvr_grading_accepts_omitted_order_and_rejects_invalid_order():
+    import json
+
+    from verifiers.rlvr_reward import EvalItem, grade_single_theory_response
+
+    spec = _make_fan_in()
+    item = EvalItem(
+        item_id="parallel_workflow_fan_in_test",
+        kind="single_theory",
+        theory="parallel_workflow_cover",
+        level=0,
+        prose="stub",
+        spec=spec,
+        expected_sat=True,
+    )
+
+    valid_without_order = json.dumps(
+        {"sat": True, "witness": {"chain_cover": [["A", "C"], ["B"]]}}
+    )
+    assert grade_single_theory_response(item, valid_without_order).passed is True
+
+    valid_with_order = json.dumps(
+        {
+            "sat": True,
+            "witness": {"chain_cover": [["A", "C"], ["B"]], "order": ["B", "A", "C"]},
+        }
+    )
+    assert grade_single_theory_response(item, valid_with_order).passed is True
+
+    for key in ("order", "Order"):
+        for bad_order in (None, ["A", "B"], ["C", "A", "B"]):
+            payload = json.dumps(
+                {
+                    "sat": True,
+                    "witness": {"chain_cover": [["A", "C"], ["B"]], key: bad_order},
+                }
+            )
+            res = grade_single_theory_response(item, payload)
+            assert res.passed is False, f"expected rejection for {key}={bad_order!r}"

@@ -177,6 +177,21 @@ def _verify_sat_candidate(
     return _verify_sat_certificate(spec, cover_set)
 
 
+def _validate_cert_tau(unsat_cert: dict, expected_tau: int) -> tuple[bool, str]:
+    """Validate unsat_certificate.tau matches expected_tau as a strict int."""
+    if "tau" not in unsat_cert:
+        return False, "unsat_certificate missing 'tau' key"
+    cert_tau = unsat_cert["tau"]
+    if isinstance(cert_tau, bool) or not isinstance(cert_tau, int):
+        return (
+            False,
+            f"unsat_certificate.tau must be an integer (bool excluded), got {cert_tau!r}",
+        )
+    if cert_tau != expected_tau:
+        return False, f"unsat_certificate.tau={cert_tau} != tau={expected_tau}"
+    return True, ""
+
+
 def _verify_unsat_candidate(
     spec: dict,
     vertex_set: set,
@@ -235,5 +250,9 @@ def _verify_unsat_candidate(
     # tau > k: the matching proves no cover of size <= k exists (Koenig's theorem)
     if tau <= k:
         return False, f"tau={tau} <= k={k}: matching does not prove UNSAT"
+
+    tau_ok, tau_reason = _validate_cert_tau(unsat_cert, tau)
+    if not tau_ok:
+        return False, tau_reason
 
     return True, ""

@@ -165,6 +165,21 @@ def _check_cover_cert(
     return True, ""
 
 
+def _validate_cert_tau(unsat_cert: dict, expected_tau: int) -> tuple[bool, str]:
+    """Validate unsat_certificate.tau matches expected_tau as a strict int."""
+    if "tau" not in unsat_cert:
+        return False, "unsat_certificate missing 'tau' key"
+    cert_tau = unsat_cert["tau"]
+    if isinstance(cert_tau, bool) or not isinstance(cert_tau, int):
+        return (
+            False,
+            f"unsat_certificate.tau must be an integer (bool excluded), got {cert_tau!r}",
+        )
+    if cert_tau != expected_tau:
+        return False, f"unsat_certificate.tau={cert_tau} != tau={expected_tau}"
+    return True, ""
+
+
 def _check_matching_cert(
     spec: dict,
     vertex_set: set,
@@ -213,6 +228,10 @@ def _check_matching_cert(
 
     if len(matching) != nx_tau:
         return False, f"matching size {len(matching)} != tau={nx_tau}"
+
+    tau_ok, tau_reason = _validate_cert_tau(unsat_cert, nx_tau)
+    if not tau_ok:
+        return False, tau_reason
 
     if nx_tau <= spec["k"]:
         return False, f"tau={nx_tau} <= k={spec['k']} (matching does not prove UNSAT)"

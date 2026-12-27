@@ -4,8 +4,8 @@ Called by tools/verify_puzzle.py via theories/registry.THEORY_REGISTRY.
 
 Two independent engines (Dilworth bipartite matching, brute-force subset enumeration)
 cross-check sat verdict and antichain size alpha(G). Certificate checks validate
-chain_cover (SAT), antichain (UNSAT-budget), and cycle edges (UNSAT-structural)
-when require_cert=True.
+Chain_cover and Order (SAT), Antichain_members and unsat_certificate (UNSAT-budget),
+and unsat_certificate cycle edges (UNSAT-structural) when require_cert=True.
 """
 
 from __future__ import annotations
@@ -143,7 +143,12 @@ def _check_chain_cover_cert(
             return False, "missing required 'Chain_cover'"
         return None, "no Chain_cover provided (skipped)"
 
-    model = {"chain_cover": chain_cover, "Order": spec.get("Order")}
+    model: dict[str, object] = {"chain_cover": chain_cover}
+    if (order := spec.get("Order")) is not None:
+        model["Order"] = order
+    elif require_cert:
+        return False, "missing required 'Order'"
+
     try:
         ok = replay_validator(spec, model)
     except (KeyError, TypeError, ValueError, IndexError) as e:
@@ -151,6 +156,79 @@ def _check_chain_cover_cert(
 
     if not ok:
         return False, "Chain_cover failed replay_validator check"
+    return True, ""
+
+
+def _check_order_cert(
+    spec: dict,
+    require_cert: bool,
+) -> tuple[bool | None, str]:
+    """Certificate check for SAT: Order is a valid topological ordering of entities."""
+    order = spec.get("Order")
+    if order is None:
+        if require_cert:
+            return False, "missing required 'Order'"
+        return None, "no Order provided (skipped)"
+
+    if not isinstance(order, list):
+        return False, f"'Order' must be a list, got {type(order).__name__}"
+
+    try:
+        order_set = set(order)
+    except TypeError:
+        return False, "'Order' contains unhashable elements"
+
+    entity_set = set(spec["entities"])
+    if len(order) != len(entity_set) or order_set != entity_set:
+        return False, "'Order' is not a bijection over entities"
+
+    pos = {entity: idx for idx, entity in enumerate(order)}
+    for u, v in spec["dependencies"]:
+        if pos[u] >= pos[v]:
+            return (
+                False,
+                f"'Order' violates dependency ({u!r} -> {v!r}): pos[{u!r}]={pos[u]} >= pos[{v!r}]={pos[v]}",
+            )
+
+    return True, ""
+
+
+def _validate_antichain_members(
+    members: object,
+    label: str,
+    entity_set: set,
+    G_star: nx.DiGraph,
+    workers: int,
+    stored_alpha: int | None,
+) -> tuple[bool, str]:
+    """Validate that members is a duplicate-free antichain of size > workers."""
+    if not isinstance(members, list) or not members:
+        return False, f"'{label}' must be a non-empty list"
+
+    try:
+        member_set = set(members)
+    except TypeError:
+        return False, f"{label} contains unhashable elements"
+    if len(members) != len(member_set):
+        return False, f"{label} contains duplicate vertices"
+
+    for v in members:
+        if v not in entity_set:
+            return False, f"{label} contains unknown entity: {v!r}"
+
+    for u, v in itertools.combinations(members, 2):
+        if G_star.has_edge(u, v) or G_star.has_edge(v, u):
+            return False, f"{label} pair ({u!r}, {v!r}) is comparable - not an antichain"
+
+    if len(members) <= workers:
+        return (
+            False,
+            f"{label} size {len(members)} <= workers {workers} - not a valid UNSAT proof",
+        )
+
+    if stored_alpha is not None and len(members) != stored_alpha:
+        return False, f"{label} size {len(members)} != Antichain_size {stored_alpha}"
+
     return True, ""
 
 
@@ -166,30 +244,67 @@ def _check_antichain_cert(
             return False, "missing required 'Antichain_members'"
         return None, "no Antichain_members provided (skipped)"
 
-    if not isinstance(antichain, list):
-        return False, f"'Antichain_members' must be a list, got {type(antichain).__name__}"
+    return _validate_antichain_members(
+        antichain,
+        "Antichain_members",
+        set(spec["entities"]),
+        G_star,
+        spec["workers"],
+        spec.get("Antichain_size"),
+    )
 
-    try:
-        antichain_set = set(antichain)
-    except TypeError:
-        return False, "Antichain_members contains unhashable elements"
-    if len(antichain) != len(antichain_set):
-        return False, "Antichain_members contains duplicate vertices"
 
-    entity_set = set(spec["entities"])
-    for v in antichain:
-        if v not in entity_set:
-            return False, f"Antichain_members contains unknown entity: {v!r}"
+def _check_unsat_antichain_cert(
+    spec: dict,
+    G_star: nx.DiGraph,
+    require_cert: bool,
+) -> tuple[bool | None, str]:
+    """Certificate check for UNSAT-budget: unsat_certificate antichain proof."""
+    unsat_cert = spec.get("unsat_certificate")
+    if unsat_cert is None:
+        if require_cert:
+            return False, "missing required 'unsat_certificate'"
+        return None, "no unsat_certificate provided (skipped)"
 
-    for u, v in itertools.combinations(antichain, 2):
-        if G_star.has_edge(u, v) or G_star.has_edge(v, u):
-            return False, f"Antichain_members pair ({u!r}, {v!r}) is comparable - not an antichain"
+    if not isinstance(unsat_cert, dict):
+        return False, f"'unsat_certificate' must be a dict, got {type(unsat_cert).__name__}"
 
-    if len(antichain) <= spec["workers"]:
+    if unsat_cert.get("type") != "antichain":
+        return False, f"unsat_certificate.type must be 'antichain', got {unsat_cert.get('type')!r}"
+
+    if "proof" in unsat_cert and not isinstance(unsat_cert["proof"], str):
         return (
             False,
-            f"Antichain_members size {len(antichain)} <= workers {spec['workers']} - not a valid UNSAT proof",
+            f"unsat_certificate.proof must be a str, got {type(unsat_cert['proof']).__name__}",
         )
+
+    members = unsat_cert.get("members")
+    if members is None:
+        return False, "unsat_certificate missing 'members' key"
+
+    ok, reason = _validate_antichain_members(
+        members,
+        "unsat_certificate.members",
+        set(spec["entities"]),
+        G_star,
+        spec["workers"],
+        spec.get("Antichain_size"),
+    )
+    if not ok:
+        return False, reason
+
+    antichain = spec.get("Antichain_members")
+    if antichain is not None:
+        if not isinstance(antichain, list):
+            return False, f"'Antichain_members' must be a list, got {type(antichain).__name__}"
+        try:
+            antichain_set = set(antichain)
+        except TypeError:
+            return False, "Antichain_members contains unhashable elements"
+        if len(antichain) != len(antichain_set):
+            return False, "Antichain_members contains duplicate vertices"
+        if antichain_set != set(members):
+            return False, "unsat_certificate.members does not match Antichain_members"
 
     return True, ""
 
@@ -349,10 +464,14 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
 
     if dilworth_sat:
         cert_results["chain_cover"] = _check_chain_cover_cert(spec, require_cert)
+        cert_results["order"] = _check_order_cert(spec, require_cert)
     elif dilworth_alpha is not None:
         # UNSAT-budget
         assert G_star is not None
         cert_results["antichain"] = _check_antichain_cert(spec, G_star, require_cert)
+        cert_results["unsat_certificate"] = _check_unsat_antichain_cert(
+            spec, G_star, require_cert
+        )
     else:
         # UNSAT-structural (cycle)
         cert_results["cycle"] = _check_cycle_cert(spec, G, require_cert)
