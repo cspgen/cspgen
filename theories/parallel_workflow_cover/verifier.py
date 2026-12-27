@@ -23,6 +23,18 @@ from theories.parallel_workflow_cover.solver_bf import BF_CAP, solve_bf
 logger = logging.getLogger(__name__)
 
 
+def _validate_optional_metadata(spec: dict, n_entities: int) -> None:
+    """Validate optional 'n' and 'sat' metadata fields."""
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            raise ValueError(f"metadata 'n' must be an integer (bool excluded), got {n_val!r}")
+        if n_val != n_entities:
+            raise ValueError(f"metadata 'n' ({n_val}) does not match len(entities) ({n_entities})")
+    if "sat" in spec and not isinstance(spec["sat"], bool):
+        raise ValueError(f"'sat' must be a bool, got {spec['sat']!r}")
+
+
 def _validate_spec(spec: dict) -> None:
     """Boundary schema and relational integrity. Raises KeyError / ValueError."""
     if not isinstance(spec, dict):
@@ -40,6 +52,7 @@ def _validate_spec(spec: dict) -> None:
         raise ValueError(f"all items in 'entities' must be hashable: {e}") from e
     if len(entities) != len(entity_set):
         raise ValueError("duplicate entries found in 'entities'")
+    _validate_optional_metadata(spec, len(entities))
 
     dependencies = spec["dependencies"]
     if not isinstance(dependencies, list):
@@ -375,6 +388,7 @@ def _print_report(
     alphas_agree: bool,
     cert_results: dict,
     ok: bool,
+    sat_flag_agrees: bool = True,
 ) -> None:
     status = "PASS" if ok else "FAIL"
     print(f"\n{'='*60}")
@@ -400,6 +414,8 @@ def _print_report(
         print("\n  [FAIL] Solver disagreement on alpha(G)")
     if not stored_alpha_agrees:
         print(f"\n  [FAIL] Stored Antichain_size {stored_alpha} != solver alpha {dilworth_alpha}")
+    if not sat_flag_agrees:
+        print("\n  [FAIL] Stored sat flag disagrees with solver consensus")
 
     for cert_name, (cert_ok, cert_note) in cert_results.items():
         if cert_ok is True:
@@ -482,7 +498,9 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
         else all(v[0] is not False for v in cert_results.values())
     )
 
-    ok = solvers_agree and alphas_agree and stored_alpha_agrees and cert_ok
+    sat_flag_agrees = True if "sat" not in spec else (solvers_agree and spec["sat"] is dilworth_sat)
+
+    ok = solvers_agree and alphas_agree and stored_alpha_agrees and sat_flag_agrees and cert_ok
 
     _print_report(
         name=name,
@@ -499,6 +517,7 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
         alphas_agree=alphas_agree,
         cert_results=cert_results,
         ok=ok,
+        sat_flag_agrees=sat_flag_agrees,
     )
 
     return ok

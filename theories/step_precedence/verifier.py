@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import networkx as nx
+
 from theories.step_precedence.constants import N_ORD_CAP, N_ORD_CAP_STR
 from theories.step_precedence.solver import StepPrecedenceTheory
 from theories.step_precedence.solver_graphlib import solve_graphlib
@@ -40,6 +42,14 @@ def _validate_spec(spec: dict[str, Any]) -> None:  # noqa: C901  # Structural: R
         raise ValueError(f"all items in 'entities' must be hashable: {err}") from err
     if len(entities) != len(entity_set):
         raise ValueError("duplicate entries found in 'entities'")
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            raise ValueError(f"metadata 'n' must be an integer (bool excluded), got {n_val!r}")
+        if n_val != len(entities):
+            raise ValueError(
+                f"metadata 'n' ({n_val}) does not match len(entities) ({len(entities)})"
+            )
 
     dependencies = spec["dependencies"]
     if not isinstance(dependencies, list):
@@ -66,15 +76,92 @@ def _validate_spec(spec: dict[str, Any]) -> None:  # noqa: C901  # Structural: R
             f"invalid sat_certificate value: {stored_sat_cert!r}; expected 'SAT' or 'UNSAT'"
         )
 
-    sat_val = spec.get("sat")
-    if sat_val is not None and not isinstance(sat_val, bool):
-        raise ValueError(f"'sat' must be a bool, got {sat_val!r}")
+    if "sat" in spec and not isinstance(spec["sat"], bool):
+        raise ValueError(f"'sat' must be a bool, got {spec['sat']!r}")
 
     unsat_twin = spec.get("unsat_twin")
     if unsat_twin is not None:
-        if not isinstance(unsat_twin, dict):
-            raise ValueError(f"'unsat_twin' must be a dict, got {type(unsat_twin).__name__}")
-        validate_semantics(unsat_twin)
+        _validate_unsat_twin(unsat_twin, entities, entity_set)
+
+
+def _validate_unsat_twin_dependencies(twin_deps: object, entity_set: set[Any]) -> None:
+    """Validate optional unsat_twin.dependencies structure, membership, and cyclicity."""
+    if not isinstance(twin_deps, list):
+        raise ValueError(
+            f"'unsat_twin.dependencies' must be a list, got {type(twin_deps).__name__}"
+        )
+    twin_graph = nx.DiGraph()
+    twin_graph.add_nodes_from(entity_set)
+    for i, dep in enumerate(twin_deps):
+        if not (isinstance(dep, (list, tuple)) and len(dep) == 2):
+            raise ValueError(
+                f"'unsat_twin.dependencies[{i}]' must be a 2-tuple: {dep!r}"
+            )
+        u, v = dep
+        try:
+            u_in = u in entity_set
+            v_in = v in entity_set
+        except TypeError as err:
+            raise ValueError(
+                f"'unsat_twin.dependencies[{i}]' endpoints must be hashable: {dep!r}"
+            ) from err
+        if not u_in or not v_in:
+            raise ValueError(
+                f"'unsat_twin.dependencies[{i}]' ({u!r}, {v!r}) references unknown entity"
+            )
+        twin_graph.add_edge(u, v)
+    if nx.is_directed_acyclic_graph(twin_graph):
+        raise ValueError("'unsat_twin.dependencies' must contain a cycle")
+
+
+def _validate_unsat_twin(
+    unsat_twin: object,
+    entities: list[Any],
+    entity_set: set[Any],
+) -> None:
+    """Strictly validate present fields on optional step_precedence unsat_twin."""
+    if not isinstance(unsat_twin, dict):
+        raise ValueError(f"'unsat_twin' must be a dict, got {type(unsat_twin).__name__}")
+    validate_semantics(unsat_twin)
+    if "entities" in unsat_twin:
+        raw_twin_entities = unsat_twin["entities"]
+        if not isinstance(raw_twin_entities, list):
+            raise ValueError(
+                f"'unsat_twin.entities' must be a list, got {type(raw_twin_entities).__name__}"
+            )
+        try:
+            twin_entity_set = set(raw_twin_entities)
+        except TypeError as err:
+            raise ValueError(
+                f"'unsat_twin.entities' must contain hashable elements: {err}"
+            ) from err
+        if len(twin_entity_set) != len(raw_twin_entities) or twin_entity_set != entity_set:
+            raise ValueError(
+                "'unsat_twin.entities' must match spec 'entities' without duplicates"
+            )
+        expected_twin_n = len(raw_twin_entities)
+    else:
+        expected_twin_n = len(entities)
+    if "n" in unsat_twin and unsat_twin["n"] is not None:
+        twin_n = unsat_twin["n"]
+        if isinstance(twin_n, bool) or not isinstance(twin_n, int):
+            raise ValueError(
+                f"'unsat_twin.n' must be an integer (bool excluded), got {twin_n!r}"
+            )
+        if twin_n != expected_twin_n:
+            raise ValueError(
+                f"'unsat_twin.n' ({twin_n}) does not match len(entities) ({expected_twin_n})"
+            )
+    if "sat" in unsat_twin and unsat_twin["sat"] is not False:
+        raise ValueError(
+            f"'unsat_twin.sat' must be False, got {unsat_twin['sat']!r}"
+        )
+    if "is_dag" in unsat_twin and unsat_twin["is_dag"] is not False:
+        raise ValueError(
+            f"'unsat_twin.is_dag' must be False, got {unsat_twin['is_dag']!r}"
+        )
+    if "dependencies" in unsat_twin:
+        _validate_unsat_twin_dependencies(unsat_twin["dependencies"], entity_set)
 
 
 def _nx_solve(
@@ -298,7 +385,7 @@ def _evaluate_certificates(
             results["sat"] = (False, f"stored sat={spec['sat']} != consensus {consensus_sat}")
         else:
             results["sat"] = (True, "")
-    if "is_dag" in spec and spec["is_dag"] is not None:
+    if "is_dag" in spec:
         is_dag = spec["is_dag"]
         if not isinstance(is_dag, bool) or is_dag != consensus_sat:
             results["is_dag"] = (False, f"stored is_dag={is_dag!r} != consensus {consensus_sat}")

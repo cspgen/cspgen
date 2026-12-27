@@ -105,6 +105,24 @@ def _validate_base_spec(spec: object) -> tuple[bool, str, list[str], set[str], l
     prop_set = set(propositions)
     if len(prop_set) != len(propositions):
         return False, "'propositions' contains duplicate entries", [], set(), []
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            return (
+                False,
+                f"metadata 'n' must be an integer (bool excluded), got {n_val!r}",
+                [],
+                set(),
+                [],
+            )
+        if n_val != len(propositions):
+            return (
+                False,
+                f"metadata 'n' ({n_val}) does not match len(propositions) ({len(propositions)})",
+                [],
+                set(),
+                [],
+            )
 
     clauses = spec["clauses"]
     if not isinstance(clauses, list) or len(clauses) == 0:

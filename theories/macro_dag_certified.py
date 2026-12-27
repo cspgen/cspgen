@@ -25,8 +25,9 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
+import networkx as nx
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -55,6 +56,12 @@ from theories.macro_dag import (
     _port_from_slug,
     _unit_id_from_slug,
 )
+from theories.pair_exclusion.prefilter import (
+    build_predation_graph,
+    compute_tau,
+    is_alcuin_deadlocked,
+    min_split_capacity,
+)
 from theories.pair_exclusion.spec_models import PairExclusionUnitResult
 from theories.parallel_workflow_cover.spec_models import ParallelWorkflowCoverUnitResult
 from theories.step_precedence.spec_models import StepPrecedenceUnitResult
@@ -81,6 +88,396 @@ _RECORD_ONLY_MODELS: dict[str, type[BaseModel]] = {
     "temporal_clause_logic": TemporalClauseLogicUnitResult,
     "weighted_exclusion": WeightedExclusionUnitResult,
 }
+
+_UNIT_COUNT_KEYS: dict[str, tuple[str, int]] = {
+    "bipartite_vertex_cover": ("vertices", 0),
+    "pair_exclusion": ("objects", -1),
+    "binary_clause_logic": ("propositions", 0),
+    "temporal_clause_logic": ("propositions", 0),
+    "weighted_exclusion": ("entities", 0),
+    "critical_path_scheduling": ("entities", 0),
+    "parallel_workflow_cover": ("entities", 0),
+    "step_precedence": ("entities", 0),
+}
+
+
+def _is_strict_int(val: object, minimum: int = 0) -> TypeGuard[int]:
+    """Return True iff val is an int (excluding bool) >= minimum."""
+    return not isinstance(val, bool) and isinstance(val, int) and val >= minimum
+
+
+def _derive_record_sat(theory: str, raw_record: dict[str, Any]) -> bool | None:
+    """Derive boolean SAT polarity from a MacroDAG unit formal_record."""
+    if theory == "critical_path_scheduling":
+        val = raw_record.get("sat")
+        return val if isinstance(val, bool) else None
+    if theory == "step_precedence":
+        val = raw_record.get("is_dag")
+        return val if isinstance(val, bool) else None
+    return (
+        raw_record.get("sat_certificate") is not None
+        and raw_record.get("unsat_certificate") is None
+    )
+
+
+def _validate_unit_n_and_sat(
+    unit_id: str,
+    theory: str,
+    spec: dict[str, Any],
+    raw_record: dict[str, Any] | None,
+) -> None:
+    """Validate optional 'n' and 'sat' fields on a MacroDAG unit spec."""
+    if theory in _UNIT_COUNT_KEYS and "n" in spec and spec["n"] is not None:
+        items_key, delta = _UNIT_COUNT_KEYS[theory]
+        items = spec.get(items_key)
+        if not isinstance(items, (list, tuple)):
+            raise ValueError(
+                f"unit {unit_id!r}: '{items_key}' must be a list or tuple when 'n' is set"
+            )
+        if theory == "pair_exclusion" and len(items) < 2:
+            raise ValueError(
+                f"unit {unit_id!r}: 'objects' must contain at least 2 entries, got {len(items)}"
+            )
+        n_val = spec["n"]
+        if not _is_strict_int(n_val, minimum=1):
+            raise ValueError(
+                f"unit {unit_id!r}: metadata 'n' must be a positive integer (bool excluded), got {n_val!r}"
+            )
+        expected_n = len(items) + delta
+        if n_val != expected_n:
+            raise ValueError(
+                f"unit {unit_id!r}: metadata 'n' ({n_val}) does not match expected {expected_n} for '{items_key}'"
+            )
+
+    if "sat" not in spec:
+        return
+    sat_val = spec["sat"]
+    if theory == "pair_exclusion":
+        if sat_val is not None and not isinstance(sat_val, bool):
+            raise ValueError(
+                f"unit {unit_id!r}: 'sat' must be a bool or None, got {sat_val!r}"
+            )
+    elif not isinstance(sat_val, bool):
+        raise ValueError(f"unit {unit_id!r}: 'sat' must be a bool, got {sat_val!r}")
+    if raw_record is not None and sat_val is not None:
+        record_sat = _derive_record_sat(theory, raw_record)
+        if isinstance(record_sat, bool) and sat_val is not record_sat:
+            raise ValueError(
+                f"unit {unit_id!r}: stored sat={sat_val!r} disagrees with formal_record sat={record_sat!r}"
+            )
+
+
+def _validate_pair_exclusion_predation(
+    unit_id: str,
+    predation: object,
+    obj_set: set[Any],
+    escort: Any,
+) -> None:
+    """Validate predation list elements exclude escort, unknowns, and self-loops."""
+    if not isinstance(predation, (list, tuple)):
+        raise ValueError(
+            f"unit {unit_id!r}: 'predation' must be a list or tuple, got {type(predation).__name__}"
+        )
+    for i, pair in enumerate(predation):
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise ValueError(
+                f"unit {unit_id!r}: predation pair at index {i} must be a 2-element sequence, got {pair!r}"
+            )
+        u, v = pair
+        try:
+            u_in = u in obj_set
+            v_in = v in obj_set
+        except TypeError as err:
+            raise ValueError(
+                f"unit {unit_id!r}: predation endpoints must be hashable: {pair!r}"
+            ) from err
+        if not u_in or not v_in:
+            raise ValueError(
+                f"unit {unit_id!r}: predation pair ({u!r}, {v!r}) references unknown object"
+            )
+        if u == escort or v == escort:
+            raise ValueError(
+                f"unit {unit_id!r}: predation pair ({u!r}, {v!r}) must not include escort {escort!r}"
+            )
+        if u == v:
+            raise ValueError(
+                f"unit {unit_id!r}: predation pair ({u!r}, {v!r}) cannot be a self-loop"
+            )
+
+
+def _prepare_pair_exclusion_graph(
+    unit_id: str,
+    spec: dict[str, Any],
+) -> tuple[nx.Graph, int, bool]:
+    """Validate structural prerequisites and return (graph, tau, is_standard)."""
+    objects = spec.get("objects")
+    if not isinstance(objects, (list, tuple)) or len(objects) < 2:
+        raise ValueError(
+            f"unit {unit_id!r}: 'objects' must be a sequence with at least 2 entries"
+        )
+    try:
+        obj_set = set(objects)
+    except TypeError as err:
+        raise ValueError(
+            f"unit {unit_id!r}: 'objects' contains unhashable element: {err}"
+        ) from err
+    if len(obj_set) != len(objects):
+        raise ValueError(f"unit {unit_id!r}: duplicate entries found in 'objects'")
+    if "escort" not in spec:
+        raise ValueError(f"unit {unit_id!r}: missing 'escort'")
+    try:
+        escort_in = spec["escort"] in obj_set
+    except TypeError as err:
+        raise ValueError(f"unit {unit_id!r}: 'escort' must be hashable: {err}") from err
+    if not escort_in:
+        raise ValueError(f"unit {unit_id!r}: escort {spec['escort']!r} not in 'objects'")
+
+    start_banks: set[str] = set()
+    goal_banks: set[str] = set()
+    for field_name, target_set in (("start", start_banks), ("goal", goal_banks)):
+        mapping = spec.get(field_name)
+        if not isinstance(mapping, dict) or set(mapping.keys()) != obj_set:
+            raise ValueError(
+                f"unit {unit_id!r}: '{field_name}' must be a dict covering all 'objects'"
+            )
+        for obj, bank in mapping.items():
+            if not isinstance(bank, str) or bank not in ("L", "R"):
+                raise ValueError(
+                    f"unit {unit_id!r}: '{field_name}' location for {obj!r} must be 'L' or 'R', got {bank!r}"
+                )
+            target_set.add(bank)
+
+    _validate_pair_exclusion_predation(unit_id, spec.get("predation"), obj_set, spec["escort"])
+    try:
+        graph = build_predation_graph(spec)
+        if not nx.is_bipartite(graph):
+            raise ValueError("Predation graph is not bipartite; tau is undefined.")
+        tau = compute_tau(graph)
+    except (KeyError, TypeError, ValueError) as err:
+        raise ValueError(
+            f"unit {unit_id!r}: invalid pair_exclusion predation graph: {err}"
+        ) from err
+    is_standard = (start_banks == {"L"} and goal_banks == {"R"}) or (
+        start_banks == {"R"} and goal_banks == {"L"}
+    )
+    return graph, tau, is_standard
+
+
+def _check_pair_exclusion_standard_metadata(
+    unit_id: str,
+    spec: dict[str, Any],
+    graph: nx.Graph,
+    tau: int,
+    record_sat: bool | None,
+    *,
+    has_alcuin: bool,
+    has_solvable: bool,
+    has_regime: bool,
+) -> None:
+    """Validate alcuin, solvable_at_tau, and regime for standard-boundary tau >= 1 units."""
+    cap = spec.get("capacity")
+    cap_int = cap if _is_strict_int(cap, minimum=0) else None
+    deadlocked = is_alcuin_deadlocked(spec["predation"], tau)
+    expected_alcuin = tau + 1 if deadlocked else tau
+    expected_solvable = not deadlocked
+    if has_alcuin and spec["alcuin"] != expected_alcuin:
+        raise ValueError(
+            f"unit {unit_id!r}: stored alcuin={spec['alcuin']} != expected {expected_alcuin}"
+        )
+    if has_solvable and spec["solvable_at_tau"] is not expected_solvable:
+        raise ValueError(
+            f"unit {unit_id!r}: stored solvable_at_tau={spec['solvable_at_tau']} != expected {expected_solvable}"
+        )
+    if not has_regime:
+        return
+    split_cap = min_split_capacity(graph)
+    if record_sat is True and cap_int is not None:
+        expected_regime = "split" if split_cap <= cap_int else "shuttle"
+        if spec["regime"] != expected_regime:
+            raise ValueError(
+                f"unit {unit_id!r}: stored regime={spec['regime']!r} != expected {expected_regime!r}"
+            )
+    elif record_sat is False:
+        expected_regime = (
+            "split" if split_cap <= tau else ("unsolvable" if deadlocked else "shuttle")
+        )
+        if spec["regime"] != expected_regime:
+            raise ValueError(
+                f"unit {unit_id!r}: stored regime={spec['regime']!r} != expected {expected_regime!r}"
+            )
+    elif cap_int is not None:
+        if cap_int < tau:
+            expected_regime = (
+                "split" if split_cap <= tau else ("unsolvable" if deadlocked else "shuttle")
+            )
+        elif cap_int == tau and deadlocked:
+            expected_regime = "split" if split_cap <= tau else "unsolvable"
+        else:
+            expected_regime = "split" if split_cap <= cap_int else "shuttle"
+        if spec["regime"] != expected_regime:
+            raise ValueError(
+                f"unit {unit_id!r}: stored regime={spec['regime']!r} != expected {expected_regime!r}"
+            )
+    elif record_sat is True and spec["regime"] == "unsolvable":
+        raise ValueError(
+            f"unit {unit_id!r}: stored regime='unsolvable' on SAT unit"
+        )
+    elif not deadlocked and spec["regime"] == "unsolvable":
+        raise ValueError(
+            f"unit {unit_id!r}: stored regime='unsolvable' on non-deadlocked graph"
+        )
+
+
+def _check_pair_exclusion_non_standard_metadata(
+    unit_id: str,
+    spec: dict[str, Any],
+    tau: int,
+    record_sat: bool | None,
+    *,
+    has_alcuin: bool,
+    has_solvable: bool,
+    has_regime: bool,
+) -> None:
+    """Validate alcuin, solvable_at_tau, and regime for non-standard-boundary tau >= 1 units."""
+    if has_alcuin and has_solvable and spec["solvable_at_tau"] is not (spec["alcuin"] <= tau):
+        raise ValueError(
+            f"unit {unit_id!r}: stored solvable_at_tau={spec['solvable_at_tau']} conflicts with alcuin={spec['alcuin']}"
+        )
+    if has_regime and record_sat is True and spec["regime"] == "unsolvable":
+        raise ValueError(
+            f"unit {unit_id!r}: stored regime='unsolvable' on SAT unit"
+        )
+    cap = spec.get("capacity")
+    if record_sat is None or not _is_strict_int(cap, minimum=0):
+        return
+    if has_alcuin:
+        if record_sat and spec["alcuin"] > cap:
+            raise ValueError(
+                f"unit {unit_id!r}: stored alcuin={spec['alcuin']} > capacity={cap} on SAT unit"
+            )
+        if not record_sat and spec["alcuin"] <= cap:
+            raise ValueError(
+                f"unit {unit_id!r}: stored alcuin={spec['alcuin']} <= capacity={cap} on UNSAT unit"
+            )
+    if has_solvable:
+        if record_sat and cap <= tau and spec["solvable_at_tau"] is not True:
+            raise ValueError(
+                f"unit {unit_id!r}: stored solvable_at_tau must be True when SAT at capacity={cap} <= tau={tau}"
+            )
+        if not record_sat and cap >= tau and spec["solvable_at_tau"] is not False:
+            raise ValueError(
+                f"unit {unit_id!r}: stored solvable_at_tau must be False when UNSAT at capacity={cap} >= tau={tau}"
+            )
+
+
+def _validate_pair_exclusion_unit_metadata(
+    unit_id: str,
+    spec: dict[str, Any],
+    raw_record: dict[str, Any] | None,
+) -> None:
+    """Validate optional N, alcuin, solvable_at_tau, and regime on a pair_exclusion unit."""
+    if "N" in spec and spec["N"] is not None:
+        total_val = spec["N"]
+        if not _is_strict_int(total_val, minimum=2):
+            raise ValueError(
+                f"unit {unit_id!r}: metadata 'N' must be an integer >= 2 (bool excluded), got {total_val!r}"
+            )
+        objects = spec.get("objects")
+        if not isinstance(objects, (list, tuple)):
+            raise ValueError(
+                f"unit {unit_id!r}: 'objects' must be a list or tuple when 'N' is set"
+            )
+        if total_val != len(objects):
+            raise ValueError(
+                f"unit {unit_id!r}: metadata 'N' ({total_val}) does not match len(objects) ({len(objects)})"
+            )
+
+    has_alcuin = "alcuin" in spec and spec["alcuin"] is not None
+    if has_alcuin and not _is_strict_int(spec["alcuin"], minimum=1):
+        raise ValueError(
+            f"unit {unit_id!r}: metadata 'alcuin' must be an integer >= 1 (bool excluded), got {spec['alcuin']!r}"
+        )
+    has_solvable = "solvable_at_tau" in spec and spec["solvable_at_tau"] is not None
+    if has_solvable and not isinstance(spec["solvable_at_tau"], bool):
+        raise ValueError(
+            f"unit {unit_id!r}: metadata 'solvable_at_tau' must be a bool, got {spec['solvable_at_tau']!r}"
+        )
+    has_regime = "regime" in spec and spec["regime"] is not None
+    if has_regime:
+        regime_val = spec["regime"]
+        if not isinstance(regime_val, str) or regime_val not in ("split", "shuttle", "unsolvable"):
+            raise ValueError(
+                f"unit {unit_id!r}: metadata 'regime' must be one of ('split', 'shuttle', 'unsolvable'), got {regime_val!r}"
+            )
+    if not (has_alcuin or has_solvable or has_regime):
+        return
+
+    graph, tau, is_standard = _prepare_pair_exclusion_graph(unit_id, spec)
+    record_sat = _derive_record_sat("pair_exclusion", raw_record) if raw_record is not None else None
+    cap = spec.get("capacity")
+    if tau == 0:
+        if has_alcuin and spec["alcuin"] != 1:
+            raise ValueError(
+                f"unit {unit_id!r}: stored alcuin={spec['alcuin']} != expected 1"
+            )
+        if has_solvable and spec["solvable_at_tau"] is not True:
+            raise ValueError(
+                f"unit {unit_id!r}: stored solvable_at_tau={spec['solvable_at_tau']} != expected True"
+            )
+        if has_regime:
+            if spec["regime"] == "unsolvable":
+                raise ValueError(
+                    f"unit {unit_id!r}: metadata 'regime' cannot be 'unsolvable' when tau == 0"
+                )
+            if is_standard:
+                cap_eval = (
+                    cap
+                    if (record_sat is not False and _is_strict_int(cap, minimum=1))
+                    else 1
+                )
+                expected_regime = "split" if min_split_capacity(graph) <= cap_eval else "shuttle"
+                if spec["regime"] != expected_regime:
+                    raise ValueError(
+                        f"unit {unit_id!r}: stored regime={spec['regime']!r} != expected {expected_regime!r}"
+                    )
+        return
+
+    if is_standard:
+        _check_pair_exclusion_standard_metadata(
+            unit_id,
+            spec,
+            graph,
+            tau,
+            record_sat,
+            has_alcuin=has_alcuin,
+            has_solvable=has_solvable,
+            has_regime=has_regime,
+        )
+        return
+
+    _check_pair_exclusion_non_standard_metadata(
+        unit_id,
+        spec,
+        tau,
+        record_sat,
+        has_alcuin=has_alcuin,
+        has_solvable=has_solvable,
+        has_regime=has_regime,
+    )
+
+
+def _validate_unit_spec_metadata(
+    unit_id: str,
+    theory: str,
+    spec: dict[str, Any],
+    raw_record: dict[str, Any] | None = None,
+) -> None:
+    """Validate optional stored metadata fields on a MacroDAG unit spec."""
+    if not isinstance(spec, dict):
+        raise ValueError(f"unit {unit_id!r}: unit spec must be a dict")
+    _validate_unit_n_and_sat(unit_id, theory, spec, raw_record)
+    if theory == "pair_exclusion":
+        _validate_pair_exclusion_unit_metadata(unit_id, spec, raw_record)
 
 
 class MacroDAGEdge(BaseModel):
@@ -180,11 +577,17 @@ class CertifiedMacroDAGSpec(BaseModel):
             theory = spec.get("theory")
             if theory is None:
                 raise ValueError(f"unit {unit_id!r}: missing 'theory' in unit_specs")
+            if not isinstance(theory, str):
+                raise ValueError(
+                    f"unit {unit_id!r}: 'theory' must be a string, got {type(theory).__name__}"
+                )
 
             if theory in _MERGED_MODELS:
+                _validate_unit_spec_metadata(unit_id, theory, spec, raw_record=raw_record)
                 merged = {**spec, **raw_record}
                 _MERGED_MODELS[theory].model_validate(merged)
             elif theory in _RECORD_ONLY_MODELS:
+                _validate_unit_spec_metadata(unit_id, theory, spec, raw_record=raw_record)
                 _RECORD_ONLY_MODELS[theory].model_validate(raw_record)
             else:
                 raise ValueError(
@@ -429,6 +832,9 @@ class CertifiedMacroDAGSpec(BaseModel):
                 raise ValueError(
                     f"supergraph_unit_specs[{dst_uid!r}] theory mismatch against unit_specs"
                 )
+            _validate_unit_spec_metadata(
+                dst_uid, str(sup_spec.get("theory")), sup_spec, raw_record=None
+            )
 
             projected = copy.deepcopy(sup_spec)
             for src_uid, contract in entity_set_by_dst[dst_uid] + scalar_by_dst.get(

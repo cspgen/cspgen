@@ -41,6 +41,14 @@ def _validate_spec(spec: dict) -> None:  # noqa: C901  # Structural: R7 [boundar
         raise ValueError(f"all items in 'entities' must be hashable: {e}") from e
     if len(entities) != len(entity_set):
         raise ValueError("duplicate entries found in 'entities'")
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            raise ValueError(f"metadata 'n' must be an integer (bool excluded), got {n_val!r}")
+        if n_val != len(entities):
+            raise ValueError(
+                f"metadata 'n' ({n_val}) does not match len(entities) ({len(entities)})"
+            )
 
     durations = spec["durations"]
     if not isinstance(durations, dict):
@@ -91,20 +99,108 @@ def _validate_spec(spec: dict) -> None:  # noqa: C901  # Structural: R7 [boundar
                 f"'critical_path_length' must be a non-negative integer, got {critical_path_length!r}"
             )
 
-    if "sat" in spec and spec["sat"] is not None:
-        if not isinstance(spec["sat"], bool):
-            raise ValueError(f"'sat' must be a bool, got {spec['sat']!r}")
+    if "sat" in spec and not isinstance(spec["sat"], bool):
+        raise ValueError(f"'sat' must be a bool, got {spec['sat']!r}")
 
     unsat_twin = spec.get("unsat_twin")
     if unsat_twin is not None:
-        if not isinstance(unsat_twin, dict):
-            raise ValueError(f"'unsat_twin' must be a dict, got {type(unsat_twin).__name__}")
-        validate_semantics(unsat_twin)
-        td = unsat_twin.get("deadline")
-        if td is not None and (isinstance(td, bool) or not isinstance(td, int) or td < 0):
+        _validate_unsat_twin(unsat_twin, entities, entity_set, durations, dependencies)
+
+
+def _validate_unsat_twin_graph_fields(
+    unsat_twin: dict,
+    entity_set: set,
+    durations: dict,
+    dependencies: list,
+) -> None:
+    """Validate optional durations and dependencies on unsat_twin against parent spec."""
+    if "durations" in unsat_twin:
+        twin_durations = unsat_twin["durations"]
+        if not isinstance(twin_durations, dict) or set(twin_durations.keys()) != entity_set:
+            raise ValueError("'unsat_twin.durations' must be a dict matching spec 'entities'")
+        for ent, dur in twin_durations.items():
+            if isinstance(dur, bool) or not isinstance(dur, int):
+                raise ValueError(
+                    f"'unsat_twin.durations[{ent!r}]' must be an integer (bool excluded), got {dur!r}"
+                )
+        if twin_durations != durations:
+            raise ValueError("'unsat_twin.durations' must match spec 'durations'")
+    if "dependencies" not in unsat_twin:
+        return
+    twin_deps = unsat_twin["dependencies"]
+    if not isinstance(twin_deps, list):
+        raise ValueError(
+            f"'unsat_twin.dependencies' must be a list, got {type(twin_deps).__name__}"
+        )
+    twin_dep_set: set[tuple] = set()
+    for i, dep in enumerate(twin_deps):
+        if not (isinstance(dep, (tuple, list)) and len(dep) == 2):
             raise ValueError(
-                f"'unsat_twin.deadline' must be a non-negative integer, got {td!r}"
+                f"'unsat_twin.dependencies[{i}]' must be a 2-tuple: {dep!r}"
             )
+        try:
+            pair = (dep[0], dep[1])
+            is_duplicate = pair in twin_dep_set
+        except TypeError as err:
+            raise ValueError(
+                f"'unsat_twin.dependencies[{i}]' endpoints must be hashable: {dep!r}"
+            ) from err
+        if is_duplicate:
+            raise ValueError(f"'unsat_twin.dependencies' contains duplicate edge {pair!r}")
+        twin_dep_set.add(pair)
+    spec_dep_set = {(dep[0], dep[1]) for dep in dependencies}
+    if twin_dep_set != spec_dep_set:
+        raise ValueError("'unsat_twin.dependencies' must match spec 'dependencies'")
+
+
+def _validate_unsat_twin(
+    unsat_twin: object,
+    entities: list,
+    entity_set: set,
+    durations: dict,
+    dependencies: list,
+) -> None:
+    """Strictly validate present fields on optional unsat_twin against parent spec."""
+    if not isinstance(unsat_twin, dict):
+        raise ValueError(f"'unsat_twin' must be a dict, got {type(unsat_twin).__name__}")
+    validate_semantics(unsat_twin)
+    if "entities" in unsat_twin:
+        raw_twin_entities = unsat_twin["entities"]
+        if not isinstance(raw_twin_entities, list):
+            raise ValueError(
+                f"'unsat_twin.entities' must be a list, got {type(raw_twin_entities).__name__}"
+            )
+        try:
+            twin_entity_set = set(raw_twin_entities)
+        except TypeError as err:
+            raise ValueError(
+                f"'unsat_twin.entities' must contain hashable elements: {err}"
+            ) from err
+        if len(twin_entity_set) != len(raw_twin_entities) or twin_entity_set != entity_set:
+            raise ValueError("'unsat_twin.entities' must match spec 'entities' without duplicates")
+        expected_twin_n = len(raw_twin_entities)
+    else:
+        expected_twin_n = len(entities)
+    if "n" in unsat_twin and unsat_twin["n"] is not None:
+        twin_n = unsat_twin["n"]
+        if isinstance(twin_n, bool) or not isinstance(twin_n, int):
+            raise ValueError(
+                f"'unsat_twin.n' must be an integer (bool excluded), got {twin_n!r}"
+            )
+        if twin_n != expected_twin_n:
+            raise ValueError(
+                f"'unsat_twin.n' ({twin_n}) does not match len(entities) ({expected_twin_n})"
+            )
+    if "sat" in unsat_twin and unsat_twin["sat"] is not False:
+        raise ValueError(
+            f"'unsat_twin.sat' must be False, got {unsat_twin['sat']!r}"
+        )
+    _validate_unsat_twin_graph_fields(unsat_twin, entity_set, durations, dependencies)
+    td = unsat_twin.get("deadline")
+    if td is not None and (isinstance(td, bool) or not isinstance(td, int) or td < 0):
+        raise ValueError(
+            f"'unsat_twin.deadline' must be a non-negative integer, got {td!r}"
+        )
 
 
 def _nx_solve(spec: dict) -> tuple[bool | None, int | None]:
@@ -569,6 +665,20 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
         stored_critical_path_length=stored_critical_path_length,
         require_cert=require_cert,
     )
+    unsat_twin = spec.get("unsat_twin")
+    if (
+        consensus_sat is True
+        and critical_path_lengths_agree
+        and consensus_cp is not None
+        and isinstance(unsat_twin, dict)
+        and unsat_twin.get("deadline") is not None
+    ):
+        twin_deadline = unsat_twin["deadline"]
+        if twin_deadline >= consensus_cp:
+            cert_results["unsat_twin"] = (
+                False,
+                f"unsat_twin.deadline ({twin_deadline}) >= critical_path_length ({consensus_cp})",
+            )
 
     cert_ok = (
         all(v[0] is True for v in cert_results.values())

@@ -14,7 +14,12 @@ import logging
 import networkx as nx
 import z3
 
-from theories.pair_exclusion.prefilter import build_predation_graph, compute_tau
+from theories.pair_exclusion.prefilter import (
+    build_predation_graph,
+    compute_tau,
+    is_alcuin_deadlocked,
+    min_split_capacity,
+)
 from theories.pair_exclusion.replay_validator import replay_validator
 from theories.pair_exclusion.solver import PairExclusionTheory
 from theories.pair_exclusion.solver_asp import HorizonExhaustedError, solve_asp
@@ -22,6 +27,53 @@ from theories.pair_exclusion.solver_nx import solve_nx
 from theories.pair_exclusion.valid_state import validate_semantics
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_optional_metadata(spec: dict, n_objects: int) -> None:
+    """Validate optional n, N, alcuin, solvable_at_tau, and regime metadata."""
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            raise ValueError(f"metadata 'n' must be an integer (bool excluded), got {n_val!r}")
+        if n_val != n_objects - 1:
+            raise ValueError(
+                f"metadata 'n' ({n_val}) does not match len(objects) - 1 ({n_objects - 1})"
+            )
+    if "N" in spec and spec["N"] is not None:
+        total_val = spec["N"]
+        if isinstance(total_val, bool) or not isinstance(total_val, int):
+            raise ValueError(f"metadata 'N' must be an integer (bool excluded), got {total_val!r}")
+        if total_val != n_objects:
+            raise ValueError(
+                f"metadata 'N' ({total_val}) does not match len(objects) ({n_objects})"
+            )
+    if "alcuin" in spec and spec["alcuin"] is not None:
+        alcuin_val = spec["alcuin"]
+        if isinstance(alcuin_val, bool) or not isinstance(alcuin_val, int) or alcuin_val < 1:
+            raise ValueError(
+                f"metadata 'alcuin' must be an integer >= 1 (bool excluded), got {alcuin_val!r}"
+            )
+    if "solvable_at_tau" in spec and spec["solvable_at_tau"] is not None:
+        solvable_val = spec["solvable_at_tau"]
+        if not isinstance(solvable_val, bool):
+            raise ValueError(
+                f"metadata 'solvable_at_tau' must be a bool, got {solvable_val!r}"
+            )
+    if "regime" in spec and spec["regime"] is not None:
+        regime_val = spec["regime"]
+        if not isinstance(regime_val, str) or regime_val not in ("split", "shuttle", "unsolvable"):
+            raise ValueError(
+                f"metadata 'regime' must be one of ('split', 'shuttle', 'unsolvable'), got {regime_val!r}"
+            )
+
+
+def _is_standard_boundary(spec: dict) -> bool:
+    """Return True iff all objects start on one bank and finish on the opposite bank."""
+    start_banks = set(spec["start"].values())
+    goal_banks = set(spec["goal"].values())
+    return (start_banks == {"L"} and goal_banks == {"R"}) or (
+        start_banks == {"R"} and goal_banks == {"L"}
+    )
 
 
 def _validate_spec(spec: dict) -> None:  # noqa: C901  # Structural: R7 flat boundary checklist
@@ -117,6 +169,7 @@ def _validate_spec(spec: dict) -> None:  # noqa: C901  # Structural: R7 flat bou
     sat_val = spec.get("sat")
     if sat_val is not None and not isinstance(sat_val, bool):
         raise ValueError(f"'sat' must be a bool, got {sat_val!r}")
+    _validate_optional_metadata(spec, len(objects))
     validate_semantics(spec)
 
 
@@ -339,6 +392,218 @@ def _check_unsat_contamination(spec: dict) -> tuple[bool, str]:
     return True, ""
 
 
+def _check_standard_alcuin_metadata(
+    spec: dict,
+    pred_graph: nx.Graph,
+    consensus_sat: bool,
+    consensus_tau: int,
+    *,
+    has_alcuin: bool,
+    has_solvable: bool,
+    has_regime: bool,
+    results: dict[str, tuple[bool | None, str]],
+) -> None:
+    """Validate alcuin, solvable_at_tau, and regime on standard-boundary instances."""
+    deadlocked = (
+        False
+        if consensus_tau == 0
+        else is_alcuin_deadlocked(spec["predation"], consensus_tau)
+    )
+    if has_alcuin:
+        expected_alcuin = (
+            1 if consensus_tau == 0 else (consensus_tau + 1 if deadlocked else consensus_tau)
+        )
+        if spec["alcuin"] != expected_alcuin:
+            results["alcuin"] = (
+                False,
+                f"stored alcuin={spec['alcuin']} != expected {expected_alcuin}",
+            )
+        else:
+            results["alcuin"] = (True, "")
+    if has_solvable:
+        expected_solvable = True if consensus_tau == 0 else (not deadlocked)
+        if spec["solvable_at_tau"] is not expected_solvable:
+            results["solvable_at_tau"] = (
+                False,
+                f"stored solvable_at_tau={spec['solvable_at_tau']} != expected {expected_solvable}",
+            )
+        else:
+            results["solvable_at_tau"] = (True, "")
+    if has_regime:
+        split_cap = min_split_capacity(pred_graph)
+        if consensus_tau == 0:
+            cap_eval = spec["capacity"] if consensus_sat else 1
+            expected_regime = "split" if split_cap <= cap_eval else "shuttle"
+        elif consensus_sat:
+            expected_regime = "split" if split_cap <= spec["capacity"] else "shuttle"
+        else:
+            expected_regime = (
+                "split"
+                if split_cap <= consensus_tau
+                else ("unsolvable" if deadlocked else "shuttle")
+            )
+        if spec["regime"] != expected_regime:
+            results["regime"] = (
+                False,
+                f"stored regime={spec['regime']!r} != expected {expected_regime!r}",
+            )
+        else:
+            results["regime"] = (True, "")
+
+
+def _probe_pair_exclusion_sat(spec: dict, capacity: int) -> bool:
+    """Solve spec at capacity with Z3+BFS, falling back to NetworkX before failing closed."""
+    probe_spec = {**spec, "capacity": capacity}
+    try:
+        return PairExclusionTheory().solve(probe_spec).sat
+    except (z3.Z3Exception, RuntimeError) as primary_exc:
+        logger.warning(
+            "Primary probe failed at capacity=%d (%s); falling back to NetworkX",
+            capacity,
+            primary_exc,
+        )
+        try:
+            return solve_nx(probe_spec).sat
+        except RuntimeError as nx_exc:
+            raise RuntimeError(
+                f"metadata probe inconclusive at capacity={capacity}: "
+                f"primary={primary_exc}; networkx={nx_exc}"
+            ) from nx_exc
+
+
+def _check_non_standard_alcuin(
+    spec: dict,
+    consensus_sat: bool,
+    min_cap: int,
+    has_solvable: bool,
+) -> tuple[bool, str]:
+    """Validate alcuin on non-standard boundaries via monotonicity and exact solver probes."""
+    cap = spec["capacity"]
+    alcuin_val = spec["alcuin"]
+    if consensus_sat and alcuin_val > cap:
+        return False, f"stored alcuin={alcuin_val} > capacity={cap} on SAT spec"
+    if not consensus_sat and alcuin_val <= cap:
+        return False, f"stored alcuin={alcuin_val} <= capacity={cap} on UNSAT spec"
+    if has_solvable and spec["solvable_at_tau"] is not (alcuin_val <= min_cap):
+        return (
+            False,
+            f"stored alcuin={alcuin_val} conflicts with solvable_at_tau={spec['solvable_at_tau']}",
+        )
+    try:
+        sat_at_alcuin = (
+            consensus_sat
+            if alcuin_val == cap
+            else _probe_pair_exclusion_sat(spec, alcuin_val)
+        )
+        sat_below = (
+            False
+            if alcuin_val == 1
+            else _probe_pair_exclusion_sat(spec, alcuin_val - 1)
+        )
+    except RuntimeError as exc:
+        return False, f"metadata probe inconclusive: {exc}"
+    if not sat_at_alcuin:
+        return False, f"stored alcuin={alcuin_val} is not solvable"
+    if sat_below:
+        return False, f"stored alcuin={alcuin_val} is not minimal (capacity {alcuin_val - 1} is SAT)"
+    return True, ""
+
+
+def _check_non_standard_solvable(
+    spec: dict,
+    consensus_sat: bool,
+    min_cap: int,
+    has_alcuin: bool,
+) -> tuple[bool, str]:
+    """Validate solvable_at_tau on non-standard boundaries via monotonicity and exact solver probes."""
+    cap = spec["capacity"]
+    solvable_val = spec["solvable_at_tau"]
+    if consensus_sat and cap <= min_cap and solvable_val is not True:
+        return False, f"stored solvable_at_tau={solvable_val} conflicts with SAT at capacity={cap}"
+    if not consensus_sat and cap >= min_cap and solvable_val is not False:
+        return False, f"stored solvable_at_tau={solvable_val} conflicts with UNSAT at capacity={cap}"
+    if has_alcuin and solvable_val is not (spec["alcuin"] <= min_cap):
+        return (
+            False,
+            f"stored solvable_at_tau={solvable_val} conflicts with alcuin={spec['alcuin']}",
+        )
+    if cap == min_cap:
+        return True, ""
+    try:
+        actual_solvable = _probe_pair_exclusion_sat(spec, min_cap)
+    except RuntimeError as exc:
+        return False, f"metadata probe inconclusive: {exc}"
+    if solvable_val is not actual_solvable:
+        return False, f"stored solvable_at_tau={solvable_val} != expected {actual_solvable}"
+    return True, ""
+
+
+def _evaluate_alcuin_metadata(
+    spec: dict,
+    consensus_sat: bool,
+    consensus_tau: int,
+    results: dict[str, tuple[bool | None, str]],
+    pred_graph: nx.Graph | None = None,
+) -> None:
+    """Check stored alcuin, solvable_at_tau, and regime metadata against solver consensus."""
+    has_alcuin = "alcuin" in spec and spec["alcuin"] is not None
+    has_solvable = "solvable_at_tau" in spec and spec["solvable_at_tau"] is not None
+    has_regime = "regime" in spec and spec["regime"] is not None
+    if not (has_alcuin or has_solvable or has_regime):
+        return
+    is_standard = _is_standard_boundary(spec)
+    graph = pred_graph if pred_graph is not None else build_predation_graph(spec)
+    if is_standard:
+        _check_standard_alcuin_metadata(
+            spec,
+            graph,
+            consensus_sat,
+            consensus_tau,
+            has_alcuin=has_alcuin,
+            has_solvable=has_solvable,
+            has_regime=has_regime,
+            results=results,
+        )
+        return
+    min_cap = max(consensus_tau, 1)
+    if consensus_tau == 0:
+        if has_alcuin:
+            if spec["alcuin"] != 1:
+                results["alcuin"] = (False, f"stored alcuin={spec['alcuin']} != expected 1")
+            else:
+                results["alcuin"] = (True, "")
+        if has_solvable:
+            if spec["solvable_at_tau"] is not True:
+                results["solvable_at_tau"] = (
+                    False,
+                    f"stored solvable_at_tau={spec['solvable_at_tau']} != expected True",
+                )
+            else:
+                results["solvable_at_tau"] = (True, "")
+        if has_regime:
+            if spec["regime"] == "unsolvable":
+                results["regime"] = (
+                    False,
+                    "stored regime='unsolvable' is invalid when tau == 0",
+                )
+            else:
+                results["regime"] = (True, "")
+        return
+    if has_alcuin:
+        results["alcuin"] = _check_non_standard_alcuin(
+            spec, consensus_sat, min_cap, has_solvable
+        )
+    if has_solvable:
+        results["solvable_at_tau"] = _check_non_standard_solvable(
+            spec, consensus_sat, min_cap, has_alcuin
+        )
+    if has_regime:
+        if consensus_sat and spec["regime"] == "unsolvable":
+            results["regime"] = (False, "stored regime='unsolvable' on SAT spec")
+        else:
+            results["regime"] = (True, "")
+
+
 def _evaluate_certificates(
     spec: dict,
     consensus_sat: bool,
@@ -346,6 +611,7 @@ def _evaluate_certificates(
     consensus_lmin: int | None,
     consensus_npaths: int | None,
     require_cert: bool,
+    pred_graph: nx.Graph | None = None,
 ) -> dict[str, tuple[bool | None, str]]:
     """Run verdict-gated certificate checks (P6.4/P6.2/P5)."""
     results: dict[str, tuple[bool | None, str]] = {}
@@ -356,6 +622,9 @@ def _evaluate_certificates(
             results["sat"] = (False, f"stored sat={spec['sat']} != consensus {consensus_sat}")
         else:
             results["sat"] = (True, "")
+    _evaluate_alcuin_metadata(
+        spec, consensus_sat, consensus_tau, results, pred_graph=pred_graph
+    )
 
     if consensus_sat:
         results["sat_certificate"] = _check_sat_certificate(spec, require_cert)
@@ -575,6 +844,7 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
             consensus_lmin=consensus_lmin,
             consensus_npaths=consensus_npaths,
             require_cert=require_cert,
+            pred_graph=pred_graph,
         )
 
     certs_ok = all(cok is not False for cok, _ in cert_results.values())

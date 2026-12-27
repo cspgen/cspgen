@@ -81,6 +81,13 @@ def verify_candidate(spec: dict) -> tuple[bool, str]:
     if not ok:
         return False, reason
 
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            return False, f"metadata 'n' must be an integer (bool excluded), got {n_val!r}"
+        if n_val != len(spec["vertices"]):
+            return False, f"metadata 'n' ({n_val}) does not match len(vertices) ({len(spec['vertices'])})"
+
     ok, reason, edge_set = _validate_edges(spec.get("edges"), vertex_set)
     if not ok:
         return False, reason

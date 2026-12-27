@@ -50,8 +50,7 @@
         "step_5": 3,
         "step_6": 3
       },
-      "deadline": 6,
-      "sat": true
+      "deadline": 6
     },
     "u1:T2.1": {
       "theory": "step_precedence",
@@ -89,8 +88,7 @@
           "step_2",
           "step_1"
         ]
-      ],
-      "sat": true
+      ]
     }
   },
   "formal_records": {
