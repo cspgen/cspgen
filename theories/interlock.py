@@ -30,14 +30,18 @@ Contract boundaries:
 - inject() is pure: source_record and target_spec are not mutated.
 
 validate_inline_edge_list() is the parse-time structural validator for Macro-DAG edge
-lists. It runs before any solver instantiation and checks slug syntax,
-type consistency across instance IDs, port direction casing, mnemonic-axis consistency,
-registry membership, dimension compatibility, and distinct destination ports.
+lists. It runs before any solver instantiation and checks edge-list/edge-dict types,
+slug syntax, type consistency across instance IDs, port direction casing, mnemonic-axis
+consistency, registry membership, port existence, dimension compatibility, scalar
+float-to-int compatibility, distinct destination input ports, and duplicate portless
+edges.
 """
 import copy
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from theories.dimensions import (
     DIMENSION_COMPATIBILITY,
@@ -51,12 +55,13 @@ from theories.interlock_registry import INTERLOCK_REGISTRY
 # ---------------------------------------------------------------------------
 
 SLUG_REGEX = re.compile(
-    r"^u(?P<id>\d+):"                              # Instance ID  (e.g. u1)
+    r"\Au(?P<id>\d+):"                             # Instance ID  (e.g. u1)
     r"T(?P<axis>\d+)"                              # Axis index   (e.g. 1, 2, 3)
     r"(?:_(?P<axis_name>[a-z]{3,6}))?\."           # Optional mnemonic tag (_excl, _prec, _impl)
     r"(?P<level>\d+)"                              # Level ordinal (e.g. 1, 2)
     r"(?P<variant>[a-z])?"                         # Optional variant suffix (a, b, ...)
-    r"(?:\.(?P<port>[A-Za-z0-9_]+))?$"             # Optional port
+    r"(?:\.(?P<port>[A-Za-z0-9_]+))?\Z",           # Optional port
+    re.ASCII,
 )
 
 # Maps axis index -> set of valid mnemonic tags for that axis.
@@ -119,6 +124,62 @@ class UnregisteredPortError(MacroDAGValidationError):
 
 class DuplicateInputPortError(MacroDAGValidationError):
     """Two edges would write the same parameter of a destination unit."""
+
+
+class PortTypeMismatchError(MacroDAGValidationError):
+    """Incompatible scalar port types (e.g. float out-port bound to int in-port)."""
+
+
+def validate_unit_id(
+    unit_id: object,
+    instance_registry: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Validate a portless unit ID slug and optionally register its bare theory type."""
+    if not isinstance(unit_id, str):
+        raise MacroDAGValidationError(
+            f"Unit ID must be a str, got {type(unit_id).__name__}"
+        )
+    m = SLUG_REGEX.match(unit_id)
+    if m is None:
+        raise MacroDAGValidationError(
+            f"Malformed unit ID {unit_id!r}: does not match SLUG_REGEX"
+        )
+    if m.group("port") is not None:
+        raise MacroDAGValidationError(
+            f"Unit ID {unit_id!r} must not include a port suffix"
+        )
+    u_id = m.group("id")
+    axis = int(m.group("axis"))
+    axis_name = m.group("axis_name")
+    variant = m.group("variant") or ""
+    bare_type = f"T{m.group('axis')}.{m.group('level')}{variant}"
+    if axis_name is not None and axis in AXIS_MNEMONIC_MAP:
+        if axis_name not in AXIS_MNEMONIC_MAP[axis]:
+            valid = ", ".join(sorted(AXIS_MNEMONIC_MAP[axis]))
+            raise MnemonicAxisMismatchError(
+                f"Mnemonic '{axis_name}' contradicts axis {axis} for unit ID "
+                f"{unit_id!r}: valid mnemonics for T{axis} are {{{valid}}}"
+            )
+    if bare_type not in INTERLOCK_REGISTRY:
+        raise UnregisteredTheoryError(
+            f"Theory '{bare_type}' for unit ID {unit_id!r} is not in "
+            f"INTERLOCK_REGISTRY"
+        )
+    if instance_registry is not None:
+        if u_id in instance_registry and instance_registry[u_id] != bare_type:
+            raise ConflictingTypeError(
+                f"Conflicting type for instance u{u_id}: previously "
+                f"'{instance_registry[u_id]}', now '{bare_type}' "
+                f"(unit_id={unit_id!r})"
+            )
+        instance_registry[u_id] = bare_type
+    return {
+        "id": u_id,
+        "axis": m.group("axis"),
+        "axis_name": axis_name,
+        "port": None,
+        "bare_type": bare_type,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -263,17 +324,22 @@ def inject(source_record: dict, contract: InjectContract, target_spec: dict) -> 
 # validate_inline_edge_list()
 # ---------------------------------------------------------------------------
 
-def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C901  # Sequential boundary checks preserve error ordering.
+def validate_inline_edge_list(edges: Sequence[dict[str, Any]]) -> dict[str, str]:  # noqa: C901  # Sequential boundary checks preserve error ordering.
     """Parse-time structural validator for a Macro-DAG edge list.
 
-    Each edge dict must have "from" and "to" string slugs. An optional "scale"
-    key (int) is enforced to be > 0 when present.
+    The edge list must be a list or tuple of dicts. Each edge dict must have
+    "from" and "to" string slugs. Optional "scale" (non-zero int, default 1) and
+    "offset" (int, default 0) are enforced when present. Optional
+    "causal_primitive" and "from_record_key" fields must be strings or None when
+    present.
 
     Returns the instance registry: {u_id -> bare_type} for all slugs seen.
 
     Raises MacroDAGValidationError (or a subclass) on the first violation found.
 
     Checks in order per edge:
+      0. Edge dict validation, scale/offset constraints, optional string-field
+         type checks, and required "from"/"to" string key checks
       1. SLUG_REGEX syntax on both endpoints
       2. Type consistency - same u_id must always map to the same bare_type
       3. Port casing - from-port must start uppercase; to-port must start lowercase
@@ -281,18 +347,34 @@ def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C90
       5. Registry membership - bare_type must be a key in INTERLOCK_REGISTRY
       5b. Port existence - port name must be declared in ports_out (from) or ports_in (to)
       6. Dimension compatibility - (from_dim, to_dim) must be in DIMENSION_COMPATIBILITY
-         (skipped when either port is absent or either dim is None)
-      7. Each named input port can be bound only once per destination instance.
+         (skipped when either port is absent or either dim is None), plus unit
+         transform (scale=1, offset=0) for ENTITY_SET targets
+      6b. Scalar port type compatibility - reject float out-port -> int in-port
+          bindings (raises PortTypeMismatchError)
+      7. Each named input port can be bound only once per destination instance;
+         duplicate portless edges (same directed (from_id, to_id) pair) are also
+         rejected.
     Scale constraint (checked before slug parsing):
       - scale=0: severs causal dependency (y = offset regardless of x); raises ScaleConstraintError.
       - scale<0: upper-bound convention; permitted for BUDGET_CONSUMPTION and other
         negating primitives. backward_targets() uses _solve_for_x() which handles the
         sign inversion correctly.
     """
+    if not isinstance(edges, (list, tuple)):
+        raise MacroDAGValidationError(
+            f"Edge list must be a list or tuple, got {type(edges).__name__}"
+        )
+
     instance_registry: dict[str, str] = {}
     bound_inputs: dict[tuple[str, str], int] = {}
+    seen_portless_edges: dict[tuple[str, str], int] = {}
 
     for edge_idx, edge in enumerate(edges):
+        if not isinstance(edge, dict):
+            raise MacroDAGValidationError(
+                f"Edge {edge_idx}: expected dict, got {type(edge).__name__}"
+            )
+
         # Scale constraint
         scale = edge.get("scale", 1)
         if not isinstance(scale, int) or isinstance(scale, bool):
@@ -309,6 +391,28 @@ def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C90
             raise ScaleConstraintError(
                 f"Edge {edge_idx}: offset must be an int, got {offset!r}"
             )
+
+        for field_name in ("causal_primitive", "from_record_key"):
+            if (
+                field_name in edge
+                and edge[field_name] is not None
+                and not isinstance(edge[field_name], str)
+            ):
+                raise MacroDAGValidationError(
+                    f"Edge {edge_idx}: {field_name!r} must be a string or None, "
+                    f"got {type(edge[field_name]).__name__}"
+                )
+
+        for role in ("from", "to"):
+            if role not in edge:
+                raise MacroDAGValidationError(
+                    f"Edge {edge_idx}: missing required key {role!r}"
+                )
+            if not isinstance(edge[role], str):
+                raise MacroDAGValidationError(
+                    f"Edge {edge_idx} ({role}): slug must be a str, "
+                    f"got {type(edge[role]).__name__}"
+                )
 
         # Check 1: slug syntax
         from_parsed = _parse_slug(edge["from"], edge_idx, "from")
@@ -417,6 +521,24 @@ def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C90
                         f"offset={edge.get('offset', 0)}"
                     )
 
+            # Check 6b: scalar float -> int rejection
+            from_type = (
+                INTERLOCK_REGISTRY[from_bare]["ports_out"]
+                .get(from_port, {})
+                .get("type")
+            )
+            to_type = (
+                INTERLOCK_REGISTRY[to_bare]["ports_in"]
+                .get(to_port, {})
+                .get("type")
+            )
+            if from_type is float and to_type is int:
+                raise PortTypeMismatchError(
+                    f"Port type mismatch on edge {edge_idx}: "
+                    f"{from_bare}.{from_port} outputs float, but "
+                    f"{to_bare}.{to_port} requires int"
+                )
+
         if to_port is not None:
             target = (to_parsed["id"], to_port)
             if target in bound_inputs:
@@ -425,5 +547,13 @@ def validate_inline_edge_list(edges: list[dict]) -> dict[str, str]:  # noqa: C90
                     f"{bound_inputs[target]} and {edge_idx}; use distinct destination ports"
                 )
             bound_inputs[target] = edge_idx
+        else:
+            pair = (from_parsed["id"], to_parsed["id"])
+            if pair in seen_portless_edges:
+                raise MacroDAGValidationError(
+                    f"Duplicate portless edge {edge['from']!r} -> {edge['to']!r} on edges "
+                    f"{seen_portless_edges[pair]} and {edge_idx}"
+                )
+            seen_portless_edges[pair] = edge_idx
 
     return instance_registry

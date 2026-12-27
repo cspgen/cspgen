@@ -42,7 +42,13 @@ from theories.critical_path_scheduling.spec_models import (
     CertifiedCriticalPathSchedulingSpec,
 )
 from theories.dimensions import Dimension
-from theories.interlock import InjectContract, inject
+from theories.interlock import (
+    ConflictingTypeError,
+    InjectContract,
+    inject,
+    validate_inline_edge_list,
+    validate_unit_id,
+)
 from theories.interlock_registry import INTERLOCK_REGISTRY
 from theories.macro_dag import (
     _bare_type_from_unit_id,
@@ -144,7 +150,31 @@ class CertifiedMacroDAGSpec(BaseModel):
         self._pass3_supergraph_projection()
         return self
 
+    def _validate_unit_specs_ids(self) -> dict[str, str]:
+        instance_registry: dict[str, str] = {}
+        seen_spec_ids: dict[str, str] = {}
+        for unit_id in self.unit_specs:
+            parsed = validate_unit_id(unit_id, instance_registry)
+            u_id = parsed["id"]
+            if u_id in seen_spec_ids:
+                raise ValueError(
+                    f"Duplicate unit instance u{u_id} in unit_specs: "
+                    f"{seen_spec_ids[u_id]!r} and {unit_id!r}"
+                )
+            seen_spec_ids[u_id] = unit_id
+        return instance_registry
+
     def _pass1_theory_dispatch(self) -> None:
+        unit_keys = set(self.unit_specs)
+        record_keys = set(self.formal_records)
+        if unit_keys != record_keys:
+            raise ValueError(
+                f"unit_specs and formal_records key mismatch: "
+                f"missing_records={sorted(unit_keys - record_keys)}, "
+                f"extra_records={sorted(record_keys - unit_keys)}"
+            )
+        self._validate_unit_specs_ids()
+
         for unit_id, raw_record in self.formal_records.items():
             spec = self.unit_specs.get(unit_id, {})
             theory = spec.get("theory")
@@ -160,6 +190,32 @@ class CertifiedMacroDAGSpec(BaseModel):
                 raise ValueError(
                     f"unit {unit_id!r}: theory {theory!r} has no registered certified model"
                 )
+
+    @staticmethod
+    def _check_scalar_materialization(
+        dst_uid: str,
+        to_port: str,
+        to_type: type,
+        expected: int | float,
+        materialized: Any,
+    ) -> None:
+        invalid = (
+            isinstance(materialized, bool)
+            or not isinstance(materialized, (int, float))
+            or not math.isfinite(materialized)
+        )
+        if not invalid:
+            if to_type is int:
+                invalid = not (isinstance(materialized, int) and materialized == expected)
+            else:
+                invalid = not math.isclose(
+                    float(materialized), float(expected), rel_tol=0.0, abs_tol=1e-9
+                )
+        if invalid:
+            raise ValueError(
+                f"scalar materialization mismatch for {dst_uid!r}.{to_port}: "
+                f"expected {expected!r}, got {materialized!r}"
+            )
 
     @staticmethod
     def _validate_set_edge_linkage(
@@ -183,6 +239,18 @@ class CertifiedMacroDAGSpec(BaseModel):
             )
 
     def _pass2_port_linkage(self) -> None:
+        instance_registry = self._validate_unit_specs_ids()
+        edge_registry = validate_inline_edge_list(
+            [e.model_dump(by_alias=True, exclude_none=True) for e in self.edges]
+        )
+        for u_id, bare_type in edge_registry.items():
+            if u_id in instance_registry and instance_registry[u_id] != bare_type:
+                raise ConflictingTypeError(
+                    f"Conflicting type for instance u{u_id}: "
+                    f"unit_specs has '{instance_registry[u_id]}', "
+                    f"edges have '{bare_type}'"
+                )
+
         for edge in self.edges:
             from_slug = edge.from_slug
             unit_id = _unit_id_from_slug(from_slug)
@@ -201,14 +269,17 @@ class CertifiedMacroDAGSpec(BaseModel):
 
             to_port = _port_from_slug(edge.to_slug)
             to_dim = None
+            to_type = None
+            dst_uid = _unit_id_from_slug(edge.to_slug)
             if to_port is not None:
-                to_bare = _bare_type_from_unit_id(_unit_id_from_slug(edge.to_slug))
-                to_dim = (
+                to_bare = _bare_type_from_unit_id(dst_uid)
+                to_entry = (
                     INTERLOCK_REGISTRY.get(to_bare, {})
                     .get("ports_in", {})
                     .get(to_port, {})
-                    .get("dim")
                 )
+                to_dim = to_entry.get("dim")
+                to_type = to_entry.get("type")
 
             # Resolve formal_record_key: per-edge override > registry entry > port name fallback
             frk: str = (
@@ -240,6 +311,24 @@ class CertifiedMacroDAGSpec(BaseModel):
                     f"edge from={from_slug!r}: expected finite numeric value at "
                     f"formal_records[{unit_id!r}][{frk!r}], got {value!r}"
                 )
+
+            if to_port is not None and to_dim != Dimension.ENTITY_SET:
+                if dst_uid not in self.unit_specs:
+                    raise ValueError(
+                        f"edge to={edge.to_slug!r}: destination unit {dst_uid!r} "
+                        f"missing from unit_specs"
+                    )
+                if to_type in (int, float):
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        raise ValueError(
+                            f"edge from={from_slug!r}: expected numeric value at "
+                            f"formal_records[{unit_id!r}][{frk!r}], got {value!r}"
+                        )
+                    expected = edge.scale * value + edge.offset
+                    materialized = self.unit_specs[dst_uid].get(to_port)
+                    self._check_scalar_materialization(
+                        dst_uid, to_port, to_type, expected, materialized
+                    )
 
     @staticmethod
     def _build_contract(

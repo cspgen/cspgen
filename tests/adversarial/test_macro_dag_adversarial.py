@@ -252,14 +252,14 @@ def test_numeric_edge_adversarial_bool_nan_inf_and_mixed_sign_infeasibility() ->
     # Mixed-sign diamond infeasibility: u1 -> {u2 (+1), u3 (-1)} -> u4
     diamond_edges = [
         {"from": "u1:T2.2b.Antichain_size", "to": "u2:T1.1.k", "scale": 1, "offset": 0},
-        {"from": "u1:T2.2b.Antichain_size", "to": "u3:T1.2b.budget", "scale": -1, "offset": 7},
+        {"from": "u1:T2.2b.Antichain_size", "to": "u3:T1.1.k", "scale": -1, "offset": 7},
         {"from": "u2:T1.1.Vertex_cover_size", "to": "u4:T2.2b.workers", "scale": 1, "offset": 0},
-        {"from": "u3:T1.2b.Cut_weight", "to": "u4:T2.2b.workers", "scale": 1, "offset": 0},
+        {"from": "u3:T1.1.Vertex_cover_size", "to": "u4:T2.2b.workers", "scale": 1, "offset": 0},
     ]
     diamond_specs = {
         "u1:T2.2b": {"theory": "parallel_workflow_cover", "entities": ["t0"], "dependencies": [], "workers": 1},
         "u2:T1.1": {"theory": "bipartite_vertex_cover", "vertices": ["a", "b"], "edges": [["a", "b"]], "k": 1},
-        "u3:T1.2b": {"theory": "weighted_exclusion", "entities": ["x"], "conflicts": [], "weights": {"x": 1.0}, "budget": 1.0},
+        "u3:T1.1": {"theory": "bipartite_vertex_cover", "vertices": ["x", "y"], "edges": [["x", "y"]], "k": 1},
         "u4:T2.2b": {"theory": "parallel_workflow_cover", "entities": ["p0", "p1", "p2", "p3", "p4"], "dependencies": []},
     }
     with pytest.raises(DuplicateInputPortError, match=r"u4:T2\.2b\.workers"):
