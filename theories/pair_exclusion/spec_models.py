@@ -334,6 +334,8 @@ class PairExclusionSpec(BaseModel):
             raise ValueError("start keys must exactly match objects")
         if set(self.goal) != obj_set:
             raise ValueError("goal keys must exactly match objects")
+        if self.start == self.goal:
+            raise ValueError("start and goal states must differ")
 
         seen_predation: set[frozenset] = set()
         for u, v in self.predation:

@@ -157,9 +157,10 @@ def test_prefilter_semantics_accepts_canonical_and_rejects_invalid(
 
 
 def test_prefilter_large_horizon_o_clauses_complexity() -> None:
-    spec = {
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
+    base_spec = {
         "propositions": ["a", "b"],
-        "horizon": 10**9,
         "clauses": [
             {"type": "assertion", "lit": {"var": "a", "negated": False}},
             {
@@ -170,6 +171,12 @@ def test_prefilter_large_horizon_o_clauses_complexity() -> None:
         ],
     }
     t0 = time.perf_counter()
-    assert prefilter(spec) is True
+    assert prefilter({**base_spec, "horizon": MAX_HORIZON}) is True
     elapsed = time.perf_counter() - t0
     assert elapsed < 0.2
+
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, 10**9):
+        t1 = time.perf_counter()
+        assert prefilter({**base_spec, "horizon": bad_horizon}) is False
+        assert time.perf_counter() - t1 < 0.2
+

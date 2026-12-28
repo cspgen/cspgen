@@ -319,3 +319,35 @@ def test_verifier_and_certifying_verifier_semantics_backwards_compat_and_rejecti
         ok_n, reason_n = verify_candidate({**sat_legacy, "n": bad_n})
         assert ok_n is False
         assert "n" in reason_n
+
+
+def test_horizon_exceeding_max_and_boundary_acceptance() -> None:
+    import time
+
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
+    repro_base = {
+        "theory": "temporal_clause_logic",
+        "propositions": ["p"],
+        "clauses": [{"type": "assertion", "lit": {"var": "p", "negated": False}}],
+    }
+    verify_fn = THEORY_REGISTRY["temporal_clause_logic"]
+    assert callable(verify_fn)
+
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, 10**12):
+        bad_spec = {**repro_base, "horizon": bad_horizon}
+        t0 = time.perf_counter()
+        with pytest.raises(ValueError, match="horizon"):
+            verify(bad_spec)
+        with pytest.raises(ValueError, match="horizon"):
+            verify_fn(bad_spec)
+        ok, reason = verify_candidate({**bad_spec, "sat": True})
+        assert ok is False
+        assert "horizon" in reason
+        assert time.perf_counter() - t0 < 0.5
+
+    max_spec = _make_certified_sat({**repro_base, "horizon": MAX_HORIZON})
+    assert verify(max_spec, require_cert=True) is True
+    ok_max, reason_max = verify_candidate(max_spec)
+    assert ok_max is True, reason_max
+

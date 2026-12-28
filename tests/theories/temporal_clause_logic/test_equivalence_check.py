@@ -158,3 +158,21 @@ def test_equivalence_check_semantics_canonical_and_invalid(
     }
     assert _THEORY.equivalence_check(temporal_pin_3_h1, bad_sem) is False
     assert _THEORY.equivalence_check(bad_sem, temporal_pin_3_h1) is False
+
+
+def test_equivalence_check_rejects_horizon_exceeding_max() -> None:
+    import time
+
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
+    repro_base = {
+        "theory": "temporal_clause_logic",
+        "propositions": ["p"],
+        "clauses": [{"type": "assertion", "lit": {"var": "p", "negated": False}}],
+    }
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, 10**12):
+        bad_spec = {**repro_base, "horizon": bad_horizon}
+        t0 = time.perf_counter()
+        assert _THEORY.equivalence_check(bad_spec, bad_spec) is False
+        assert time.perf_counter() - t0 < 0.5
+

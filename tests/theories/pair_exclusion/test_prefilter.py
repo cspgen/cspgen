@@ -464,3 +464,18 @@ def test_verify_alcuin_deadlock_certificate_rejects_tampering():
     bool_flow = copy.deepcopy(cert)
     bool_flow["pair_certificates"][0]["flow_edges"][0][2] = True
     assert verify_alcuin_deadlock_certificate(k2_5, tau=2, cert=bool_flow) is False
+
+
+def test_bfs_frontier_helpers_reject_start_equals_goal():
+    spec = {
+        "objects": ["F", "W"],
+        "escort": "F",
+        "start": {"F": "L", "W": "L"},
+        "goal": {"F": "L", "W": "L"},
+        "predation": [],
+        "capacity": 1,
+    }
+    with pytest.raises(ValueError, match="must differ"):
+        _bfs_frontier_sizes(spec)
+    with pytest.raises(ValueError, match="must differ"):
+        _bfs_frontier_closure(spec)

@@ -19,7 +19,7 @@ import networkx as nx
 
 from theories.temporal_clause_logic.replay_validator import replay_validator
 from theories.temporal_clause_logic.solver_bf import BF_CAP, solve_bf
-from theories.temporal_clause_logic.valid_state import validate_semantics
+from theories.temporal_clause_logic.valid_state import MAX_HORIZON, validate_semantics
 
 logger = logging.getLogger(__name__)
 
@@ -136,8 +136,10 @@ def _validate_spec(spec: dict) -> None:
         raise ValueError(f"verifier: 'sat' must be a bool, got {spec['sat']!r}")
 
     horizon = spec["horizon"]
-    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
-        raise ValueError("verifier: 'horizon' must be an int >= 1 (bool excluded)")
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > MAX_HORIZON:
+        raise ValueError(
+            f"verifier: 'horizon' must be an int in 1..{MAX_HORIZON} (bool excluded)"
+        )
 
     propositions = spec["propositions"]
     if not isinstance(propositions, list) or len(propositions) == 0:

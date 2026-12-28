@@ -18,6 +18,7 @@ are also used directly by tests and analysis scripts.
 import copy
 import math
 from collections import defaultdict, deque
+from collections.abc import Sequence
 from itertools import combinations
 
 import networkx as nx
@@ -152,6 +153,8 @@ def _require_spec(spec: dict, context: str) -> None:
     if not escort_in:
         raise ValueError(f"{context}: escort {escort!r} not in objects")
     _validate_bank_mappings(spec, obj_set, context)
+    if spec['start'] == spec['goal']:
+        raise ValueError(f"{context}: start and goal states must differ")
     _validate_predation(spec, obj_set - {escort}, context)
     validate_semantics(spec)
 
@@ -167,6 +170,14 @@ def _spec_valid(spec: object) -> bool:
 
 
 # --- BFS ---
+
+def _bfs_state_valid(state: tuple, idx: dict, escort: object, predation: Sequence) -> bool:
+    escort_bank = state[idx[escort]]
+    for a, b in predation:
+        if state[idx[a]] != escort_bank and state[idx[a]] == state[idx[b]]:
+            return False
+    return True
+
 
 def _bfs_solve(spec: dict, depth_max: int | None = None, npaths_cap: int | None = None) -> dict:
     """
@@ -193,13 +204,10 @@ def _bfs_solve(spec: dict, depth_max: int | None = None, npaths_cap: int | None 
 
     start = tuple(spec['start'][o] for o in objects)
     goal = tuple(spec['goal'][o] for o in objects)
+    if start == goal:
+        raise ValueError("_bfs_solve: start and goal states must differ")
 
-    def is_valid(state: tuple) -> bool:
-        escort_bank = state[idx[escort]]
-        for a, b in spec['predation']:
-            if state[idx[a]] != escort_bank and state[idx[a]] == state[idx[b]]:
-                return False
-        return True
+    predation = spec['predation']
 
     def successors(state: tuple):
         escort_bank = state[idx[escort]]
@@ -212,10 +220,10 @@ def _bfs_solve(spec: dict, depth_max: int | None = None, npaths_cap: int | None 
                 for o in subset:
                     ns_list[idx[o]] = next_bank
                 ns = tuple(ns_list)
-                if is_valid(ns):
+                if _bfs_state_valid(ns, idx, escort, predation):
                     yield ns
 
-    if not is_valid(start):
+    if not _bfs_state_valid(start, idx, escort, predation):
         return {'L_min': None, 'N_paths': 0, 'fully_explored': True}
 
     if depth_max is None:
@@ -270,7 +278,7 @@ def _bfs_one_path_successors(
     sd = dict(state)
     dest = 'R' if eloc == 'L' else 'L'
     eligible = [o for o in non_escort if sd[o] == eloc]
-    for sz in range(cap + 1):
+    for sz in range(min(cap, len(eligible)) + 1):
         for cargo in combinations(eligible, sz):
             new_sd = dict(sd)
             new_sd[escort] = dest
@@ -343,6 +351,8 @@ def _solve_z3_incremental(spec: dict, T_max: int = 30) -> dict:
     non_escort = [o for o in objects if o != escort]
     capacity = spec['capacity']
     assert capacity >= 0, f"capacity must be >= 0, got {capacity}"
+    if spec['start'] == spec['goal']:
+        raise ValueError("_solve_z3_incremental: start and goal states must differ")
 
     s = Solver()
     pos = {o: {} for o in objects}
@@ -377,7 +387,9 @@ def _solve_z3_incremental(spec: dict, T_max: int = 30) -> dict:
             s.add(Implies(Not(moved[o][t]), pos[o][T] == pos[o][t]))
 
         # Capacity: at most `capacity` non-escort objects move per crossing
-        s.add(PbLe([(moved[o][t], 1) for o in non_escort], capacity))
+        effective_capacity = min(capacity, len(non_escort))
+        if effective_capacity < len(non_escort):
+            s.add(PbLe([(moved[o][t], 1) for o in non_escort], effective_capacity))
 
         # Predation at state T (after carrier docks)
         for a, b in spec['predation']:

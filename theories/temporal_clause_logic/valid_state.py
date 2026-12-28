@@ -9,6 +9,8 @@ validate_semantics validates optional spec['semantics'] against canonical T3.2 r
 
 from __future__ import annotations
 
+MAX_HORIZON: int = 256
+
 _SEMANTICS_KEYS = frozenset({
     "horizon_steps_inclusive",
     "stepless_quantification",

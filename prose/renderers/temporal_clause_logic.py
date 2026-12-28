@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from prose.prose_params import ProseParameters, UnsupportedParameterCombinationError
 from prose.renderers._ordering import canonical_seed, crc32_index, crc32_permute
-from theories.temporal_clause_logic.valid_state import validate_semantics
+from theories.temporal_clause_logic.valid_state import MAX_HORIZON, validate_semantics
 
 _REQUIRED_KEYS = ("propositions", "clauses", "horizon")
 _LITERAL_REQUIRED_KEYS = frozenset({"var", "negated"})
@@ -277,8 +277,10 @@ def _validate_spec(spec: dict) -> tuple[list[str], list[dict], int]:
             raise ValueError(f"render_deterministic: spec is missing required field '{key}'")
 
     horizon = spec["horizon"]
-    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
-        raise ValueError("render_deterministic: spec['horizon'] must be an int >= 1")
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > MAX_HORIZON:
+        raise ValueError(
+            f"render_deterministic: spec['horizon'] must be an int in 1..{MAX_HORIZON} (bool excluded)"
+        )
 
     propositions, prop_set = _validate_propositions(spec["propositions"])
 

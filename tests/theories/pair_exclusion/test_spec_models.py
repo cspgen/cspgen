@@ -497,3 +497,56 @@ def test_semantics_block_defaults_and_rejects_contradictions():
             CertifiedPuzzleSpec.model_validate({**_CERTIFIED_BASE, "semantics": bad_sem})
         with pytest.raises(ValidationError):
             PairExclusionSemantics.model_validate(bad_sem)
+
+
+def test_start_equals_goal_rejected_by_models_and_macro_dag():
+    from theories.macro_dag_certified import CertifiedMacroDAGSpec
+
+    same_spec = {
+        "theory": "pair_exclusion",
+        "objects": ["F", "W"],
+        "escort": "F",
+        "start": {"F": "L", "W": "L"},
+        "goal": {"F": "L", "W": "L"},
+        "predation": [],
+        "capacity": 1,
+    }
+    with pytest.raises(ValidationError, match="must differ"):
+        PairExclusionSpec.model_validate(same_spec)
+    with pytest.raises(ValidationError, match="must differ"):
+        CertifiedPuzzleSpec.model_validate(
+            {
+                **_CERTIFIED_BASE,
+                "objects": ["F", "W"],
+                "escort": "F",
+                "start": {"F": "L", "W": "L"},
+                "goal": {"F": "L", "W": "L"},
+                "predation": [],
+                "tau": 0,
+                "unsat_certificate": None,
+            }
+        )
+    macro_doc = {
+        "format": "macro_dag",
+        "sat": True,
+        "edges": [],
+        "unit_specs": {"u1:T1.2": same_spec},
+        "formal_records": {
+            "u1:T1.2": {
+                "tau": 0,
+                "L_min": 1,
+                "N_paths": 1,
+                "sat_certificate": "SAT",
+                "unsat_certificate": None,
+            }
+        },
+    }
+    with pytest.raises(ValidationError, match="must differ"):
+        CertifiedMacroDAGSpec.model_validate(macro_doc)
+    macro_doc_with_meta = {
+        **macro_doc,
+        "unit_specs": {"u1:T1.2": {**same_spec, "alcuin": 1}},
+    }
+    with pytest.raises(ValidationError, match="must differ"):
+        CertifiedMacroDAGSpec.model_validate(macro_doc_with_meta)
+

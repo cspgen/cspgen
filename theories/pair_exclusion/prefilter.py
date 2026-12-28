@@ -606,6 +606,8 @@ def _bfs_frontier_sizes(spec):
 
     start = tuple(spec["start"][o] for o in objects)
     goal = tuple(spec["goal"][o] for o in objects)
+    if start == goal:
+        raise ValueError("_bfs_frontier_sizes: start and goal states must differ")
 
     frontier = {start}
     visited = {start}
@@ -638,6 +640,8 @@ def _bfs_frontier_closure(spec):
 
     start = tuple(spec["start"][o] for o in objects)
     goal = tuple(spec["goal"][o] for o in objects)
+    if start == goal:
+        raise ValueError("_bfs_frontier_closure: start and goal states must differ")
 
     frontier = {start}
     visited = {start}

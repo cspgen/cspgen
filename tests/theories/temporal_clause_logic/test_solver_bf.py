@@ -168,3 +168,21 @@ def test_bf_semantics_accepts_canonical_and_rejects_invalid(
         # Also fail-fast above BF_CAP
         with pytest.raises(ValueError, match="semantics"):
             solve_bf({**large_horizon_spec, "semantics": bad_sem})
+
+
+def test_bf_rejects_horizon_exceeding_max_before_cap() -> None:
+    import time
+
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
+    repro_base = {
+        "theory": "temporal_clause_logic",
+        "propositions": ["p"],
+        "clauses": [{"type": "assertion", "lit": {"var": "p", "negated": False}}],
+    }
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, 10**12):
+        t0 = time.perf_counter()
+        with pytest.raises(ValueError, match="horizon"):
+            solve_bf({**repro_base, "horizon": bad_horizon})
+        assert time.perf_counter() - t0 < 0.5
+

@@ -66,6 +66,9 @@ from theories.pair_exclusion.spec_models import PairExclusionUnitResult
 from theories.parallel_workflow_cover.spec_models import ParallelWorkflowCoverUnitResult
 from theories.step_precedence.spec_models import StepPrecedenceUnitResult
 from theories.temporal_clause_logic.spec_models import TemporalClauseLogicUnitResult
+from theories.temporal_clause_logic.valid_state import (
+    MAX_HORIZON as MAX_TEMPORAL_HORIZON,
+)
 from theories.weighted_exclusion.spec_models import WeightedExclusionUnitResult
 
 # critical_path_scheduling: formal_record contains `sat`, so merged doc validates
@@ -247,6 +250,9 @@ def _prepare_pair_exclusion_graph(
                 )
             target_set.add(bank)
 
+    if spec["start"] == spec["goal"]:
+        raise ValueError(f"unit {unit_id!r}: 'start' and 'goal' states must differ")
+
     _validate_pair_exclusion_predation(unit_id, spec.get("predation"), obj_set, spec["escort"])
     try:
         graph = build_predation_graph(spec)
@@ -370,6 +376,46 @@ def _check_pair_exclusion_non_standard_metadata(
             )
 
 
+def _check_pair_exclusion_zero_tau_metadata(
+    unit_id: str,
+    spec: dict[str, Any],
+    graph: nx.Graph,
+    record_sat: bool | None,
+    *,
+    is_standard: bool,
+    has_alcuin: bool,
+    has_solvable: bool,
+    has_regime: bool,
+) -> None:
+    """Validate alcuin, solvable_at_tau, and regime for tau == 0 pair_exclusion units."""
+    cap = spec.get("capacity")
+    if has_alcuin and spec["alcuin"] != 1:
+        raise ValueError(
+            f"unit {unit_id!r}: stored alcuin={spec['alcuin']} != expected 1"
+        )
+    if has_solvable and spec["solvable_at_tau"] is not True:
+        raise ValueError(
+            f"unit {unit_id!r}: stored solvable_at_tau={spec['solvable_at_tau']} != expected True"
+        )
+    if not has_regime:
+        return
+    if spec["regime"] == "unsolvable":
+        raise ValueError(
+            f"unit {unit_id!r}: metadata 'regime' cannot be 'unsolvable' when tau == 0"
+        )
+    if is_standard:
+        cap_eval = (
+            cap
+            if (record_sat is not False and _is_strict_int(cap, minimum=1))
+            else 1
+        )
+        expected_regime = "split" if min_split_capacity(graph) <= cap_eval else "shuttle"
+        if spec["regime"] != expected_regime:
+            raise ValueError(
+                f"unit {unit_id!r}: stored regime={spec['regime']!r} != expected {expected_regime!r}"
+            )
+
+
 def _validate_pair_exclusion_unit_metadata(
     unit_id: str,
     spec: dict[str, Any],
@@ -409,37 +455,28 @@ def _validate_pair_exclusion_unit_metadata(
             raise ValueError(
                 f"unit {unit_id!r}: metadata 'regime' must be one of ('split', 'shuttle', 'unsolvable'), got {regime_val!r}"
             )
+    if (
+        isinstance(spec.get("start"), dict)
+        and isinstance(spec.get("goal"), dict)
+        and spec["start"] == spec["goal"]
+    ):
+        raise ValueError(f"unit {unit_id!r}: 'start' and 'goal' states must differ")
     if not (has_alcuin or has_solvable or has_regime):
         return
 
     graph, tau, is_standard = _prepare_pair_exclusion_graph(unit_id, spec)
     record_sat = _derive_record_sat("pair_exclusion", raw_record) if raw_record is not None else None
-    cap = spec.get("capacity")
     if tau == 0:
-        if has_alcuin and spec["alcuin"] != 1:
-            raise ValueError(
-                f"unit {unit_id!r}: stored alcuin={spec['alcuin']} != expected 1"
-            )
-        if has_solvable and spec["solvable_at_tau"] is not True:
-            raise ValueError(
-                f"unit {unit_id!r}: stored solvable_at_tau={spec['solvable_at_tau']} != expected True"
-            )
-        if has_regime:
-            if spec["regime"] == "unsolvable":
-                raise ValueError(
-                    f"unit {unit_id!r}: metadata 'regime' cannot be 'unsolvable' when tau == 0"
-                )
-            if is_standard:
-                cap_eval = (
-                    cap
-                    if (record_sat is not False and _is_strict_int(cap, minimum=1))
-                    else 1
-                )
-                expected_regime = "split" if min_split_capacity(graph) <= cap_eval else "shuttle"
-                if spec["regime"] != expected_regime:
-                    raise ValueError(
-                        f"unit {unit_id!r}: stored regime={spec['regime']!r} != expected {expected_regime!r}"
-                    )
+        _check_pair_exclusion_zero_tau_metadata(
+            unit_id,
+            spec,
+            graph,
+            record_sat,
+            is_standard=is_standard,
+            has_alcuin=has_alcuin,
+            has_solvable=has_solvable,
+            has_regime=has_regime,
+        )
         return
 
     if is_standard:
@@ -466,6 +503,68 @@ def _validate_pair_exclusion_unit_metadata(
     )
 
 
+def _validate_temporal_clause_logic_unit_metadata(
+    unit_id: str,
+    spec: dict[str, Any],
+) -> None:
+    """Validate horizon bounds on a temporal_clause_logic unit spec."""
+    if "horizon" not in spec:
+        return
+    horizon = spec["horizon"]
+    if not _is_strict_int(horizon, minimum=1) or horizon > MAX_TEMPORAL_HORIZON:
+        raise ValueError(
+            f"unit {unit_id!r}: 'horizon' must be an int in 1..{MAX_TEMPORAL_HORIZON} "
+            f"(bool excluded), got {horizon!r}"
+        )
+
+
+def _validate_temporal_clause_logic_record_against_horizon(
+    unit_id: str,
+    horizon: int,
+    record: TemporalClauseLogicUnitResult,
+) -> None:
+    """Validate a coerced TemporalClauseLogicUnitResult against the unit spec horizon."""
+    expected_len = horizon + 1
+    if record.Model is not None:
+        for prop, vals in record.Model.items():
+            if len(vals) != expected_len:
+                raise ValueError(
+                    f"unit {unit_id!r}: Model[{prop!r}] length {len(vals)} "
+                    f"does not match horizon + 1 ({expected_len})"
+                )
+    if record.sat_certificate is not None:
+        for prop, vals in record.sat_certificate.assignment.items():
+            if len(vals) != expected_len:
+                raise ValueError(
+                    f"unit {unit_id!r}: sat_certificate.assignment[{prop!r}] length {len(vals)} "
+                    f"does not match horizon + 1 ({expected_len})"
+                )
+    if record.contradiction_step is not None and record.contradiction_step > horizon:
+        raise ValueError(
+            f"unit {unit_id!r}: contradiction_step {record.contradiction_step} "
+            f"exceeds horizon ({horizon})"
+        )
+    if record.contradiction_scc is not None:
+        for idx, lit in enumerate(record.contradiction_scc):
+            if lit.step > horizon:
+                raise ValueError(
+                    f"unit {unit_id!r}: contradiction_scc[{idx}].step {lit.step} "
+                    f"exceeds horizon ({horizon})"
+                )
+    if record.unsat_certificate is not None:
+        if record.unsat_certificate.step > horizon:
+            raise ValueError(
+                f"unit {unit_id!r}: unsat_certificate.step {record.unsat_certificate.step} "
+                f"exceeds horizon ({horizon})"
+            )
+        for idx, lit in enumerate(record.unsat_certificate.scc):
+            if lit.step > horizon:
+                raise ValueError(
+                    f"unit {unit_id!r}: unsat_certificate.scc[{idx}].step {lit.step} "
+                    f"exceeds horizon ({horizon})"
+                )
+
+
 def _validate_unit_spec_metadata(
     unit_id: str,
     theory: str,
@@ -478,6 +577,8 @@ def _validate_unit_spec_metadata(
     _validate_unit_n_and_sat(unit_id, theory, spec, raw_record)
     if theory == "pair_exclusion":
         _validate_pair_exclusion_unit_metadata(unit_id, spec, raw_record)
+    if theory == "temporal_clause_logic":
+        _validate_temporal_clause_logic_unit_metadata(unit_id, spec)
 
 
 class MacroDAGEdge(BaseModel):
@@ -588,7 +689,14 @@ class CertifiedMacroDAGSpec(BaseModel):
                 _MERGED_MODELS[theory].model_validate(merged)
             elif theory in _RECORD_ONLY_MODELS:
                 _validate_unit_spec_metadata(unit_id, theory, spec, raw_record=raw_record)
-                _RECORD_ONLY_MODELS[theory].model_validate(raw_record)
+                validated_record = _RECORD_ONLY_MODELS[theory].model_validate(raw_record)
+                if (
+                    isinstance(validated_record, TemporalClauseLogicUnitResult)
+                    and "horizon" in spec
+                ):
+                    _validate_temporal_clause_logic_record_against_horizon(
+                        unit_id, spec["horizon"], validated_record
+                    )
             else:
                 raise ValueError(
                     f"unit {unit_id!r}: theory {theory!r} has no registered certified model"

@@ -38,6 +38,7 @@
         "step": {
           "anyOf": [
             {
+              "maximum": 256,
               "minimum": 0,
               "type": "integer"
             },
@@ -46,7 +47,7 @@
             }
           ],
           "default": null,
-          "description": "Optional discrete time step >= 0; omit for stepless clauses.",
+          "description": "Optional discrete time step in 0..256; omit for stepless clauses.",
           "title": "Step"
         }
       },
@@ -185,7 +186,8 @@
           "type": "string"
         },
         "step": {
-          "description": "Contradictory time step >= 0.",
+          "description": "Contradictory time step in 0..256.",
+          "maximum": 256,
           "minimum": 0,
           "title": "Step",
           "type": "integer"
@@ -227,7 +229,8 @@
           "type": "string"
         },
         "step": {
-          "description": "Discrete time step >= 0.",
+          "description": "Discrete time step in 0..256.",
+          "maximum": 256,
           "minimum": 0,
           "title": "Step",
           "type": "integer"
@@ -266,7 +269,8 @@
       "type": "array"
     },
     "horizon": {
-      "description": "Discrete time horizon T >= 1 (steps 0..T).",
+      "description": "Discrete time horizon T in 1..256 (steps 0..T).",
+      "maximum": 256,
       "minimum": 1,
       "title": "Horizon",
       "type": "integer"
@@ -395,6 +399,7 @@
     "contradiction_step": {
       "anyOf": [
         {
+          "maximum": 256,
           "minimum": 0,
           "type": "integer"
         },
@@ -403,7 +408,7 @@
         }
       ],
       "default": null,
-      "description": "Contradictory time step >= 0 on UNSAT. None on SAT.",
+      "description": "Contradictory time step in 0..256 on UNSAT. None on SAT.",
       "title": "Contradiction Step"
     },
     "contradiction_scc": {

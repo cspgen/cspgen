@@ -38,6 +38,7 @@
         "step": {
           "anyOf": [
             {
+              "maximum": 256,
               "minimum": 0,
               "type": "integer"
             },
@@ -46,7 +47,7 @@
             }
           ],
           "default": null,
-          "description": "Optional discrete time step >= 0; omit for stepless clauses.",
+          "description": "Optional discrete time step in 0..256; omit for stepless clauses.",
           "title": "Step"
         }
       },
@@ -161,7 +162,8 @@
       "type": "array"
     },
     "horizon": {
-      "description": "Discrete time horizon T >= 1 (steps 0..T).",
+      "description": "Discrete time horizon T in 1..256 (steps 0..T).",
+      "maximum": 256,
       "minimum": 1,
       "title": "Horizon",
       "type": "integer"

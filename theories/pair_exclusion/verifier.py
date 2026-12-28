@@ -133,6 +133,9 @@ def _validate_spec(spec: dict) -> None:  # noqa: C901  # Structural: R7 flat bou
                     f"'{bank_key}' location for {o!r} must be 'L' or 'R', got {loc!r}"
                 )
 
+    if spec["start"] == spec["goal"]:
+        raise ValueError("'start' and 'goal' states must differ")
+
     predation = spec["predation"]
     if not isinstance(predation, list):
         raise ValueError(f"'predation' must be a list, got {type(predation).__name__}")
@@ -777,7 +780,7 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
     or invalid certificate.
     Raises KeyError if the spec is missing required keys.
     Raises ValueError if the spec is structurally or domain invalid.
-    Raises RuntimeError if all verification engines are inconclusive.
+    Raises RuntimeError if fewer than 2 verification engines are conclusive.
     """
     _validate_spec(spec)
 
@@ -823,6 +826,14 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
     conclusive = {sname: res for sname, res in solvers.items() if res["conclusive"]}
     if not conclusive:
         raise RuntimeError("All verification engines inconclusive; cannot determine sat verdict")
+    if len(conclusive) < 2:
+        only_engine = next(iter(conclusive))
+        n_conclusive = len(conclusive)
+        n_inconclusive = len(solvers) - n_conclusive
+        raise RuntimeError(
+            f"Insufficient verification consensus: only {n_conclusive} engine ({only_engine}) conclusive "
+            f"({n_inconclusive} engines inconclusive); at least 2 independent engines are required"
+        )
 
     (
         consensus_sat,

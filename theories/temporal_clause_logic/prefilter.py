@@ -8,7 +8,7 @@ Responsibilities:
 
 from __future__ import annotations
 
-from theories.temporal_clause_logic.valid_state import validate_semantics
+from theories.temporal_clause_logic.valid_state import MAX_HORIZON, validate_semantics
 
 _REQUIRED_KEYS = ("propositions", "clauses", "horizon")
 _LITERAL_REQUIRED_KEYS = frozenset({"var", "negated"})
@@ -77,7 +77,7 @@ def _valid_clause(clause: object, prop_set: set[str], horizon: int) -> bool:
 
 def _validate_header(spec: dict) -> tuple[set[str], int] | None:
     horizon = spec["horizon"]
-    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > MAX_HORIZON:
         return None
     propositions = spec["propositions"]
     if not isinstance(propositions, list) or len(propositions) == 0:

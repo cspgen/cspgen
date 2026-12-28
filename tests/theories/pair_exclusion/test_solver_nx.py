@@ -150,3 +150,27 @@ def test_n4_catalog_agreement(catalog_n4):
 def test_solve_nx_boundary_validation(bad_spec):
     with pytest.raises(ValueError):
         solve_nx(bad_spec)
+
+
+def test_solve_nx_rejects_start_equals_goal():
+    spec = {
+        "theory": "pair_exclusion",
+        "objects": ["F", "W"],
+        "escort": "F",
+        "start": {"F": "L", "W": "L"},
+        "goal": {"F": "L", "W": "L"},
+        "predation": [],
+        "capacity": 1,
+    }
+    with pytest.raises(ValueError, match="must differ"):
+        solve_nx(spec)
+
+
+@pytest.mark.parametrize("huge_cap", [2**31 - 1, 2**31, 2**32, 2**32 + 1, 10**12])
+def test_solve_nx_large_capacity_wgc(huge_cap):
+    spec = _spec(["E", "W", "G", "C"], [["W", "G"], ["G", "C"]], capacity=huge_cap)
+    res = solve_nx(spec)
+    assert res.sat is True
+    assert res.formal_record["L_min"] == 1
+    assert res.formal_record["N_paths"] == 1
+

@@ -76,7 +76,7 @@ The escort is a named field in the spec; it is not an element of $V$ and does no
 
 Authoring fields (`PairExclusionSpec` in `theories/pair_exclusion/spec_models.py`, schema `schemas/pair_exclusion/pair_exclusion_spec.json`):
 
-- **Base fields:** `theory` (`"pair_exclusion"`), `objects` (`list[str]`, `min_length=2`), `escort` (`str` in `objects`), `start` (`dict[str, Literal["L", "R"]]`), `goal` (`dict[str, Literal["L", "R"]]`), optional `tau` (`int | None`, `ge=0`).
+- **Base fields:** `theory` (`"pair_exclusion"`), `objects` (`list[str]`, `min_length=2`), `escort` (`str` in `objects`), `start` (`dict[str, Literal["L", "R"]]`), `goal` (`dict[str, Literal["L", "R"]]`; must differ from `start`), optional `tau` (`int | None`, `ge=0`).
 - **Theory-specific & semantic fields:**
 
 | Field | Type | Meaning |
@@ -247,7 +247,7 @@ Four solvers, architecturally distinct. The first two run on every `PairExclusio
 | Clingo/ASP (`solver_asp.py`) | Declarative rules; iterative deepening; counts stable models | $L_{\min}$, $N_{\text{paths}}$ | `verifier.py` & `build_annotated_catalog.py --cross-check-asp` |
 
 **Verification layers:**
-- **[Pattern 1](../glossary.md) (`verifier.py`):** `verify(spec, name="spec", require_cert=False)` cross-checks Z3+BFS, `solver_nx.solve_nx`, and `solver_asp.solve_asp` (degrading gracefully on `HorizonExhaustedError` or `RuntimeError`/`z3.Z3Exception`, raising `RuntimeError` if all engines are inconclusive). When `require_cert=True` (or certificates are present), validates `sat_certificate`, `tau`, `L_min`, `N_paths`, replay-validated `witness` on SAT, and `unsat_certificate` (`Koenig`, `Star_Deadlock`, or `bfs_frontier`) on UNSAT.
+- **[Pattern 1](../glossary.md) (`verifier.py`):** `verify(spec, name="spec", require_cert=False)` cross-checks Z3+BFS, `solver_nx.solve_nx`, and `solver_asp.solve_asp` (degrading gracefully on `HorizonExhaustedError` or `RuntimeError`/`z3.Z3Exception`, raising `RuntimeError` if fewer than 2 engines are conclusive; Z3/ASP encodings clamp effective cargo capacity to `min(capacity, n)`). When `require_cert=True` (or certificates are present), validates `sat_certificate`, `tau`, `L_min`, `N_paths`, replay-validated `witness` on SAT, and `unsat_certificate` (`Koenig`, `Star_Deadlock`, or `bfs_frontier`) on UNSAT.
 - **[Pattern 3](../glossary.md) (`replay_validator.py`) & state predicate (`valid_state.py`):** `valid_state(spec, state)` checks unattended-bank predation safety in pure Python; `validate_semantics(spec)` enforces canonical `semantics` flags; `replay_validator(spec, model)` simulates step-by-step crossings (feasibility over a `0..T` dict, not optimality `L_min`) for `PairExclusionTheory.validate_witness()`.
 - **Catalog builder (`generators/pair_exclusion/build_annotated_catalog.py`):** Enumerates `annotated_n4..10.json` using primary Z3+BFS, optionally cross-checked against `solver_nx` (`--cross-check`) and `solver_asp` (`--cross-check-asp`). Smaller catalogs (`annotated_n4..8.json`) are bundled in-repo; large catalogs (`annotated_n9.json`, `annotated_n10.json`) are hosted in `https://github.com/cspgen/cspgen-datasets` and fetched with SHA-256 verification via `python3 -m tools.fetch_catalogs` (`make fetch-catalogs`).
 

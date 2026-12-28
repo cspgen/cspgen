@@ -818,31 +818,55 @@ def test_certified_unsat_rejects_certificate_linkage_mismatch() -> None:
 
 
 def test_certified_unsat_huge_horizon_stepless_fast() -> None:
-    stepless_scc = [
-        {"var": "a", "step": 500_000_000, "negated": False},
-        {"var": "a", "step": 500_000_000, "negated": True},
-        {"var": "b", "step": 500_000_000, "negated": False},
-        {"var": "b", "step": 500_000_000, "negated": True},
+    from theories.temporal_clause_logic.spec_models import _compute_exact_scc
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
+    stepless_clauses = [
+        {"type": "assertion", "lit": {"var": "a", "negated": False}},
+        {
+            "type": "implication",
+            "ante": {"var": "a", "negated": False},
+            "cons": {"var": "b", "negated": False},
+        },
+        {
+            "type": "disjunction",
+            "literals": [
+                {"var": "b", "negated": True},
+                {"var": "a", "negated": True},
+            ],
+        },
     ]
-    huge_spec: dict[str, Any] = {
+    bounded_auth = TemporalClauseLogicSpec.model_validate(
+        {
+            "theory": "temporal_clause_logic",
+            "propositions": ["a", "b"],
+            "horizon": MAX_HORIZON,
+            "clauses": stepless_clauses,
+        }
+    )
+
+    t0 = time.monotonic()
+    exact_scc = _compute_exact_scc(bounded_auth.clauses, "a", 500_000_000)
+    elapsed_scc = time.monotonic() - t0
+    assert elapsed_scc < 1.0, f"lazy SCC computation took {elapsed_scc:.3f}s"
+    assert exact_scc == {
+        ("a", 500_000_000, False),
+        ("a", 500_000_000, True),
+        ("b", 500_000_000, False),
+        ("b", 500_000_000, True),
+    }
+
+    stepless_scc = [
+        {"var": "a", "step": MAX_HORIZON, "negated": False},
+        {"var": "a", "step": MAX_HORIZON, "negated": True},
+        {"var": "b", "step": MAX_HORIZON, "negated": False},
+        {"var": "b", "step": MAX_HORIZON, "negated": True},
+    ]
+    bounded_cert: dict[str, Any] = {
         "theory": "temporal_clause_logic",
         "propositions": ["a", "b"],
-        "horizon": 10**9,
-        "clauses": [
-            {"type": "assertion", "lit": {"var": "a", "negated": False}},
-            {
-                "type": "implication",
-                "ante": {"var": "a", "negated": False},
-                "cons": {"var": "b", "negated": False},
-            },
-            {
-                "type": "disjunction",
-                "literals": [
-                    {"var": "b", "negated": True},
-                    {"var": "a", "negated": True},
-                ],
-            },
-        ],
+        "horizon": MAX_HORIZON,
+        "clauses": stepless_clauses,
         "Model": None,
         "true_count": None,
         "sat": False,
@@ -850,24 +874,39 @@ def test_certified_unsat_huge_horizon_stepless_fast() -> None:
         "twin_path": None,
         "uniqueness_by": None,
         "contradiction_var": "a",
-        "contradiction_step": 500_000_000,
+        "contradiction_step": MAX_HORIZON,
         "contradiction_scc": stepless_scc,
         "unsat_reason": "contradiction",
         "sat_certificate": None,
         "unsat_certificate": {
             "type": "contradiction",
             "var": "a",
-            "step": 500_000_000,
+            "step": MAX_HORIZON,
             "scc": stepless_scc,
-            "proof": "stepless contradiction at step 500000000",
+            "proof": f"stepless contradiction at step {MAX_HORIZON}",
         },
         "n": 2,
         "solver_agreement": "NetworkX",
     }
-    t0 = time.monotonic()
-    CertifiedTemporalClauseLogicSpec.model_validate(huge_spec)
-    elapsed = time.monotonic() - t0
-    assert elapsed < 1.0, f"lazy SCC validation took {elapsed:.3f}s on horizon=10**9"
+    t1 = time.monotonic()
+    CertifiedTemporalClauseLogicSpec.model_validate(bounded_cert)
+    elapsed_cert = time.monotonic() - t1
+    assert elapsed_cert < 1.0, f"bounded certified validation took {elapsed_cert:.3f}s"
+
+    for bad_horizon in (MAX_HORIZON + 1, 10**9):
+        with pytest.raises(ValidationError):
+            TemporalClauseLogicSpec.model_validate(
+                {
+                    "theory": "temporal_clause_logic",
+                    "propositions": ["a", "b"],
+                    "horizon": bad_horizon,
+                    "clauses": stepless_clauses,
+                }
+            )
+        with pytest.raises(ValidationError):
+            CertifiedTemporalClauseLogicSpec.model_validate(
+                {**bounded_cert, "horizon": bad_horizon}
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1024,3 +1063,481 @@ def test_macro_dag_legacy_t32_units_remain_valid() -> None:
                 TemporalClauseLogicSpec.model_validate(unit_spec)
                 checked += 1
     assert checked >= 2
+
+
+def test_horizon_bounds_across_models_dedup_unsat_grading_and_prose() -> None:
+    from prose.prose_params import ProseParameters
+    from prose.renderers.temporal_clause_logic import render
+    from theories.dedup import (
+        _canonicalize_temporal_clause,
+        _wl_temporal_clause_logic,
+        canonicalize_spec,
+        fingerprint_spec,
+    )
+    from theories.macro_dag_certified import CertifiedMacroDAGSpec
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+    from theories.unsat_grading import (
+        _build_temporal_implication_edges,
+        _extract_temporal_clause_logic_cert,
+        verify_unsat_certificate,
+    )
+
+    repro_base: dict[str, Any] = {
+        "theory": "temporal_clause_logic",
+        "propositions": ["p"],
+        "clauses": [{"type": "assertion", "lit": {"var": "p", "negated": False}}],
+    }
+
+    with pytest.raises(ValidationError, match="MAX_HORIZON"):
+        TemporalClauseLogicSatCertificate.model_validate(
+            {
+                "type": "truth_assignment",
+                "assignment": {"p": [True] * (MAX_HORIZON + 2)},
+            }
+        )
+
+    sat_record = {
+        "Model": {"p": [True] * (MAX_HORIZON + 1)},
+        "true_count": MAX_HORIZON + 1,
+        "uniqueness_by": "generator_admission",
+        "contradiction_var": None,
+        "contradiction_step": None,
+        "contradiction_scc": None,
+        "unsat_reason": None,
+        "sat_certificate": {
+            "type": "truth_assignment",
+            "assignment": {"p": [True] * (MAX_HORIZON + 1)},
+        },
+        "unsat_certificate": None,
+    }
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, True):
+        macro_doc = {
+            "format": "macro_dag",
+            "sat": True,
+            "edges": [],
+            "unit_specs": {"u1:T3.2": {**repro_base, "horizon": bad_horizon}},
+            "formal_records": {"u1:T3.2": sat_record},
+        }
+        with pytest.raises(ValidationError, match="horizon"):
+            CertifiedMacroDAGSpec.model_validate(macro_doc)
+
+    params = ProseParameters(distribution_level=0)
+    dummy_cert = {
+        "contradiction_var": "p",
+        "step": 0,
+        "path_to_neg": [],
+        "path_to_pos": [],
+    }
+    dummy_oracle = {"var": "p", "step": 0}
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, 10**12, True):
+        bad_spec = {**repro_base, "horizon": bad_horizon}
+        t0 = time.perf_counter()
+        with pytest.raises(ValueError, match="horizon"):
+            canonicalize_spec(bad_spec)
+        with pytest.raises(ValueError, match="horizon"):
+            fingerprint_spec(bad_spec)
+        with pytest.raises(ValueError, match="horizon"):
+            _canonicalize_temporal_clause(repro_base["clauses"][0], bad_horizon)
+        with pytest.raises(ValueError, match="horizon"):
+            _wl_temporal_clause_logic(
+                {"propositions": ["p"], "horizon": bad_horizon, "clauses": []}
+            )
+        with pytest.raises(ValueError, match="horizon"):
+            verify_unsat_certificate("temporal_clause_logic", bad_spec, dummy_cert)
+        with pytest.raises(ValueError, match="horizon"):
+            _extract_temporal_clause_logic_cert(bad_spec, dummy_oracle)
+        with pytest.raises(ValueError, match="horizon"):
+            _build_temporal_implication_edges(repro_base["clauses"], bad_horizon)
+        with pytest.raises(ValueError, match="horizon"):
+            render(bad_spec, params, {"p": "p"})
+        assert time.perf_counter() - t0 < 0.5
+
+    max_spec = {**repro_base, "horizon": MAX_HORIZON}
+    TemporalClauseLogicSpec.model_validate(max_spec)
+    canon = canonicalize_spec(max_spec)
+    assert canon["horizon"] == MAX_HORIZON
+    assert fingerprint_spec(max_spec).exact_hash
+    rendered = render(max_spec, params, {"p": "p"})
+    assert str(MAX_HORIZON) in rendered
+
+
+def test_step_bounds_and_macro_dag_record_alignment_and_oracle_extract() -> None:
+    from theories.macro_dag_certified import CertifiedMacroDAGSpec
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+    from theories.unsat_grading import extract_oracle_unsat_certificate
+
+    # Accept MAX_HORIZON on step / contradiction_step
+    assert ClauseLiteral.model_validate(
+        {"var": "p", "negated": False, "step": MAX_HORIZON}
+    ).step == MAX_HORIZON
+    assert TimeStampedLiteral.model_validate(
+        {"var": "p", "step": MAX_HORIZON, "negated": False}
+    ).step == MAX_HORIZON
+    max_scc = [
+        {"var": "p", "step": MAX_HORIZON, "negated": False},
+        {"var": "p", "step": MAX_HORIZON, "negated": True},
+    ]
+    max_unsat_cert = {
+        "type": "contradiction",
+        "var": "p",
+        "step": MAX_HORIZON,
+        "scc": max_scc,
+        "proof": f"contradiction at step {MAX_HORIZON}",
+    }
+    assert TemporalClauseLogicUnsatCertificate.model_validate(max_unsat_cert).step == MAX_HORIZON
+    assert TemporalClauseLogicUnitResult.model_validate(
+        {
+            "Model": None,
+            "true_count": None,
+            "uniqueness_by": None,
+            "contradiction_var": "p",
+            "contradiction_step": MAX_HORIZON,
+            "contradiction_scc": max_scc,
+            "unsat_reason": "contradiction",
+            "sat_certificate": None,
+            "unsat_certificate": max_unsat_cert,
+        }
+    ).contradiction_step == MAX_HORIZON
+
+    # Reject MAX_HORIZON + 1 and 10**9 on all four models
+    for bad_step in (MAX_HORIZON + 1, 10**9):
+        with pytest.raises(ValidationError):
+            ClauseLiteral.model_validate(
+                {"var": "p", "negated": False, "step": bad_step}
+            )
+        with pytest.raises(ValidationError):
+            TimeStampedLiteral.model_validate(
+                {"var": "p", "step": bad_step, "negated": False}
+            )
+        bad_scc = [
+            {"var": "p", "step": bad_step, "negated": False},
+            {"var": "p", "step": bad_step, "negated": True},
+        ]
+        bad_cert = {
+            "type": "contradiction",
+            "var": "p",
+            "step": bad_step,
+            "scc": bad_scc,
+            "proof": "bad step",
+        }
+        with pytest.raises(ValidationError):
+            TemporalClauseLogicUnsatCertificate.model_validate(bad_cert)
+        with pytest.raises(ValidationError):
+            TemporalClauseLogicUnitResult.model_validate(
+                {
+                    "Model": None,
+                    "true_count": None,
+                    "uniqueness_by": None,
+                    "contradiction_var": "p",
+                    "contradiction_step": bad_step,
+                    "contradiction_scc": bad_scc,
+                    "unsat_reason": "contradiction",
+                    "sat_certificate": None,
+                    "unsat_certificate": bad_cert,
+                }
+            )
+
+    # CertifiedMacroDAGSpec rejects formal_records misaligned with spec horizon
+    unit_spec = {
+        "theory": "temporal_clause_logic",
+        "propositions": ["p"],
+        "horizon": 2,
+        "clauses": [{"type": "assertion", "lit": {"var": "p", "negated": False}}],
+    }
+    for bad_cstep, expected_match in (
+        (3, "exceeds horizon"),
+        (10**9, f"less than or equal to {MAX_HORIZON}"),
+    ):
+        bad_scc = [
+            {"var": "p", "step": bad_cstep, "negated": False},
+            {"var": "p", "step": bad_cstep, "negated": True},
+        ]
+        bad_rec = {
+            "Model": None,
+            "true_count": None,
+            "uniqueness_by": None,
+            "contradiction_var": "p",
+            "contradiction_step": bad_cstep,
+            "contradiction_scc": bad_scc,
+            "unsat_reason": "contradiction",
+            "sat_certificate": None,
+            "unsat_certificate": {
+                "type": "contradiction",
+                "var": "p",
+                "step": bad_cstep,
+                "scc": bad_scc,
+                "proof": "step exceeds horizon",
+            },
+        }
+        with pytest.raises(ValidationError, match=expected_match):
+            CertifiedMacroDAGSpec.model_validate(
+                {
+                    "format": "macro_dag",
+                    "sat": False,
+                    "edges": [],
+                    "unit_specs": {"u1:T3.2": unit_spec},
+                    "formal_records": {"u1:T3.2": bad_rec},
+                }
+            )
+
+    # SCC literal step > horizon while contradiction_step <= horizon
+    valid_scc = [
+        {"var": "p", "step": 0, "negated": False},
+        {"var": "p", "step": 0, "negated": True},
+        {"var": "p", "step": 3, "negated": False},
+        {"var": "p", "step": 3, "negated": True},
+    ]
+    scc_rec = {
+        "Model": None,
+        "true_count": None,
+        "uniqueness_by": None,
+        "contradiction_var": "p",
+        "contradiction_step": 0,
+        "contradiction_scc": valid_scc,
+        "unsat_reason": "contradiction",
+        "sat_certificate": None,
+        "unsat_certificate": {
+            "type": "contradiction",
+            "var": "p",
+            "step": 0,
+            "scc": valid_scc,
+            "proof": "scc step exceeds horizon",
+        },
+    }
+    with pytest.raises(ValidationError, match="exceeds horizon"):
+        CertifiedMacroDAGSpec.model_validate(
+            {
+                "format": "macro_dag",
+                "sat": False,
+                "edges": [],
+                "unit_specs": {"u1:T3.2": unit_spec},
+                "formal_records": {"u1:T3.2": scc_rec},
+            }
+        )
+
+    # SAT Model trajectory length != horizon + 1
+    bad_model_rec = {
+        "Model": {"p": [True, True]},
+        "true_count": 2,
+        "uniqueness_by": "generator_admission",
+        "contradiction_var": None,
+        "contradiction_step": None,
+        "contradiction_scc": None,
+        "unsat_reason": None,
+        "sat_certificate": {
+            "type": "truth_assignment",
+            "assignment": {"p": [True, True]},
+        },
+        "unsat_certificate": None,
+    }
+    with pytest.raises(ValidationError, match="does not match horizon \\+ 1"):
+        CertifiedMacroDAGSpec.model_validate(
+            {
+                "format": "macro_dag",
+                "sat": True,
+                "edges": [],
+                "unit_specs": {"u1:T3.2": unit_spec},
+                "formal_records": {"u1:T3.2": bad_model_rec},
+            }
+        )
+
+    # extract_oracle_unsat_certificate rejects horizon > MAX_HORIZON
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, 10**12):
+        bad_spec = {**unit_spec, "horizon": bad_horizon}
+        with pytest.raises(ValueError, match="horizon"):
+            extract_oracle_unsat_certificate(
+                "temporal_clause_logic",
+                bad_spec,
+                formal_record={"unsat_certificate": {"var": "p", "step": 0}},
+            )
+
+
+def test_macro_dag_post_coercion_bypasses_and_isolated_horizon_checks() -> None:
+    from theories.macro_dag_certified import (
+        CertifiedMacroDAGSpec,
+        _validate_temporal_clause_logic_record_against_horizon,
+    )
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
+    unit_spec = {
+        "theory": "temporal_clause_logic",
+        "propositions": ["p"],
+        "horizon": 2,
+        "clauses": [{"type": "assertion", "lit": {"var": "p", "negated": False}}],
+    }
+
+    # 1. Tuple trajectories coerced to list must still fail horizon alignment
+    tuple_sat_rec = {
+        "Model": {"p": (True, True)},
+        "true_count": 2,
+        "uniqueness_by": "generator_admission",
+        "contradiction_var": None,
+        "contradiction_step": None,
+        "contradiction_scc": None,
+        "unsat_reason": None,
+        "sat_certificate": {
+            "type": "truth_assignment",
+            "assignment": {"p": (True, True)},
+        },
+        "unsat_certificate": None,
+    }
+    with pytest.raises(ValidationError, match="does not match horizon \\+ 1"):
+        CertifiedMacroDAGSpec.model_validate(
+            {
+                "format": "macro_dag",
+                "sat": True,
+                "edges": [],
+                "unit_specs": {"u1:T3.2": unit_spec},
+                "formal_records": {"u1:T3.2": tuple_sat_rec},
+            }
+        )
+
+    # 2. Tuple SCC containers coerced to list must still fail horizon step check
+    tuple_scc = (
+        {"var": "p", "step": 0, "negated": False},
+        {"var": "p", "step": 0, "negated": True},
+        {"var": "p", "step": 3, "negated": False},
+        {"var": "p", "step": 3, "negated": True},
+    )
+    tuple_unsat_rec = {
+        "Model": None,
+        "true_count": None,
+        "uniqueness_by": None,
+        "contradiction_var": "p",
+        "contradiction_step": 0,
+        "contradiction_scc": tuple_scc,
+        "unsat_reason": "contradiction",
+        "sat_certificate": None,
+        "unsat_certificate": {
+            "type": "contradiction",
+            "var": "p",
+            "step": 0,
+            "scc": tuple_scc,
+            "proof": "tuple scc exceeds horizon",
+        },
+    }
+    with pytest.raises(ValidationError, match="exceeds horizon"):
+        CertifiedMacroDAGSpec.model_validate(
+            {
+                "format": "macro_dag",
+                "sat": False,
+                "edges": [],
+                "unit_specs": {"u1:T3.2": unit_spec},
+                "formal_records": {"u1:T3.2": tuple_unsat_rec},
+            }
+        )
+
+    # 3. Pre-constructed BaseModel instances misaligned with horizon=2
+    pre_sat_cert = TemporalClauseLogicSatCertificate(
+        type="truth_assignment",
+        assignment={"p": [True, True]},
+    )
+    pre_sat_rec = {
+        "Model": {"p": [True, True]},
+        "true_count": 2,
+        "uniqueness_by": "generator_admission",
+        "contradiction_var": None,
+        "contradiction_step": None,
+        "contradiction_scc": None,
+        "unsat_reason": None,
+        "sat_certificate": pre_sat_cert,
+        "unsat_certificate": None,
+    }
+    with pytest.raises(ValidationError, match="does not match horizon \\+ 1"):
+        CertifiedMacroDAGSpec.model_validate(
+            {
+                "format": "macro_dag",
+                "sat": True,
+                "edges": [],
+                "unit_specs": {"u1:T3.2": unit_spec},
+                "formal_records": {"u1:T3.2": pre_sat_rec},
+            }
+        )
+
+    pre_scc = [
+        TimeStampedLiteral(var="p", step=0, negated=False),
+        TimeStampedLiteral(var="p", step=0, negated=True),
+        TimeStampedLiteral(var="p", step=3, negated=False),
+        TimeStampedLiteral(var="p", step=3, negated=True),
+    ]
+    pre_unsat_cert = TemporalClauseLogicUnsatCertificate(
+        type="contradiction",
+        var="p",
+        step=0,
+        scc=pre_scc,
+        proof="pre-constructed scc exceeds horizon",
+    )
+    pre_unsat_rec = {
+        "Model": None,
+        "true_count": None,
+        "uniqueness_by": None,
+        "contradiction_var": "p",
+        "contradiction_step": 0,
+        "contradiction_scc": pre_scc,
+        "unsat_reason": "contradiction",
+        "sat_certificate": None,
+        "unsat_certificate": pre_unsat_cert,
+    }
+    with pytest.raises(ValidationError, match="exceeds horizon"):
+        CertifiedMacroDAGSpec.model_validate(
+            {
+                "format": "macro_dag",
+                "sat": False,
+                "edges": [],
+                "unit_specs": {"u1:T3.2": unit_spec},
+                "formal_records": {"u1:T3.2": pre_unsat_rec},
+            }
+        )
+
+    # 4. Direct CertifiedTemporalClauseLogicSpec contradiction_step > MAX_HORIZON
+    with pytest.raises(ValidationError):
+        CertifiedTemporalClauseLogicSpec.model_validate(
+            {**_CERTIFIED_UNSAT_BASE, "contradiction_step": MAX_HORIZON + 1}
+        )
+
+    # 5. Isolated branch tests via model_construct
+    isolated_sat_cert = TemporalClauseLogicUnitResult.model_construct(
+        Model=None,
+        sat_certificate=pre_sat_cert,
+        contradiction_step=None,
+        contradiction_scc=None,
+        unsat_certificate=None,
+    )
+    with pytest.raises(ValueError, match=r"sat_certificate\.assignment\['p'\]"):
+        _validate_temporal_clause_logic_record_against_horizon(
+            "u1:T3.2", 2, isolated_sat_cert
+        )
+
+    bad_step_cert = TemporalClauseLogicUnsatCertificate.model_construct(
+        type="contradiction",
+        var="p",
+        step=3,
+        scc=[
+            TimeStampedLiteral(var="p", step=3, negated=False),
+            TimeStampedLiteral(var="p", step=3, negated=True),
+        ],
+        proof="bad step",
+    )
+    isolated_unsat_step = TemporalClauseLogicUnitResult.model_construct(
+        Model=None,
+        sat_certificate=None,
+        contradiction_step=None,
+        contradiction_scc=None,
+        unsat_certificate=bad_step_cert,
+    )
+    with pytest.raises(ValueError, match=r"unsat_certificate\.step"):
+        _validate_temporal_clause_logic_record_against_horizon(
+            "u1:T3.2", 2, isolated_unsat_step
+        )
+
+    isolated_unsat_scc = TemporalClauseLogicUnitResult.model_construct(
+        Model=None,
+        sat_certificate=None,
+        contradiction_step=None,
+        contradiction_scc=None,
+        unsat_certificate=pre_unsat_cert,
+    )
+    with pytest.raises(ValueError, match=r"unsat_certificate\.scc\[2\]\.step"):
+        _validate_temporal_clause_logic_record_against_horizon(
+            "u1:T3.2", 2, isolated_unsat_scc
+        )
