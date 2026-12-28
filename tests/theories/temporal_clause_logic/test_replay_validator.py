@@ -136,3 +136,30 @@ def test_replay_validator_semantics_accepts_canonical_and_rejects_invalid(
     ):
         with pytest.raises(ValueError, match="semantics"):
             replay_validator({**pristine_pin_spec, "semantics": bad_sem}, pristine_model)
+
+
+def test_replay_validator_horizon_bounds() -> None:
+    import time
+
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
+    repro_base = {
+        "theory": "temporal_clause_logic",
+        "propositions": ["p"],
+        "clauses": [{"type": "assertion", "lit": {"var": "p", "negated": False}}],
+    }
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, 10**12):
+        t0 = time.perf_counter()
+        assert (
+            replay_validator(
+                {**repro_base, "horizon": bad_horizon},
+                {"Model": {"p": [True]}},
+            )
+            is False
+        )
+        assert time.perf_counter() - t0 < 0.5
+
+    max_spec = {**repro_base, "horizon": MAX_HORIZON}
+    max_model = {"Model": {"p": [True] * (MAX_HORIZON + 1)}}
+    assert replay_validator(max_spec, max_model) is True
+

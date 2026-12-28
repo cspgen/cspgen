@@ -16,6 +16,18 @@ from theories.pair_exclusion.valid_state import validate_semantics
 _VALID_BANKS = {"L", "R"}
 
 
+def _validate_bank_mappings(spec: dict, obj_set: set) -> None:
+    for field in ("start", "goal"):
+        bank_map = spec[field]
+        if not isinstance(bank_map, dict) or set(bank_map.keys()) != obj_set:
+            raise ValueError(f"spec['{field}'] must be a dict covering all objects")
+        for v in bank_map.values():
+            if not isinstance(v, str) or v not in _VALID_BANKS:
+                raise ValueError(f"spec['{field}'] values must be in {_VALID_BANKS}")
+    if spec["start"] == spec["goal"]:
+        raise ValueError("spec['start'] and 'goal' must differ")
+
+
 def _validate_spec(spec: dict) -> None:
     """Validate puzzle spec schema and relational constraints (R7). Raises KeyError/ValueError."""
     if not isinstance(spec, dict):
@@ -47,13 +59,7 @@ def _validate_spec(spec: dict) -> None:
     if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 0:
         raise ValueError("spec['capacity'] must be a non-negative integer")
 
-    for field in ("start", "goal"):
-        bank_map = spec[field]
-        if not isinstance(bank_map, dict) or set(bank_map.keys()) != obj_set:
-            raise ValueError(f"spec['{field}'] must be a dict covering all objects")
-        for v in bank_map.values():
-            if not isinstance(v, str) or v not in _VALID_BANKS:
-                raise ValueError(f"spec['{field}'] values must be in {_VALID_BANKS}")
+    _validate_bank_mappings(spec, obj_set)
 
     predation = spec["predation"]
     if not isinstance(predation, (list, tuple)):

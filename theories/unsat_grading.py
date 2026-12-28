@@ -31,6 +31,9 @@ from theories.pair_exclusion.prefilter import (
 from theories.pair_exclusion.valid_state import (
     validate_semantics as validate_pair_exclusion_semantics,
 )
+from theories.temporal_clause_logic.valid_state import (
+    MAX_HORIZON as MAX_TEMPORAL_HORIZON,
+)
 from theories.weighted_exclusion.certifying_verifier import (
     verify_candidate as verify_weighted_exclusion_candidate,
 )
@@ -1248,9 +1251,20 @@ def _verify_binary_clause_logic(
     )
 
 
+def _validate_temporal_horizon(horizon: object, context: str) -> int:
+    """Validate that a temporal horizon is a non-bool int in 1..MAX_TEMPORAL_HORIZON."""
+    if not _is_strict_int(horizon) or horizon < 1 or horizon > MAX_TEMPORAL_HORIZON:
+        raise ValueError(
+            f"{context}: 'horizon' must be an int in 1..{MAX_TEMPORAL_HORIZON} "
+            f"(bool excluded), got {horizon!r}"
+        )
+    return horizon
+
+
 def _build_temporal_implication_edges(
     clauses: Sequence[dict[str, Any]], horizon: int
 ) -> set[tuple[tuple[str, int, bool], tuple[str, int, bool]]]:
+    horizon = _validate_temporal_horizon(horizon, "_build_temporal_implication_edges")
     edges: set[tuple[tuple[str, int, bool], tuple[str, int, bool]]] = set()
     for clause in clauses:
         ctype = clause["type"]
@@ -1322,7 +1336,9 @@ def _verify_temporal_clause_logic(
     spec: dict[str, Any], cert: dict[str, Any]
 ) -> tuple[bool, str | None]:
     prop_set = {str(p) for p in spec["propositions"]}
-    horizon = int(spec["horizon"])
+    horizon = _validate_temporal_horizon(
+        spec["horizon"], "_verify_temporal_clause_logic"
+    )
     c_var = cert.get("contradiction_var")
     if not isinstance(c_var, str) or c_var not in prop_set:
         return False, "invalid_contradiction_var"
@@ -1423,7 +1439,9 @@ def _extract_binary_clause_logic_cert(
 def _extract_temporal_clause_logic_cert(
     spec: dict[str, Any], cert: dict[str, Any]
 ) -> dict[str, Any]:
-    horizon = int(spec["horizon"])
+    horizon = _validate_temporal_horizon(
+        spec["horizon"], "_extract_temporal_clause_logic_cert"
+    )
     G_T = nx.DiGraph()
     for p in spec["propositions"]:
         for t in range(horizon + 1):

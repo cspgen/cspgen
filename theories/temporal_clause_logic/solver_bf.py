@@ -7,7 +7,7 @@ No TheoryBase subclass defined or imported here.
 
 from __future__ import annotations
 
-from theories.temporal_clause_logic.valid_state import validate_semantics
+from theories.temporal_clause_logic.valid_state import MAX_HORIZON, validate_semantics
 
 BF_CAP = 16  # 2^16 = 65536 assignments; above this, returns None (inconclusive)
 
@@ -109,8 +109,10 @@ def _validate_spec(spec: dict) -> None:
     validate_semantics(spec)
 
     horizon = spec["horizon"]
-    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
-        raise ValueError("solve_bf: 'horizon' must be an int >= 1 (bool excluded)")
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > MAX_HORIZON:
+        raise ValueError(
+            f"solve_bf: 'horizon' must be an int in 1..{MAX_HORIZON} (bool excluded)"
+        )
 
     propositions = spec["propositions"]
     if not isinstance(propositions, list) or len(propositions) == 0:

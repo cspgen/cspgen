@@ -311,3 +311,44 @@ def test_solve_and_make_twin_semantics_accepts_and_rejects(
             _THEORY.solve(bad_spec)
         with pytest.raises(ValueError, match="semantics"):
             _THEORY.make_twin(bad_spec)
+
+
+def test_horizon_exceeding_max_rejected_and_boundary_accepted() -> None:
+    import time
+
+    from theories.base import SpecContractError
+    from theories.temporal_clause_logic.solver import _build_implication_graph
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
+    propositions: list[str] = ["p"]
+    clauses: list[dict[str, object]] = [
+        {"type": "assertion", "lit": {"var": "p", "negated": False}}
+    ]
+    repro_base = {
+        "theory": "temporal_clause_logic",
+        "propositions": propositions,
+        "clauses": clauses,
+    }
+    valid_orig = {**repro_base, "horizon": 1}
+
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, 10**12):
+        bad_spec = {**repro_base, "horizon": bad_horizon}
+        t0 = time.perf_counter()
+        with pytest.raises(ValueError, match="horizon"):
+            _THEORY.solve(bad_spec)
+        with pytest.raises(ValueError, match="horizon"):
+            _THEORY.make_twin(bad_spec)
+        with pytest.raises(ValueError, match="horizon"):
+            _build_implication_graph(propositions, clauses, bad_horizon)
+        with pytest.raises(SpecContractError):
+            _THEORY.validate_boundary_conditions(bad_spec)
+        diag = _THEORY.diagnose(valid_orig, bad_spec)
+        assert diag.startswith("invalid_spec:")
+        assert time.perf_counter() - t0 < 0.5
+
+    boundary_spec = {**repro_base, "horizon": MAX_HORIZON}
+    res = _THEORY.solve(boundary_spec)
+    assert res.sat is True
+    assert res.model is not None
+    assert len(res.model["Model"]["p"]) == MAX_HORIZON + 1
+

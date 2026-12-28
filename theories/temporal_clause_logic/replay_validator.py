@@ -7,7 +7,7 @@ and the time-indexed assignment model in O(n * (horizon + 1) + m_eff) time.
 
 from __future__ import annotations
 
-from theories.temporal_clause_logic.valid_state import validate_semantics
+from theories.temporal_clause_logic.valid_state import MAX_HORIZON, validate_semantics
 
 _REQUIRED_KEYS = ("propositions", "clauses", "horizon")
 _LITERAL_REQUIRED_KEYS = frozenset({"var", "negated"})
@@ -81,7 +81,7 @@ def _extract_valid_spec(spec: object) -> tuple[set[str], int, list[dict]] | None
         if key not in spec:
             return None
     horizon = spec["horizon"]
-    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > MAX_HORIZON:
         return None
     propositions = spec["propositions"]
     if not isinstance(propositions, list) or len(propositions) == 0:

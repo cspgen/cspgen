@@ -228,3 +228,62 @@ def test_nx_and_asp_reject_contradictory_semantics(bad_sem):
         solve_nx(bad_spec)
     with pytest.raises(ValueError, match="semantics"):
         solve_asp(bad_spec)
+
+
+_SAME_START_GOAL = {
+    "theory": "pair_exclusion",
+    "objects": ["F", "W"],
+    "escort": "F",
+    "start": {"F": "L", "W": "L"},
+    "goal": {"F": "L", "W": "L"},
+    "predation": [],
+    "capacity": 1,
+}
+
+
+def test_start_equals_goal_rejected_across_solver_entry_points():
+    from theories.base import SpecContractError
+    from theories.pair_exclusion.solver import (
+        _bfs_solve,
+        _solve_z3_incremental,
+        bfs_one_path,
+    )
+
+    with pytest.raises(ValueError, match="must differ"):
+        _THEORY.solve(_SAME_START_GOAL)
+    with pytest.raises(ValueError, match="must differ"):
+        _bfs_solve(_SAME_START_GOAL)
+    with pytest.raises(ValueError, match="must differ"):
+        _solve_z3_incremental(_SAME_START_GOAL)
+    with pytest.raises(ValueError, match="must differ"):
+        bfs_one_path(_SAME_START_GOAL)
+    with pytest.raises(SpecContractError):
+        _THEORY.validate_boundary_conditions(_SAME_START_GOAL)
+    assert _THEORY.equivalence_check(_SAME_START_GOAL, _SAME_START_GOAL) is False
+    assert _THEORY.equivalence_check(_BASE, _SAME_START_GOAL) is False
+
+
+@pytest.mark.parametrize("huge_cap", [2**31 - 1, 2**31, 2**32, 2**32 + 1, 10**12])
+def test_large_capacity_solves_without_z3_error_or_mutation(huge_cap):
+    from theories.pair_exclusion.solver import bfs_one_path
+
+    spec = {
+        "theory": "pair_exclusion",
+        "objects": ["E", "W", "G", "C"],
+        "escort": "E",
+        "start": {"E": "L", "W": "L", "G": "L", "C": "L"},
+        "goal": {"E": "R", "W": "R", "G": "R", "C": "R"},
+        "predation": [["W", "G"], ["G", "C"]],
+        "capacity": huge_cap,
+    }
+    res = _THEORY.solve(spec)
+    assert res.sat is True
+    assert res.formal_record["L_min"] == 1
+    assert res.formal_record["N_paths"] == 1
+    assert spec["capacity"] == huge_cap
+
+    path = bfs_one_path(spec)
+    assert path is not None
+    assert len(path) == 1
+    assert spec["capacity"] == huge_cap
+

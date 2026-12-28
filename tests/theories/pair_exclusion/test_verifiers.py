@@ -371,3 +371,68 @@ def test_verify_rejects_contradictory_semantics(bad_sem):
     }
     with pytest.raises(ValueError, match="semantics"):
         verify(spec, name="bad-sem")
+
+
+def test_verify_and_registry_reject_start_equals_goal():
+    from theories.registry import THEORY_REGISTRY
+
+    spec = {
+        "theory": "pair_exclusion",
+        "objects": ["F", "W"],
+        "escort": "F",
+        "start": {"F": "L", "W": "L"},
+        "goal": {"F": "L", "W": "L"},
+        "predation": [],
+        "capacity": 1,
+    }
+    with pytest.raises(ValueError, match="must differ"):
+        verify(spec, name="same-start-goal")
+    verify_fn = THEORY_REGISTRY["pair_exclusion"]
+    assert callable(verify_fn)
+    with pytest.raises(ValueError, match="must differ"):
+        verify_fn(spec)
+
+
+@pytest.mark.parametrize("huge_cap", [2**31 - 1, 2**31, 2**32, 2**32 + 1, 10**12])
+def test_verify_and_registry_accept_large_capacity(huge_cap):
+    from theories.registry import THEORY_REGISTRY
+
+    spec = {**_WGC, "capacity": huge_cap}
+    assert verify(spec, name=f"wgc-cap-{huge_cap}") is True
+    verify_fn = THEORY_REGISTRY["pair_exclusion"]
+    assert callable(verify_fn)
+    assert verify_fn(spec) is True
+
+
+@pytest.mark.parametrize(
+    "primary_ret,nx_ret,asp_ret,surviving_name",
+    [
+        ((True, 1, 7, 2, None, True), (None, None, None, None, False), (None, None, None, False), "Z3+BFS*"),
+        ((None, None, None, None, None, False), (True, 1, 7, 2, True), (None, None, None, False), "NetworkX"),
+        ((None, None, None, None, None, False), (None, None, None, None, False), (True, 7, 2, True), "ASP"),
+    ],
+)
+def test_verify_single_conclusive_engine_fails_closed(
+    primary_ret, nx_ret, asp_ret, surviving_name
+):
+    import re
+
+    with (
+        patch.object(verifier, "_primary_solve", return_value=primary_ret),
+        patch.object(verifier, "_nx_solve", return_value=nx_ret),
+        patch.object(verifier, "_asp_solve", return_value=asp_ret),
+    ):
+        with pytest.raises(
+            RuntimeError,
+            match=rf"Insufficient verification consensus: only 1 engine \({re.escape(surviving_name)}\)",
+        ):
+            verify(_WGC, name="single-engine")
+
+
+def test_verify_nx_inconclusive_falls_back_to_primary_and_asp(capsys):
+    with patch.object(verifier, "_nx_solve", return_value=(None, None, None, None, False)):
+        assert verify(_WGC, name="nx-inconclusive") is True
+    out = capsys.readouterr().out
+    assert "[PASS] nx-inconclusive" in out
+    assert "INCONCLUSIVE" in out
+

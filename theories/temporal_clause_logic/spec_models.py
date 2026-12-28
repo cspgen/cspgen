@@ -24,6 +24,8 @@ from pydantic import (
     model_validator,
 )
 
+from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
 LitNode = tuple[str, int, bool]
 SteplessNode = tuple[str, bool]
 SteppedAdj = dict[LitNode, list[LitNode]]
@@ -559,6 +561,11 @@ class TemporalClauseLogicSatCertificate(BaseModel):
                     f"sat_certificate.assignment[{var!r}] must have length >= 2 "
                     f"(horizon >= 1), got {len(vals)}"
                 )
+            if len(vals) > MAX_HORIZON + 1:
+                raise ValueError(
+                    f"sat_certificate.assignment[{var!r}] length {len(vals)} "
+                    f"exceeds MAX_HORIZON + 1 ({MAX_HORIZON + 1})"
+                )
             lengths.add(len(vals))
         if len(lengths) != 1:
             raise ValueError(
@@ -715,7 +722,8 @@ class TemporalClauseLogicSpec(BaseModel):
     )
     horizon: StrictInt = Field(
         ge=1,
-        description="Discrete time horizon T >= 1 (steps 0..T).",
+        le=MAX_HORIZON,
+        description=f"Discrete time horizon T in 1..{MAX_HORIZON} (steps 0..T).",
     )
     clauses: list[TemporalClause] = Field(
         min_length=1,

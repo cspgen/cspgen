@@ -104,6 +104,8 @@ def _validate_spec(spec: dict) -> None:
         raise ValueError(f"'capacity' must be a positive integer, got {capacity!r}")
 
     _validate_bank_mappings(spec, obj_set)
+    if spec["start"] == spec["goal"]:
+        raise ValueError("'start' and 'goal' states must differ")
     _validate_predation(spec["predation"], obj_set, escort)
     validate_semantics(spec)
 

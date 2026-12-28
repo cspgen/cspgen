@@ -23,10 +23,11 @@ from theories.temporal_clause_logic.replay_validator import (
     replay_validator as _replay_validator,
 )
 from theories.temporal_clause_logic.valid_state import (
-    valid_state as _valid_state,
+    MAX_HORIZON,
+    validate_semantics,
 )
 from theories.temporal_clause_logic.valid_state import (
-    validate_semantics,
+    valid_state as _valid_state,
 )
 
 LitNode = tuple[str, int, bool]
@@ -186,8 +187,10 @@ def _require_spec(spec: dict, context: str) -> None:
     validate_semantics(spec)
 
     horizon = spec["horizon"]
-    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
-        raise ValueError(f"{context}: 'horizon' must be an int >= 1 (bool excluded)")
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > MAX_HORIZON:
+        raise ValueError(
+            f"{context}: 'horizon' must be an int in 1..{MAX_HORIZON} (bool excluded)"
+        )
 
     propositions = spec["propositions"]
     if not isinstance(propositions, list) or len(propositions) == 0:
@@ -222,6 +225,10 @@ def _build_implication_graph(
     clauses: list[dict],
     horizon: int,
 ) -> nx.DiGraph:
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > MAX_HORIZON:
+        raise ValueError(
+            f"_build_implication_graph: 'horizon' must be an int in 1..{MAX_HORIZON} (bool excluded)"
+        )
     G_T = nx.DiGraph()
     for p in propositions:
         for t in range(horizon + 1):

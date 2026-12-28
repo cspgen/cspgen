@@ -94,6 +94,8 @@ def _validate_spec(spec: dict) -> None:
         raise ValueError(f"spec['capacity'] must be a positive integer, got {cap!r}")
 
     _validate_bank_mappings(spec, obj_set)
+    if spec["start"] == spec["goal"]:
+        raise ValueError("spec['start'] and 'goal' must differ")
     _validate_predation(spec["predation"], obj_set, escort)
     validate_semantics(spec)
 
@@ -121,9 +123,10 @@ def _build_asp_program(spec: dict, H: int) -> str:
 
     L = []
 
+    effective_cap = min(cap, n - 1)
     L.append(f"obj(0..{n - 1}).")
     L.append(f"escort_idx({ei}).")
-    L.append(f"capacity({cap}).")
+    L.append(f"capacity({effective_cap}).")
 
     # Predation facts (both directions -- predation is symmetric)
     for a, b in predation:

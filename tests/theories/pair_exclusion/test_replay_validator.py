@@ -100,3 +100,18 @@ def test_capacity_zero_escort_only_passes_solve_validate_and_run_gates():
 ])
 def test_replay_validator_malformed_model_returns_false(wgc_spec, bad_model):
     assert replay_validator(wgc_spec, bad_model) is False
+
+
+def test_replay_validator_rejects_start_equals_goal():
+    spec = {
+        "theory": "pair_exclusion",
+        "objects": ["F", "W"],
+        "escort": "F",
+        "start": {"F": "L", "W": "L"},
+        "goal": {"F": "L", "W": "L"},
+        "predation": [],
+        "capacity": 1,
+    }
+    with pytest.raises(ValueError, match="must differ"):
+        replay_validator(spec, {0: spec["start"]})
+

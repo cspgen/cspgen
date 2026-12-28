@@ -161,7 +161,8 @@
       "type": "array"
     },
     "horizon": {
-      "description": "Discrete time horizon T >= 1 (steps 0..T).",
+      "description": "Discrete time horizon T in 1..256 (steps 0..T).",
+      "maximum": 256,
       "minimum": 1,
       "title": "Horizon",
       "type": "integer"

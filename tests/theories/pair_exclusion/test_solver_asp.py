@@ -126,3 +126,24 @@ def test_n4_catalog_agreement(catalog_n4):
 def test_solve_asp_boundary_validation(bad_spec):
     with pytest.raises(ValueError):
         solve_asp(bad_spec)
+
+
+def test_solve_asp_rejects_start_equals_goal():
+    spec = {
+        "theory": "pair_exclusion",
+        "objects": ["F", "W"],
+        "escort": "F",
+        "start": {"F": "L", "W": "L"},
+        "goal": {"F": "L", "W": "L"},
+        "predation": [],
+        "capacity": 1,
+    }
+    with pytest.raises(ValueError, match="must differ"):
+        solve_asp(spec)
+
+
+@pytest.mark.parametrize("huge_cap", [2**31 - 1, 2**31, 2**32, 2**32 + 1, 10**12])
+def test_solve_asp_large_capacity_wgc(huge_cap):
+    spec = _spec(["E", "W", "G", "C"], [["W", "G"], ["G", "C"]], capacity=huge_cap)
+    assert solve_asp(spec) == {"sat": True, "L_min": 1, "N_paths": 1}
+

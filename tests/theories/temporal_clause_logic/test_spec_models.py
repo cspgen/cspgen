@@ -818,31 +818,55 @@ def test_certified_unsat_rejects_certificate_linkage_mismatch() -> None:
 
 
 def test_certified_unsat_huge_horizon_stepless_fast() -> None:
-    stepless_scc = [
-        {"var": "a", "step": 500_000_000, "negated": False},
-        {"var": "a", "step": 500_000_000, "negated": True},
-        {"var": "b", "step": 500_000_000, "negated": False},
-        {"var": "b", "step": 500_000_000, "negated": True},
+    from theories.temporal_clause_logic.spec_models import _compute_exact_scc
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+
+    stepless_clauses = [
+        {"type": "assertion", "lit": {"var": "a", "negated": False}},
+        {
+            "type": "implication",
+            "ante": {"var": "a", "negated": False},
+            "cons": {"var": "b", "negated": False},
+        },
+        {
+            "type": "disjunction",
+            "literals": [
+                {"var": "b", "negated": True},
+                {"var": "a", "negated": True},
+            ],
+        },
     ]
-    huge_spec: dict[str, Any] = {
+    bounded_auth = TemporalClauseLogicSpec.model_validate(
+        {
+            "theory": "temporal_clause_logic",
+            "propositions": ["a", "b"],
+            "horizon": MAX_HORIZON,
+            "clauses": stepless_clauses,
+        }
+    )
+
+    t0 = time.monotonic()
+    exact_scc = _compute_exact_scc(bounded_auth.clauses, "a", 500_000_000)
+    elapsed_scc = time.monotonic() - t0
+    assert elapsed_scc < 1.0, f"lazy SCC computation took {elapsed_scc:.3f}s"
+    assert exact_scc == {
+        ("a", 500_000_000, False),
+        ("a", 500_000_000, True),
+        ("b", 500_000_000, False),
+        ("b", 500_000_000, True),
+    }
+
+    stepless_scc = [
+        {"var": "a", "step": MAX_HORIZON, "negated": False},
+        {"var": "a", "step": MAX_HORIZON, "negated": True},
+        {"var": "b", "step": MAX_HORIZON, "negated": False},
+        {"var": "b", "step": MAX_HORIZON, "negated": True},
+    ]
+    bounded_cert: dict[str, Any] = {
         "theory": "temporal_clause_logic",
         "propositions": ["a", "b"],
-        "horizon": 10**9,
-        "clauses": [
-            {"type": "assertion", "lit": {"var": "a", "negated": False}},
-            {
-                "type": "implication",
-                "ante": {"var": "a", "negated": False},
-                "cons": {"var": "b", "negated": False},
-            },
-            {
-                "type": "disjunction",
-                "literals": [
-                    {"var": "b", "negated": True},
-                    {"var": "a", "negated": True},
-                ],
-            },
-        ],
+        "horizon": MAX_HORIZON,
+        "clauses": stepless_clauses,
         "Model": None,
         "true_count": None,
         "sat": False,
@@ -850,24 +874,39 @@ def test_certified_unsat_huge_horizon_stepless_fast() -> None:
         "twin_path": None,
         "uniqueness_by": None,
         "contradiction_var": "a",
-        "contradiction_step": 500_000_000,
+        "contradiction_step": MAX_HORIZON,
         "contradiction_scc": stepless_scc,
         "unsat_reason": "contradiction",
         "sat_certificate": None,
         "unsat_certificate": {
             "type": "contradiction",
             "var": "a",
-            "step": 500_000_000,
+            "step": MAX_HORIZON,
             "scc": stepless_scc,
-            "proof": "stepless contradiction at step 500000000",
+            "proof": f"stepless contradiction at step {MAX_HORIZON}",
         },
         "n": 2,
         "solver_agreement": "NetworkX",
     }
-    t0 = time.monotonic()
-    CertifiedTemporalClauseLogicSpec.model_validate(huge_spec)
-    elapsed = time.monotonic() - t0
-    assert elapsed < 1.0, f"lazy SCC validation took {elapsed:.3f}s on horizon=10**9"
+    t1 = time.monotonic()
+    CertifiedTemporalClauseLogicSpec.model_validate(bounded_cert)
+    elapsed_cert = time.monotonic() - t1
+    assert elapsed_cert < 1.0, f"bounded certified validation took {elapsed_cert:.3f}s"
+
+    for bad_horizon in (MAX_HORIZON + 1, 10**9):
+        with pytest.raises(ValidationError):
+            TemporalClauseLogicSpec.model_validate(
+                {
+                    "theory": "temporal_clause_logic",
+                    "propositions": ["a", "b"],
+                    "horizon": bad_horizon,
+                    "clauses": stepless_clauses,
+                }
+            )
+        with pytest.raises(ValidationError):
+            CertifiedTemporalClauseLogicSpec.model_validate(
+                {**bounded_cert, "horizon": bad_horizon}
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1024,3 +1063,100 @@ def test_macro_dag_legacy_t32_units_remain_valid() -> None:
                 TemporalClauseLogicSpec.model_validate(unit_spec)
                 checked += 1
     assert checked >= 2
+
+
+def test_horizon_bounds_across_models_dedup_unsat_grading_and_prose() -> None:
+    from prose.prose_params import ProseParameters
+    from prose.renderers.temporal_clause_logic import render
+    from theories.dedup import (
+        _canonicalize_temporal_clause,
+        _wl_temporal_clause_logic,
+        canonicalize_spec,
+        fingerprint_spec,
+    )
+    from theories.macro_dag_certified import CertifiedMacroDAGSpec
+    from theories.temporal_clause_logic.valid_state import MAX_HORIZON
+    from theories.unsat_grading import (
+        _build_temporal_implication_edges,
+        _extract_temporal_clause_logic_cert,
+        verify_unsat_certificate,
+    )
+
+    repro_base: dict[str, Any] = {
+        "theory": "temporal_clause_logic",
+        "propositions": ["p"],
+        "clauses": [{"type": "assertion", "lit": {"var": "p", "negated": False}}],
+    }
+
+    with pytest.raises(ValidationError, match="MAX_HORIZON"):
+        TemporalClauseLogicSatCertificate.model_validate(
+            {
+                "type": "truth_assignment",
+                "assignment": {"p": [True] * (MAX_HORIZON + 2)},
+            }
+        )
+
+    sat_record = {
+        "Model": {"p": [True] * (MAX_HORIZON + 1)},
+        "true_count": MAX_HORIZON + 1,
+        "uniqueness_by": "generator_admission",
+        "contradiction_var": None,
+        "contradiction_step": None,
+        "contradiction_scc": None,
+        "unsat_reason": None,
+        "sat_certificate": {
+            "type": "truth_assignment",
+            "assignment": {"p": [True] * (MAX_HORIZON + 1)},
+        },
+        "unsat_certificate": None,
+    }
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, True):
+        macro_doc = {
+            "format": "macro_dag",
+            "sat": True,
+            "edges": [],
+            "unit_specs": {"u1:T3.2": {**repro_base, "horizon": bad_horizon}},
+            "formal_records": {"u1:T3.2": sat_record},
+        }
+        with pytest.raises(ValidationError, match="horizon"):
+            CertifiedMacroDAGSpec.model_validate(macro_doc)
+
+    params = ProseParameters(distribution_level=0)
+    dummy_cert = {
+        "contradiction_var": "p",
+        "step": 0,
+        "path_to_neg": [],
+        "path_to_pos": [],
+    }
+    dummy_oracle = {"var": "p", "step": 0}
+    for bad_horizon in (MAX_HORIZON + 1, 10**6, 10**12, True):
+        bad_spec = {**repro_base, "horizon": bad_horizon}
+        t0 = time.perf_counter()
+        with pytest.raises(ValueError, match="horizon"):
+            canonicalize_spec(bad_spec)
+        with pytest.raises(ValueError, match="horizon"):
+            fingerprint_spec(bad_spec)
+        with pytest.raises(ValueError, match="horizon"):
+            _canonicalize_temporal_clause(repro_base["clauses"][0], bad_horizon)
+        with pytest.raises(ValueError, match="horizon"):
+            _wl_temporal_clause_logic(
+                {"propositions": ["p"], "horizon": bad_horizon, "clauses": []}
+            )
+        with pytest.raises(ValueError, match="horizon"):
+            verify_unsat_certificate("temporal_clause_logic", bad_spec, dummy_cert)
+        with pytest.raises(ValueError, match="horizon"):
+            _extract_temporal_clause_logic_cert(bad_spec, dummy_oracle)
+        with pytest.raises(ValueError, match="horizon"):
+            _build_temporal_implication_edges(repro_base["clauses"], bad_horizon)
+        with pytest.raises(ValueError, match="horizon"):
+            render(bad_spec, params, {"p": "p"})
+        assert time.perf_counter() - t0 < 0.5
+
+    max_spec = {**repro_base, "horizon": MAX_HORIZON}
+    TemporalClauseLogicSpec.model_validate(max_spec)
+    canon = canonicalize_spec(max_spec)
+    assert canon["horizon"] == MAX_HORIZON
+    assert fingerprint_spec(max_spec).exact_hash
+    rendered = render(max_spec, params, {"p": "p"})
+    assert str(MAX_HORIZON) in rendered
+

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import networkx as nx
 
-from theories.temporal_clause_logic.valid_state import validate_semantics
+from theories.temporal_clause_logic.valid_state import MAX_HORIZON, validate_semantics
 
 _REQUIRED_KEYS = ("propositions", "clauses", "horizon", "sat")
 _LITERAL_REQUIRED_KEYS = frozenset({"var", "negated"})
@@ -470,8 +470,8 @@ def verify_candidate(spec: dict) -> tuple[bool, str]:
         return False, f"'sat' must be a bool, got {sat!r}"
 
     horizon = spec["horizon"]
-    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
-        return False, "'horizon' must be an int >= 1 (bool excluded)"
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > MAX_HORIZON:
+        return False, f"'horizon' must be an int in 1..{MAX_HORIZON} (bool excluded)"
 
     propositions = spec["propositions"]
     if not isinstance(propositions, list) or len(propositions) == 0:

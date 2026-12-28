@@ -20,6 +20,9 @@ import networkx as nx
 from cspgen._paths import data_root
 from theories.base import load_theory
 from theories.macro_dag import _port_from_slug, _unit_id_from_slug
+from theories.temporal_clause_logic.valid_state import (
+    MAX_HORIZON as MAX_TEMPORAL_HORIZON,
+)
 
 _MACRO_DAG_FORMATS = ("macro_dag", "macro_dag_v1")
 
@@ -106,11 +109,27 @@ def _canonicalize_binary_clause(
     return tuple(sorted(lits))
 
 
+def _validate_temporal_horizon(horizon: object, context: str) -> int:
+    """Validate that a temporal horizon is a non-bool int in 1..MAX_TEMPORAL_HORIZON."""
+    if (
+        isinstance(horizon, bool)
+        or not isinstance(horizon, int)
+        or horizon < 1
+        or horizon > MAX_TEMPORAL_HORIZON
+    ):
+        raise ValueError(
+            f"{context}: 'horizon' must be an int in 1..{MAX_TEMPORAL_HORIZON} "
+            f"(bool excluded), got {horizon!r}"
+        )
+    return horizon
+
+
 def _canonicalize_temporal_clause(
     clause: dict[str, Any] | list[Any],
     horizon: int,
 ) -> list[tuple[tuple[str, int, bool], ...]]:
     """Expand and convert a temporal_clause_logic clause into canonical 2-CNF tuples."""
+    horizon = _validate_temporal_horizon(horizon, "_canonicalize_temporal_clause")
     if isinstance(clause, list):
         return [
             tuple(sorted({(str(item[0]), int(item[1]), bool(item[2])) for item in clause}))
@@ -225,7 +244,9 @@ def _canon_binary_clause_logic(spec: dict[str, Any]) -> dict[str, Any]:
 
 def _canon_temporal_clause_logic(spec: dict[str, Any]) -> dict[str, Any]:
     propositions = sorted(str(p) for p in spec["propositions"])
-    horizon = int(spec["horizon"])
+    horizon = _validate_temporal_horizon(
+        spec["horizon"], "_canon_temporal_clause_logic"
+    )
     clause_set: set[tuple[tuple[str, int, bool], ...]] = set()
     for clause in spec["clauses"]:
         for expanded in _canonicalize_temporal_clause(clause, horizon):
@@ -488,7 +509,9 @@ def _wl_temporal_clause_logic(
     canon: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     propositions: list[str] = canon["propositions"]
-    horizon: int = canon["horizon"]
+    horizon = _validate_temporal_horizon(
+        canon["horizon"], "_wl_temporal_clause_logic"
+    )
     clauses: list[list[list[Any]]] = canon["clauses"]
     G = nx.Graph()
     for p in propositions:
