@@ -199,14 +199,17 @@ For MacroDAG records:
 
 | Field | Scope | Sensitivity |
 |---|---|---|
-| `dedup_hash` | Isomorphism-invariant WL graph/factor-graph hash | **Includes** scalar bound (`k`, `budget`, `capacity`, `deadline`, `workers`) and MacroDAG edge `scale`/`offset`/`causal_primitive` |
+| `dedup_hash` | Isomorphism-invariant WL graph/factor-graph hash | **Includes** scalar bound (`k`, `budget`, `capacity`, `deadline`, `workers`) and MacroDAG edge `scale`/`offset`/`causal_primitive`/`from_record_key` |
 | `structure_hash` | Isomorphism-invariant WL graph/factor-graph hash | **Excludes** scalar bound (matches `dedup_hash` on structural theories) |
 | `exact_hash` | Canonicalized JSON SHA-256 | Normalized problem-defining fields (strips solver outputs, certificates, `sat`, `twin_path`, `name`, `semantics`) |
 | `unit_hashes` | Per-unit `dedup_hash` map | `{}` for single theories; `{unit_id: unit_fp.dedup_hash}` for MacroDAGs |
 
 **Theory-specific canonicalization details:**
-- Directed theories (`step_precedence`, `critical_path_scheduling`, `parallel_workflow_cover`) and MacroDAGs are hashed via an undirected incidence encoding (`_directed_incidence_wl`) with explicit `src`/`dst` edge roles so reversing any edge changes the hash while relabeling nodes preserves it.
+- All 8 single-theory canonicalizers deduplicate and sort vertex/entity/object/proposition lists via `_sorted_unique_strings()` so duplicate entries cannot evade canonical matching (and `MacroDAG` units inherit this via `canonicalize_spec()`).
+- Component-decomposed Weisfeiler-Lehman hashing (`_enriched_component_wl_signature`) enriches every node with graph invariants: connected-component size/edge count/bipartiteness, self-loop flag, exact shortest simple cycle length through the node, shortest-path distance-multiplicity profile, and (for non-edge-attributed graphs) open-neighborhood ego-graph signatures.
+- Directed theories (`step_precedence`, `critical_path_scheduling`, `parallel_workflow_cover`) and MacroDAGs are hashed via an undirected incidence encoding (`_directed_incidence_wl`) with explicit `src`/`dst`/`self` edge roles plus directed SCC size, shortest directed cycle, out/in edge-label multisets, and forward/backward BFS distance-multiplicity profiles so reversing any edge changes the hash while relabeling nodes preserves it.
 - Clause theories (`binary_clause_logic`, `temporal_clause_logic`) normalize `assertion`, `disjunction`, and `implication` clauses into canonical 2-CNF literal sets over a variable-literal-clause factor graph (expanding stepless temporal literals across `range(horizon + 1)`).
+- On hash-bucket hits, `specs_are_isomorphic()` and `DedupIndex` (`find_held_out_matches()`, `is_held_out()`, `is_duplicate()`, `register()`, `register_pair()`) verify exact `nx.is_isomorphic` equivalence (including `MultiDiGraph` unit/supergraph checks for MacroDAGs) so non-isomorphic hash collisions are never falsely rejected.
 - `canonicalize_spec()` is idempotent across all 8 single theories and MacroDAGs.
 
 ### Held-Out Pools Indexed by `DedupIndex.from_repo_held_out()`
@@ -219,9 +222,9 @@ For MacroDAG records:
 > `catalogs/pair_exclusion/annotated_n*.json` is **intentionally excluded** from `from_repo_held_out()`. Those files are exhaustive graph enumerations for small `n <= 10`, not held-out evaluation benchmarks; indexing them would block valid small-graph training draws.
 
 `DedupIndex.register_pair(sat_spec, unsat_spec)` checks both twins atomically before mutating batch state:
-- Any match on `dedup_hash`, `exact_hash`, or held-out `structure_hash` rejects the pair without adding either twin to `seen_*`.
-- Shifting only the scalar bound (`k + 1`, `budget + 1`, etc.) on a held-out graph is still rejected via `held_out_structure_hashes`.
-- Pairs where `sat_fp.dedup_hash == unsat_fp.dedup_hash` are rejected.
+- Any exact-isomorphism-verified match on `dedup_hash`, `exact_hash`, or held-out `structure_hash` rejects the pair without adding either twin to `seen_*`.
+- Shifting only the scalar bound (`k + 1`, `budget + 1`, etc.) on a held-out graph is still rejected via `held_out_structure_hashes` (verified with `check_bound=False`).
+- Pairs where `sat_fp` and `unsat_fp` collide and are isomorphic (`check_bound=True`) are rejected.
 
 ---
 
@@ -340,9 +343,9 @@ To verify generated specs directly with the Core Suite verifiers and Gate 4 clif
 
 **Checks performed:**
 - **Integrity:** Pure-ASCII UTF-8 bytes, `manifest.json` required keys and aggregate counts, per-shard SHA-256 and record counts, `shard["split"]` polarity matching, unlisted `shard_*.json(l)` detection (`unlisted_shard_file` warning), per-format record schema validation, and pure-ASCII prose/prompt/message text.
-- **Leakage & Deduplication:** Fresh `fingerprint_spec()` verification against stored hashes (`hash_mismatch`), held-out leakage checks via `DedupIndex.from_repo_held_out()` (`held_out_leak` with source provenance), and intra-dataset duplicate checks (`intra_dataset_duplicate`). For `sft_chat` records without `spec`, audits stored `metadata` hashes.
+- **Leakage & Deduplication:** Fresh `canonicalize_spec()` + `fingerprint_spec()` verification against stored hashes (`hash_mismatch`), held-out leakage checks via `DedupIndex.from_repo_held_out()` and `find_held_out_matches()` (`held_out_leak` with exact-isomorphism bucket-hit verification and source provenance), and intra-dataset duplicate checks verified via `specs_are_isomorphic()` (`intra_dataset_duplicate`). For `sft_chat` records without `spec`, audits stored `metadata` hashes.
 - **Telemetry & Gate 4 Cliffs:** SAT/UNSAT balance (`sat_unsat_imbalance` warning when imbalanced), slice distributions (`kind`, `theory`, `motif`, `level`, `theme`, `bridge_mode`), `slack`/`deficit` histograms, prose char/word percentiles, and Gate 4 cliff margins across all scalar-bounded single-theory and MacroDAG units (`gate4_cliff_violation`).
-- **Oracle Verification (`--verify-oracles`):** Re-verifies every `spec` via `THEORY_REGISTRY` or `_check_macro_dag_spec(..., allow_unpaired=True)` and grades every present `oracle_response` via `verifiers.rlvr_reward.score_completion(..., require_unsat_cert=...)`. Missing `oracle_response` records increment `oracles_skipped`. Raw/RLVR records with missing scoring metadata still emit an `oracle_response_missing` warning, while SFT chat records intentionally omit it and do not warn.
+- **Oracle & Prompt-Integrity Verification (`--verify-oracles`):** Re-verifies every `spec` via `THEORY_REGISTRY` or `_check_macro_dag_spec(..., allow_unpaired=True)`, deterministically re-renders `L0`-`L2` prompts from `spec`/metadata (without trusting stored `prose`, `name_map`, `unit_name_maps`, `unit_order`, or `unit_theories`), validates exact turn counts/keys/roles/system prompts/instruction prefixes for `rlvr`, `raw` (requiring `prompt`/`prompt_style`/`require_unsat_cert` when `manifest["include_rlvr_fields"]` is `true` or `oracle_response` is present), `sft_chat` (including strict line-by-line validation of MacroDAG witness, `unsat_certificate`, and `bridge_values` schema sections plus `level`, `bridge_mode`, and single-theory checks), and `L3` records (plus `unit_order`/`unit_theories` against `spec` and manifest-level `mode`/`export_format`/`levels`/`prompt_style`/`require_unsat_cert`/`include_rlvr_fields` validation), and grades every present `oracle_response` via `verifiers.rlvr_reward.score_completion(..., require_unsat_cert=..., alcuin_deadlock_cert=...)`. Prompt mismatches emit `prompt_integrity_mismatch` as a `"warning"` when non-strict and as an `"error"` (failing `oracle_verification["passed"]` and overall `ok`) under `--verify-oracles --strict`; clean `sft_chat` and `L3` records count in `prompts_skipped` with zero findings. Missing `oracle_response` records increment `oracles_skipped`. Raw/RLVR records with missing scoring metadata still emit an `oracle_response_missing` warning, while SFT chat records intentionally omit it and do not warn.
 
 **Exit semantics:** Exits `0` iff `ok` is `True` (zero `"error"` findings, and zero `"warning"` findings under `--strict`), else exits `1` (printing pure-ASCII JSON to stdout when `--json` is passed).
 

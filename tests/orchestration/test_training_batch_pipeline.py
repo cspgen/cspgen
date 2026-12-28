@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+import theories.dedup as dedup_module
 from prose.macro_dag_render import render_macro_dag
 from prose.prose_params import L0_PRESET, L1_PRESET, L2_PRESET
 from scripts.training.build_curriculum_dataset import (
@@ -20,7 +21,12 @@ from scripts.training.build_curriculum_dataset import (
     STRUCTURAL_THEORIES,
     build_curriculum_dataset,
 )
-from theories.dedup import DedupIndex, canonicalize_spec, fingerprint_spec
+from theories.dedup import (
+    DedupIndex,
+    canonicalize_spec,
+    fingerprint_spec,
+    specs_are_isomorphic,
+)
 from theories.macro_dag import _port_from_slug, _unit_id_from_slug
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1080,3 +1086,683 @@ def test_canonicalize_idempotent_and_macro_dag_none_edge_fields() -> None:
     dag_with_none["edges"][0]["causal_primitive"] = None
     dag_with_none["edges"][0]["from_record_key"] = None
     assert fingerprint_spec(dag_with_none) == fingerprint_spec(dag_omitted)
+
+
+# ---------------------------------------------------------------------------
+# 6. Issue #58 Dedup Enrichment, Exact Isomorphism & Duplicate Entity Tests
+# ---------------------------------------------------------------------------
+
+
+def _graph_to_theory_spec(
+    theory: str,
+    nodes: list[str],
+    edges: list[tuple[str, str]],
+) -> dict[str, Any]:
+    if theory == "bipartite_vertex_cover":
+        return {
+            "theory": theory,
+            "vertices": list(nodes),
+            "edges": [[u, v] for u, v in edges],
+            "k": 2,
+        }
+    if theory == "weighted_exclusion":
+        return {
+            "theory": theory,
+            "entities": list(nodes),
+            "weights": {u: 1 for u in nodes},
+            "conflicts": [[u, v] for u, v in edges],
+            "budget": 2.0,
+        }
+    if theory == "pair_exclusion":
+        all_objects = ["escort", *nodes]
+        return {
+            "theory": theory,
+            "objects": all_objects,
+            "escort": "escort",
+            "start": {obj: "L" for obj in all_objects},
+            "goal": {obj: "R" for obj in all_objects},
+            "predation": [[u, v] for u, v in edges],
+            "capacity": 2,
+        }
+    if theory == "critical_path_scheduling":
+        return {
+            "theory": theory,
+            "entities": list(nodes),
+            "durations": {u: 1 for u in nodes},
+            "dependencies": [[u, v] for u, v in edges],
+            "deadline": 3,
+        }
+    if theory == "parallel_workflow_cover":
+        return {
+            "theory": theory,
+            "entities": list(nodes),
+            "dependencies": [[u, v] for u, v in edges],
+            "workers": 2,
+        }
+    if theory == "step_precedence":
+        return {
+            "theory": theory,
+            "entities": list(nodes),
+            "dependencies": [[u, v] for u, v in edges],
+        }
+    raise ValueError(f"Unsupported graph theory: {theory!r}")
+
+
+def _cycle_six_and_two_triangles() -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
+    nodes = [f"v{i}" for i in range(6)]
+    cycle_six = [
+        ("v0", "v1"),
+        ("v1", "v2"),
+        ("v2", "v3"),
+        ("v3", "v4"),
+        ("v4", "v5"),
+        ("v5", "v0"),
+    ]
+    two_triangles = [
+        ("v0", "v1"),
+        ("v1", "v2"),
+        ("v2", "v0"),
+        ("v3", "v4"),
+        ("v4", "v5"),
+        ("v5", "v3"),
+    ]
+    return nodes, cycle_six, two_triangles
+
+
+def _cube_and_wagner_edges() -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
+    nodes = [f"n{i}" for i in range(8)]
+    cube_edges: list[tuple[str, str]] = []
+    for i in range(8):
+        for bit in (1, 2, 4):
+            j = i ^ bit
+            if i < j:
+                cube_edges.append((f"n{i}", f"n{j}"))
+    wagner_edges = [(f"n{i}", f"n{(i + 1) % 8}") for i in range(8)]
+    wagner_edges.extend((f"n{i}", f"n{i + 4}") for i in range(4))
+    return nodes, cube_edges, wagner_edges
+
+
+def _rook_and_shrikhande_edges() -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
+    nodes = [f"p_{r}_{c}" for r in range(4) for c in range(4)]
+    rook_set: set[tuple[str, str]] = set()
+    shrikhande_set: set[tuple[str, str]] = set()
+    shrikhande_gens = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1))
+    for r in range(4):
+        for c in range(4):
+            src = f"p_{r}_{c}"
+            for k in range(4):
+                if k != c:
+                    dst = f"p_{r}_{k}"
+                    rook_set.add((src, dst) if src < dst else (dst, src))
+                if k != r:
+                    dst = f"p_{k}_{c}"
+                    rook_set.add((src, dst) if src < dst else (dst, src))
+            for dr, dc in shrikhande_gens:
+                dst = f"p_{(r + dr) % 4}_{(c + dc) % 4}"
+                shrikhande_set.add((src, dst) if src < dst else (dst, src))
+    return nodes, sorted(rook_set), sorted(shrikhande_set)
+
+
+@pytest.mark.parametrize(
+    "theory",
+    [
+        "bipartite_vertex_cover",
+        "weighted_exclusion",
+        "pair_exclusion",
+        "step_precedence",
+        "parallel_workflow_cover",
+        "critical_path_scheduling",
+    ],
+)
+def test_dedup_distinguishes_cycle_six_and_two_triangles(theory: str) -> None:
+    nodes, cycle_six, two_triangles = _cycle_six_and_two_triangles()
+    spec_cycle = _graph_to_theory_spec(theory, nodes, cycle_six)
+    spec_tris = _graph_to_theory_spec(theory, nodes, two_triangles)
+
+    fp_cycle = fingerprint_spec(spec_cycle)
+    fp_tris = fingerprint_spec(spec_tris)
+    assert fp_cycle.structure_hash != fp_tris.structure_hash
+    assert fp_cycle.dedup_hash != fp_tris.dedup_hash
+    assert specs_are_isomorphic(spec_cycle, spec_tris, check_bound=False) is False
+
+    iso_cycle = _relabel_single_theory_spec(spec_cycle, "_relab")
+    assert fingerprint_spec(iso_cycle).dedup_hash == fp_cycle.dedup_hash
+    assert specs_are_isomorphic(spec_cycle, iso_cycle, check_bound=True) is True
+
+    index = DedupIndex()
+    accepted_first, _ = index.register(spec_cycle)
+    assert accepted_first is True
+    assert index.is_duplicate(spec_tris, check_held_out_structure=False) is False
+    accepted_second, _ = index.register(spec_tris)
+    assert accepted_second is True
+    assert index.seen_count == 2
+
+
+@pytest.mark.parametrize(
+    "theory",
+    [
+        "bipartite_vertex_cover",
+        "weighted_exclusion",
+        "pair_exclusion",
+    ],
+)
+def test_dedup_distinguishes_cube_and_wagner_graphs(theory: str) -> None:
+    nodes, cube_edges, wagner_edges = _cube_and_wagner_edges()
+    spec_cube = _graph_to_theory_spec(theory, nodes, cube_edges)
+    spec_wagner = _graph_to_theory_spec(theory, nodes, wagner_edges)
+
+    fp_cube = fingerprint_spec(spec_cube)
+    fp_wagner = fingerprint_spec(spec_wagner)
+    assert fp_cube.structure_hash != fp_wagner.structure_hash
+    assert fp_cube.dedup_hash != fp_wagner.dedup_hash
+    assert specs_are_isomorphic(spec_cube, spec_wagner, check_bound=False) is False
+
+    index = DedupIndex()
+    assert index.register(spec_cube)[0] is True
+    assert index.register(spec_wagner)[0] is True
+
+
+def test_dedup_distinguishes_rook_and_shrikhande_strongly_regular_graphs() -> None:
+    nodes, rook_edges, shrikhande_edges = _rook_and_shrikhande_edges()
+    spec_rook = _graph_to_theory_spec("bipartite_vertex_cover", nodes, rook_edges)
+    spec_shrikhande = _graph_to_theory_spec(
+        "bipartite_vertex_cover", nodes, shrikhande_edges
+    )
+
+    fp_rook = fingerprint_spec(spec_rook)
+    fp_shrikhande = fingerprint_spec(spec_shrikhande)
+    assert fp_rook.structure_hash != fp_shrikhande.structure_hash
+    assert fp_rook.dedup_hash != fp_shrikhande.dedup_hash
+    assert specs_are_isomorphic(spec_rook, spec_shrikhande, check_bound=False) is False
+
+    iso_rook = _relabel_bipartite_vertex_cover(spec_rook, "_r")
+    iso_shrikhande = _relabel_bipartite_vertex_cover(spec_shrikhande, "_s")
+    assert fingerprint_spec(iso_rook).dedup_hash == fp_rook.dedup_hash
+    assert fingerprint_spec(iso_shrikhande).dedup_hash == fp_shrikhande.dedup_hash
+
+    index = DedupIndex()
+    assert index.register(spec_rook)[0] is True
+    assert index.register(spec_shrikhande)[0] is True
+    assert index.seen_count == 2
+
+
+def test_dedup_index_forced_hash_bucket_collision_uses_exact_isomorphism(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nodes, cycle_six, two_triangles = _cycle_six_and_two_triangles()
+    spec_cycle = _graph_to_theory_spec("bipartite_vertex_cover", nodes, cycle_six)
+    spec_tris = _graph_to_theory_spec("bipartite_vertex_cover", nodes, two_triangles)
+    spec_cycle_iso = _relabel_bipartite_vertex_cover(spec_cycle, "_iso")
+    spec_cycle_shifted = {**spec_cycle, "k": 3}
+    spec_tris_shifted = {**spec_tris, "k": 3}
+
+    monkeypatch.setattr(dedup_module, "_sha256_json", lambda _payload: "a" * 64)
+
+    # register() accepts non-isomorphic collider, rejects isomorphic relabeling.
+    seen_index = DedupIndex()
+    assert seen_index.register(spec_cycle)[0] is True
+    assert seen_index.register(spec_tris)[0] is True
+    assert seen_index.seen_count == 2
+    assert seen_index.register(spec_cycle_iso)[0] is False
+    assert seen_index.seen_count == 2
+
+    # is_held_out() / find_held_out_matches() disambiguate colliding buckets.
+    held_index = DedupIndex()
+    held_index.add_held_out(spec_cycle, source="held_cycle")
+    assert held_index.is_held_out(spec_tris, check_structure=True) is False
+    assert held_index.is_held_out(spec_tris, check_structure=False) is False
+    assert held_index.find_held_out_matches(spec_tris, check_structure=True) == ([], [])
+
+    assert held_index.is_held_out(spec_cycle_iso, check_structure=False) is True
+    matched_iso, sources_iso = held_index.find_held_out_matches(
+        spec_cycle_iso, check_structure=True
+    )
+    assert "dedup_hash" in matched_iso
+    assert sources_iso == ["held_cycle"]
+
+    assert held_index.is_held_out(spec_cycle_shifted, check_structure=False) is False
+    assert held_index.is_held_out(spec_cycle_shifted, check_structure=True) is True
+    matched_shift, sources_shift = held_index.find_held_out_matches(
+        spec_cycle_shifted, check_structure=True
+    )
+    assert "structure_hash" in matched_shift
+    assert "dedup_hash" not in matched_shift
+    assert sources_shift == ["held_cycle"]
+
+    # Held-out bucket containing two colliding non-isomorphic specs returns exact source.
+    held_index.add_held_out(spec_tris, source="held_tris")
+    assert held_index.held_out_count == 2
+    _, tris_sources = held_index.find_held_out_matches(spec_tris, check_structure=True)
+    assert tris_sources == ["held_tris"]
+
+    # register_pair() accepts non-isomorphic pair despite identical hashes, rejects isomorphic pair.
+    pair_index = DedupIndex()
+    assert pair_index.register_pair(spec_cycle, spec_tris)[0] is True
+    assert pair_index.seen_count == 2
+    assert pair_index.register_pair(spec_cycle_shifted, spec_tris_shifted)[0] is True
+    assert pair_index.seen_count == 4
+    assert pair_index.register_pair(spec_cycle_iso, {**spec_cycle, "k": 2})[0] is False
+    assert pair_index.seen_count == 4
+
+
+def test_dedup_macro_dag_bucket_hit_exact_isomorphism(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nodes, cycle_six, two_triangles = _cycle_six_and_two_triangles()
+    unit_cycle = _graph_to_theory_spec("bipartite_vertex_cover", nodes, cycle_six)
+    unit_tris = _graph_to_theory_spec("bipartite_vertex_cover", nodes, two_triangles)
+    sink_base = {
+        "theory": "parallel_workflow_cover",
+        "entities": ["t0", "t1", "t2"],
+        "dependencies": [["t0", "t1"]],
+        "workers": 2,
+    }
+    base_edges = [
+        {
+            "from": "u1:T1.1.out",
+            "to": "u2:T2.2b.in",
+            "scale": 1,
+            "offset": 0,
+            "causal_primitive": "limit_transfer",
+            "from_record_key": "k",
+        },
+        {
+            "from": "u1:T1.1.out",
+            "to": "u2:T2.2b.in",
+            "scale": 2,
+            "offset": 1,
+            "causal_primitive": "scaled_transfer",
+            "from_record_key": "k",
+        },
+    ]
+    dag_cycle: dict[str, Any] = {
+        "format": "macro_dag",
+        "unit_specs": {"u1:T1.1": unit_cycle, "u2:T2.2b": sink_base},
+        "edges": base_edges,
+    }
+    dag_tris = {
+        "format": "macro_dag",
+        "unit_specs": {"u1:T1.1": unit_tris, "u2:T2.2b": sink_base},
+        "edges": copy.deepcopy(base_edges),
+    }
+    dag_rewired = copy.deepcopy(dag_cycle)
+    dag_rewired["edges"][1]["offset"] = 3
+    dag_cycle_iso = _relabel_macro_dag(
+        dag_cycle,
+        {"u1:T1.1": "alpha:T1.1", "u2:T2.2b": "beta:T2.2b"},
+        "_m",
+    )
+
+    assert specs_are_isomorphic(dag_cycle, dag_cycle_iso, check_bound=True) is True
+    assert specs_are_isomorphic(dag_cycle, dag_tris, check_bound=False) is False
+    assert specs_are_isomorphic(dag_cycle, dag_rewired, check_bound=False) is False
+
+    monkeypatch.setattr(dedup_module, "_sha256_json", lambda _payload: "b" * 64)
+    index = DedupIndex()
+    assert index.register(dag_cycle)[0] is True
+    assert index.register(dag_tris)[0] is True
+    assert index.register(dag_rewired)[0] is True
+    assert index.seen_count == 3
+    assert index.register(dag_cycle_iso)[0] is False
+    assert index.seen_count == 3
+
+
+def test_dedup_canonicalizes_duplicate_entities_across_all_theories_and_macro_dag() -> None:
+    clean_specs: list[tuple[str, dict[str, Any]]] = [
+        (
+            "vertices",
+            {
+                "theory": "bipartite_vertex_cover",
+                "vertices": ["a", "b", "c"],
+                "edges": [["a", "b"]],
+                "k": 1,
+            },
+        ),
+        (
+            "entities",
+            {
+                "theory": "weighted_exclusion",
+                "entities": ["a", "b", "c"],
+                "weights": {"a": 1, "b": 2, "c": 3},
+                "conflicts": [["a", "b"]],
+                "budget": 1.0,
+            },
+        ),
+        (
+            "objects",
+            {
+                "theory": "pair_exclusion",
+                "objects": ["guide", "a", "b"],
+                "escort": "guide",
+                "start": {"guide": "L", "a": "L", "b": "L"},
+                "goal": {"guide": "R", "a": "R", "b": "R"},
+                "predation": [["a", "b"]],
+                "capacity": 1,
+            },
+        ),
+        (
+            "entities",
+            {
+                "theory": "critical_path_scheduling",
+                "entities": ["t0", "t1"],
+                "durations": {"t0": 2, "t1": 3},
+                "dependencies": [["t0", "t1"]],
+                "deadline": 5,
+            },
+        ),
+        (
+            "entities",
+            {
+                "theory": "parallel_workflow_cover",
+                "entities": ["w0", "w1"],
+                "dependencies": [["w0", "w1"]],
+                "workers": 1,
+            },
+        ),
+        (
+            "entities",
+            {
+                "theory": "step_precedence",
+                "entities": ["s0", "s1"],
+                "dependencies": [["s0", "s1"]],
+            },
+        ),
+        (
+            "propositions",
+            {
+                "theory": "binary_clause_logic",
+                "propositions": ["p0", "p1"],
+                "clauses": [{"type": "assertion", "lit": {"var": "p0", "negated": False}}],
+            },
+        ),
+        (
+            "propositions",
+            {
+                "theory": "temporal_clause_logic",
+                "propositions": ["q0", "q1"],
+                "horizon": 1,
+                "clauses": [{"type": "assertion", "lit": {"var": "q0", "negated": False}}],
+            },
+        ),
+    ]
+    for list_key, clean in clean_specs:
+        dup = copy.deepcopy(clean)
+        dup[list_key] = [*dup[list_key], dup[list_key][0], dup[list_key][-1]]
+        assert canonicalize_spec(dup) == canonicalize_spec(clean)
+        assert fingerprint_spec(dup) == fingerprint_spec(clean)
+        index = DedupIndex()
+        index.add_held_out(clean, source=f"held_{clean['theory']}")
+        assert index.is_held_out(dup, check_structure=True) is True
+
+    dag_clean: dict[str, Any] = {
+        "format": "macro_dag",
+        "unit_specs": {
+            "u1:T1.1": clean_specs[0][1],
+            "u2:T2.1": clean_specs[5][1],
+        },
+        "edges": [
+            {
+                "from": "u1:T1.1.out",
+                "to": "u2:T2.1.in",
+                "scale": 1,
+                "offset": 0,
+                "causal_primitive": "link",
+                "from_record_key": "",
+            }
+        ],
+    }
+    dag_dup = copy.deepcopy(dag_clean)
+    dag_dup["unit_specs"]["u1:T1.1"]["vertices"].append("a")
+    dag_dup["unit_specs"]["u2:T2.1"]["entities"].append("s0")
+    assert canonicalize_spec(dag_dup) == canonicalize_spec(dag_clean)
+    assert fingerprint_spec(dag_dup) == fingerprint_spec(dag_clean)
+    dag_index = DedupIndex()
+    dag_index.add_held_out(dag_clean, source="held_dag")
+    assert dag_index.is_held_out(dag_dup, check_structure=True) is True
+
+
+def test_finding6_orphan_supergraph_unit_specs_rejected() -> None:
+    unit_a: dict[str, Any] = {
+        "theory": "bipartite_vertex_cover",
+        "vertices": ["a", "b"],
+        "edges": [["a", "b"]],
+        "k": 1,
+    }
+    dag_orphan: dict[str, Any] = {
+        "format": "macro_dag",
+        "unit_specs": {"u1:T1.1": unit_a},
+        "edges": [],
+        "supergraph_unit_specs": {"orphan:T1.1": copy.deepcopy(unit_a)},
+    }
+    with pytest.raises(ValueError, match="not in unit_specs"):
+        canonicalize_spec(dag_orphan)
+    with pytest.raises(ValueError, match="not in unit_specs"):
+        fingerprint_spec(dag_orphan)
+
+    dag_bad_type: dict[str, Any] = {
+        "format": "macro_dag",
+        "unit_specs": {"u1:T1.1": unit_a},
+        "edges": [],
+        "supergraph_unit_specs": ["not_a_dict"],
+    }
+    with pytest.raises(ValueError, match="supergraph_unit_specs must be a dict"):
+        canonicalize_spec(dag_bad_type)
+
+
+def test_finding8_strict_ints_mixed_types_delimiters_endpoints_and_provenance() -> None:
+    # 1. _canon_int rejects bool, float, str across scalar/duration/edge/step fields
+    for bad_val in (True, 1.0, "1", None):
+        with pytest.raises(ValueError):
+            canonicalize_spec(
+                {
+                    "theory": "bipartite_vertex_cover",
+                    "vertices": ["a", "b"],
+                    "edges": [["a", "b"]],
+                    "k": bad_val,
+                }
+            )
+        with pytest.raises(ValueError):
+            canonicalize_spec(
+                {
+                    "theory": "critical_path_scheduling",
+                    "entities": ["t0", "t1"],
+                    "durations": {"t0": bad_val, "t1": 2},
+                    "dependencies": [["t0", "t1"]],
+                    "deadline": 3,
+                }
+            )
+        with pytest.raises(ValueError):
+            canonicalize_spec(
+                {
+                    "format": "macro_dag",
+                    "unit_specs": {
+                        "u1:T1.1": {
+                            "theory": "bipartite_vertex_cover",
+                            "vertices": ["a", "b"],
+                            "edges": [["a", "b"]],
+                            "k": 1,
+                        }
+                    },
+                    "edges": [
+                        {
+                            "from": "u1:T1.1.out",
+                            "to": "u1:T1.1.in",
+                            "scale": bad_val,
+                            "offset": 0,
+                        }
+                    ],
+                }
+            )
+        with pytest.raises(ValueError):
+            canonicalize_spec(
+                {
+                    "theory": "temporal_clause_logic",
+                    "propositions": ["p"],
+                    "horizon": 1,
+                    "clauses": [{"type": "assertion", "lit": {"var": "p", "step": bad_val, "negated": False}}],
+                }
+            )
+
+    # 2. Mixed int/str entity collision rejected; identical duplicates allowed
+    with pytest.raises(ValueError, match="Mixed-type entity collision"):
+        canonicalize_spec(
+            {
+                "theory": "step_precedence",
+                "entities": [1, "1"],
+                "dependencies": [],
+            }
+        )
+    with pytest.raises(ValueError, match="mixed-type key collision"):
+        canonicalize_spec(
+            {
+                "theory": "weighted_exclusion",
+                "entities": ["1"],
+                "weights": {1: 1, "1": 2},
+                "conflicts": [],
+                "budget": 1.0,
+            }
+        )
+    assert canonicalize_spec(
+        {"theory": "step_precedence", "entities": [1, 1], "dependencies": []}
+    )["entities"] == ["1"]
+
+    # 3. Pipe delimiter inside causal_primitive / from_record_key cannot collide
+    unit_base = {
+        "theory": "bipartite_vertex_cover",
+        "vertices": ["a", "b"],
+        "edges": [["a", "b"]],
+        "k": 1,
+    }
+    dag_pipe_a: dict[str, Any] = {
+        "format": "macro_dag",
+        "unit_specs": {"u1:T1.1": unit_base, "u2:T1.1": unit_base},
+        "edges": [
+            {
+                "from": "u1:T1.1.out",
+                "to": "u2:T1.1.in",
+                "scale": 1,
+                "offset": 0,
+                "causal_primitive": "a|frk:b",
+                "from_record_key": "c",
+            }
+        ],
+    }
+    dag_pipe_b = copy.deepcopy(dag_pipe_a)
+    dag_pipe_b["edges"][0]["causal_primitive"] = "a"
+    dag_pipe_b["edges"][0]["from_record_key"] = "b|c"
+    assert fingerprint_spec(dag_pipe_a).dedup_hash != fingerprint_spec(dag_pipe_b).dedup_hash
+    assert specs_are_isomorphic(dag_pipe_a, dag_pipe_b, check_bound=True) is False
+
+    # 4. Empty-then-real source upgrades bucket provenance
+    index = DedupIndex()
+    index.add_held_out(unit_base, source="")
+    assert index.find_held_out_matches(unit_base)[1] == []
+    index.add_held_out(unit_base, source="real_catalog.json#0")
+    matched, sources = index.find_held_out_matches(unit_base)
+    assert "dedup_hash" in matched
+    assert sources == ["real_catalog.json#0"]
+
+    # 5. Unknown endpoints and escort absent from objects rejected
+    with pytest.raises(ValueError, match="unknown node"):
+        canonicalize_spec(
+            {
+                "theory": "bipartite_vertex_cover",
+                "vertices": ["a", "b"],
+                "edges": [["a", "ghost"]],
+                "k": 1,
+            }
+        )
+    with pytest.raises(ValueError, match="escort"):
+        canonicalize_spec(
+            {
+                "theory": "pair_exclusion",
+                "objects": ["a", "b"],
+                "escort": "missing_escort",
+                "start": {"a": "L", "b": "L"},
+                "goal": {"a": "R", "b": "R"},
+                "predation": [],
+                "capacity": 1,
+            }
+        )
+    with pytest.raises(ValueError, match="unknown proposition"):
+        canonicalize_spec(
+            {
+                "theory": "binary_clause_logic",
+                "propositions": ["p0"],
+                "clauses": [{"type": "assertion", "lit": {"var": "ghost", "negated": False}}],
+            }
+        )
+
+
+def test_round2_dedup_hardening_bare_str_bool_endpoints_and_falsy_edge_fields() -> None:
+    with pytest.raises(ValueError, match="list or tuple"):
+        canonicalize_spec(
+            {
+                "theory": "step_precedence",
+                "entities": "abc",
+                "dependencies": [],
+            }
+        )
+    with pytest.raises(ValueError, match="Boolean endpoint"):
+        canonicalize_spec(
+            {
+                "theory": "bipartite_vertex_cover",
+                "vertices": ["True", "False"],
+                "edges": [[True, False]],
+                "k": 1,
+            }
+        )
+    with pytest.raises(ValueError, match="Boolean endpoint"):
+        canonicalize_spec(
+            {
+                "theory": "step_precedence",
+                "entities": ["True", "False"],
+                "dependencies": [[True, False]],
+            }
+        )
+    with pytest.raises(ValueError, match="escort cannot be bool"):
+        canonicalize_spec(
+            {
+                "theory": "pair_exclusion",
+                "objects": ["True", "a"],
+                "escort": True,
+                "start": {"True": "L", "a": "L"},
+                "goal": {"True": "R", "a": "R"},
+                "predation": [],
+                "capacity": 1,
+            }
+        )
+
+    unit_base = {
+        "theory": "bipartite_vertex_cover",
+        "vertices": ["a", "b"],
+        "edges": [["a", "b"]],
+        "k": 1,
+    }
+    dag_zero: dict[str, Any] = {
+        "format": "macro_dag",
+        "unit_specs": {"u1:T1.1": unit_base, "u2:T1.1": unit_base},
+        "edges": [
+            {
+                "from": "u1:T1.1.out",
+                "to": "u2:T1.1.in",
+                "scale": 1,
+                "offset": 0,
+                "causal_primitive": 0,
+                "from_record_key": False,
+            }
+        ],
+    }
+    dag_none = copy.deepcopy(dag_zero)
+    dag_none["edges"][0]["causal_primitive"] = None
+    dag_none["edges"][0]["from_record_key"] = None
+    canon_zero = canonicalize_spec(dag_zero)
+    canon_none = canonicalize_spec(dag_none)
+    assert canon_zero["edges"][0]["causal_primitive"] == "0"
+    assert canon_zero["edges"][0]["from_record_key"] == "False"
+    assert canon_none["edges"][0]["causal_primitive"] == ""
+    assert canon_none["edges"][0]["from_record_key"] == ""
+    assert fingerprint_spec(dag_zero).dedup_hash != fingerprint_spec(dag_none).dedup_hash
+
+
+
