@@ -885,12 +885,12 @@ STAGES: list[dict[str, Any]] = [
                 "verify_oracles": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Re-verify every spec and score every present oracle_response.",
+                    "description": "Re-verify every spec, deterministically verify L0-L2 prompts (and L3/sft_chat framing), and score every present oracle_response.",
                 },
                 "strict": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Fail on warnings (unlisted shard files, SAT/UNSAT imbalance, missing oracle responses).",
+                    "description": "Fail on warnings (unlisted shard files, SAT/UNSAT imbalance, missing oracle responses, prompt_integrity_mismatch).",
                 },
                 "json": {
                     "type": "boolean",
@@ -921,6 +921,7 @@ STAGES: list[dict[str, Any]] = [
         },
         "notes": [
             "Supports raw, rlvr, and sft_chat training batch directories (including separate_shards) as well as loose spec/catalog files.",
+            "Under --verify-oracles, deterministically re-renders L0-L2 prompts from spec/metadata and checks exact turn/role/system/header framing for L3 and sft_chat; prompt_integrity_mismatch is a warning by default and a hard error under --verify-oracles --strict.",
             "Exits 0 iff ok is True (zero error findings, and zero warning findings when --strict is set), else exits 1.",
         ],
         "examples": [
