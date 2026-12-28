@@ -27,6 +27,18 @@ logger = logging.getLogger(__name__)
 _BIPARTITE_VERTEX_COVER_THEORY = BipartiteVertexCoverTheory()
 
 
+def _validate_optional_metadata(spec: dict, n_vertices: int) -> None:
+    """Validate optional 'n' and 'sat' metadata fields."""
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            raise ValueError(f"metadata 'n' must be an integer (bool excluded), got {n_val!r}")
+        if n_val != n_vertices:
+            raise ValueError(f"metadata 'n' ({n_val}) does not match len(vertices) ({n_vertices})")
+    if "sat" in spec and not isinstance(spec["sat"], bool):
+        raise ValueError(f"'sat' must be a bool, got {spec['sat']!r}")
+
+
 def _validate_spec(spec: dict) -> None:  # noqa: C901  # Structural: R7 flat boundary checklist
     """Boundary schema and relational integrity (R7). Raises KeyError / ValueError."""
     if not isinstance(spec, dict):
@@ -48,6 +60,8 @@ def _validate_spec(spec: dict) -> None:  # noqa: C901  # Structural: R7 flat bou
 
     if len(vertices) != len(vertex_set):
         raise ValueError("duplicate entries found in 'vertices'")
+
+    _validate_optional_metadata(spec, len(vertices))
 
     k = spec["k"]
     if isinstance(k, bool) or not isinstance(k, int):
@@ -257,6 +271,7 @@ def _print_report(
     taus_agree: bool,
     cert_results: dict,
     ok: bool,
+    sat_flag_agrees: bool = True,
 ) -> None:
     status = "PASS" if ok else "FAIL"
     print(f"\n{'=' * 30}")
@@ -291,6 +306,8 @@ def _print_report(
         print("\n  [FAIL] Solver disagreement on tau")
     if not stored_tau_agrees:
         print(f"\n  [FAIL] Stored tau {stored_tau} != solver tau {nx_tau}")
+    if not sat_flag_agrees:
+        print("\n  [FAIL] Stored sat flag disagrees with solver consensus")
 
     for cert_name, (cert_ok, cert_note) in cert_results.items():
         if cert_ok is True:
@@ -379,7 +396,9 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
         else all(v[0] is not False for v in cert_results.values())
     )
 
-    ok = solvers_agree and taus_agree and stored_tau_agrees and cert_ok
+    sat_flag_agrees = True if "sat" not in spec else (solvers_agree and spec["sat"] is nx_sat)
+
+    ok = solvers_agree and taus_agree and stored_tau_agrees and sat_flag_agrees and cert_ok
 
     _print_report(
         name=name,
@@ -399,6 +418,7 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
         taus_agree=taus_agree,
         cert_results=cert_results,
         ok=ok,
+        sat_flag_agrees=sat_flag_agrees,
     )
 
     return ok

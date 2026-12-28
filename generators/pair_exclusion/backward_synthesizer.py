@@ -60,6 +60,7 @@ from theories.pair_exclusion.prefilter import (
     compute_tau,
     compute_tau_with_matching,
     is_alcuin_deadlocked,
+    min_split_capacity,
 )
 from theories.pair_exclusion.solver import PairExclusionTheory, _bfs_solve, bfs_one_path
 from theories.pair_exclusion.spec_models import (
@@ -235,16 +236,25 @@ def _compute_alcuin_and_solvability(
     theory: PairExclusionTheory | None,
 ) -> tuple[int, bool]:
     """Return exact (alcuin, solvable_at_tau) for a certified SAT spec."""
+    if tau == 0:
+        return 1, True
+    min_cap = max(tau, 1)
     cap = spec["capacity"]
-    if cap <= tau:
-        return tau, True
+    start_banks = set(spec["start"].values())
+    goal_banks = set(spec["goal"].values())
+    is_standard = (start_banks == {"L"} and goal_banks == {"R"}) or (
+        start_banks == {"R"} and goal_banks == {"L"}
+    )
+    if is_standard and cap <= min_cap:
+        return min_cap, True
     solver = theory or PairExclusionTheory()
-    for test_cap in range(tau, cap):
-        if test_cap == tau and is_alcuin_deadlocked(spec["predation"], tau):
+    start_cap = min_cap if is_standard else 1
+    for test_cap in range(start_cap, cap):
+        if is_standard and test_cap == tau and is_alcuin_deadlocked(spec["predation"], tau):
             continue
         if solver.solve({**spec, "capacity": test_cap}).sat:
-            return test_cap, (test_cap == tau)
-    return cap, False
+            return test_cap, (test_cap <= min_cap)
+    return cap, (cap <= min_cap)
 
 
 def _build_candidate(non_escort, escort, edges, tau,
@@ -282,13 +292,9 @@ def _certify_sat(spec: dict, result_sat, *, theory: PairExclusionTheory | None =
     )
     non_escort = [o for o in spec["objects"] if o != spec["escort"]]
     tau = rec["tau"]
-    split = can_split(non_escort, spec["predation"], spec["capacity"])
-    if split:
-        regime = "split"
-    elif spec["capacity"] == tau and is_alcuin_deadlocked(spec["predation"], tau):
-        regime = "unsolvable"
-    else:
-        regime = "shuttle"
+    pred_graph = build_predation_graph(spec)
+    split = min_split_capacity(pred_graph) <= spec["capacity"]
+    regime = "split" if split else "shuttle"
     alcuin_cap, solvable_at_tau = _compute_alcuin_and_solvability(spec, tau, theory)
     certified["n"] = len(non_escort)
     certified["N"] = len(spec["objects"])
@@ -318,7 +324,8 @@ def _certify_unsat(twin_spec: dict) -> dict:
     for field in TARGET_FIELDS:
         certified.pop(field, None)
     twin_cap = twin_spec["capacity"]
-    tau, matching_pairs = compute_tau_with_matching(build_predation_graph(twin_spec))
+    pred_graph = build_predation_graph(twin_spec)
+    tau, matching_pairs = compute_tau_with_matching(pred_graph)
     pairs_str = ", ".join(f"({u},{v})" for u, v in matching_pairs)
     certified["tau"] = tau
     certified["L_min"] = None
@@ -343,17 +350,33 @@ def _certify_unsat(twin_spec: dict) -> dict:
     certified["puzzle_grade"] = None
     certified["optimality_certificate"] = None
     non_escort = [o for o in twin_spec["objects"] if o != twin_spec["escort"]]
-    split = can_split(non_escort, twin_spec["predation"], tau)
-    if split:
-        regime = "split"
-    elif is_alcuin_deadlocked(twin_spec["predation"], tau):
-        regime = "unsolvable"
+    start_banks = set(twin_spec["start"].values())
+    goal_banks = set(twin_spec["goal"].values())
+    is_standard = (start_banks == {"L"} and goal_banks == {"R"}) or (
+        start_banks == {"R"} and goal_banks == {"L"}
+    )
+    if is_standard:
+        if tau == 0:
+            regime: str | None = "split" if min_split_capacity(pred_graph) <= 1 else "shuttle"
+            alcuin_val: int | None = 1
+        else:
+            split = min_split_capacity(pred_graph) <= tau
+            deadlocked = is_alcuin_deadlocked(twin_spec["predation"], tau)
+            regime = "split" if split else ("unsolvable" if deadlocked else "shuttle")
+            alcuin_val = (tau + 1) if deadlocked else tau
     else:
-        regime = "shuttle"
+        solver = PairExclusionTheory()
+        alcuin_val = None
+        max_probe = max(tau + 1, len(non_escort)) + 1
+        for test_cap in range(max(twin_cap + 1, 1), max_probe):
+            if solver.solve({**twin_spec, "capacity": test_cap}).sat:
+                alcuin_val = test_cap
+                break
+        regime = None
     certified["n"] = len(non_escort)
     certified["N"] = len(twin_spec["objects"])
     certified["regime"] = regime
-    certified["alcuin"] = tau
+    certified["alcuin"] = alcuin_val
     certified["solvable_at_tau"] = None
     certified["solver_agreement"] = "Z3+BFS"
     certified["sat"] = False

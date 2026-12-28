@@ -60,8 +60,7 @@
           "G"
         ]
       ],
-      "capacity": 1,
-      "sat": true
+      "capacity": 1
     },
     "u1:T3.1": {
       "theory": "binary_clause_logic",

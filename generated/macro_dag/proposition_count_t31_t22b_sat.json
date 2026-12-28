@@ -19,8 +19,7 @@
         "task_1"
       ],
       "dependencies": [],
-      "workers": 2,
-      "sat": true
+      "workers": 2
     },
     "u1:T3.1": {
       "theory": "binary_clause_logic",

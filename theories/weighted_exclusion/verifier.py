@@ -116,6 +116,16 @@ def _validate_spec(spec: dict) -> None:
 
     validate_semantics(spec)
     entity_set = _validate_entities(spec["entities"])
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            raise ValueError(f"metadata 'n' must be an integer (bool excluded), got {n_val!r}")
+        if n_val != len(spec["entities"]):
+            raise ValueError(
+                f"metadata 'n' ({n_val}) does not match len(entities) ({len(spec['entities'])})"
+            )
+    if "sat" in spec and not isinstance(spec["sat"], bool):
+        raise ValueError(f"'sat' must be a bool, got {spec['sat']!r}")
     _validate_spec_budget(spec["budget"])
     _validate_spec_conflicts(spec["conflicts"], entity_set)
     _validate_spec_weights(spec["weights"], spec["entities"], entity_set)
@@ -373,6 +383,7 @@ def _print_report(
     cut_weights_agree: bool,
     cert_results: dict,
     ok: bool,
+    sat_flag_agrees: bool = True,
 ) -> None:
     status = "PASS" if ok else "FAIL"
     print(f"\n{'=' * 30}")
@@ -403,6 +414,8 @@ def _print_report(
         print(
             f"\n  [FAIL] Stored cut_weight {stored_cut_weight} != solver cut_weight {nx_cut_weight}"
         )
+    if not sat_flag_agrees:
+        print("\n  [FAIL] Stored sat flag disagrees with solver consensus")
 
     _print_cert_results(cert_results)
 
@@ -503,7 +516,9 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
         else all(v[0] is not False for v in cert_results.values())
     )
 
-    ok = solvers_agree and cut_weights_agree and stored_cw_agrees and cert_ok
+    sat_flag_agrees = True if "sat" not in spec else (solvers_agree and spec["sat"] is nx_sat)
+
+    ok = solvers_agree and cut_weights_agree and stored_cw_agrees and sat_flag_agrees and cert_ok
 
     _print_report(
         name=name,
@@ -520,6 +535,7 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
         cut_weights_agree=cut_weights_agree,
         cert_results=cert_results,
         ok=ok,
+        sat_flag_agrees=sat_flag_agrees,
     )
 
     return ok

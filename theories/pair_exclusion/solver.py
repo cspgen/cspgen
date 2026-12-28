@@ -24,7 +24,11 @@ import networkx as nx
 from z3 import Bool, Implies, Not, Or, PbLe, Solver, is_true, sat, unknown, unsat
 
 from theories.base import SolveResult, TheoryBase
-from theories.pair_exclusion.prefilter import build_predation_graph, compute_tau
+from theories.pair_exclusion.prefilter import (
+    build_predation_graph,
+    compute_tau,
+    min_split_capacity,
+)
 from theories.pair_exclusion.valid_state import validate_semantics
 
 _SPEC_REQUIRED = frozenset({'objects', 'escort', 'capacity', 'start', 'goal', 'predation'})
@@ -119,21 +123,7 @@ def _bipartite_two_coloring_bound(G: nx.Graph) -> int:
 
 def _c_split_bipartite(G: nx.Graph) -> int:
     """Exact minimum capacity C >= 1 such that non-escort splits into 2 independent sets <= C."""
-    n = G.number_of_nodes()
-    if n == 0:
-        return 0
-    reachable = {0}
-    for comp in nx.connected_components(G):
-        sub = G.subgraph(comp)
-        if sub.number_of_edges() == 0:
-            a, b = 0, 1
-        else:
-            color = nx.bipartite.color(sub)
-            c0 = sum(1 for v in comp if color[v] == 0)
-            c1 = len(comp) - c0
-            a, b = (c0, c1) if c0 <= c1 else (c1, c0)
-        reachable = {s + a for s in reachable} | {s + b for s in reachable}
-    return min(max(s, n - s) for s in reachable)
+    return min_split_capacity(G)
 
 
 def _require_spec(spec: dict, context: str) -> None:

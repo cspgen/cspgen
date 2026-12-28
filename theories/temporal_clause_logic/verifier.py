@@ -151,6 +151,14 @@ def _validate_spec(spec: dict) -> None:
         raise ValueError(f"verifier: 'propositions' contains unhashable element: {e}") from e
     if len(prop_set) != len(propositions):
         raise ValueError("verifier: 'propositions' contains duplicates")
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            raise ValueError(f"metadata 'n' must be an integer (bool excluded), got {n_val!r}")
+        if n_val != len(propositions):
+            raise ValueError(
+                f"metadata 'n' ({n_val}) does not match len(propositions) ({len(propositions)})"
+            )
 
     clauses = spec["clauses"]
     if not isinstance(clauses, list) or len(clauses) == 0:

@@ -11,7 +11,14 @@ See docs/guides/spec_model_guide.md for spec model design patterns.
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    model_validator,
+)
 
 
 def _reject_bool_fields(data: Any, fields: tuple[str, ...]) -> Any:
@@ -382,12 +389,12 @@ class CertifiedPuzzleSpec(PairExclusionSpec):
     )
     # Optional metadata -- present in synthesizer output and post-rebuild catalog entries.
     # May be absent in older or externally-authored certified specs.
-    n: int | None = Field(default=None, title="n", ge=1, description="Non-escort object count. Equals len(objects) - 1.")
-    N: int | None = Field(default=None, ge=2, description="Total object count including escort.")
+    n: StrictInt | None = Field(default=None, title="n", ge=1, description="Non-escort object count. Equals len(objects) - 1.")
+    N: StrictInt | None = Field(default=None, ge=2, description="Total object count including escort.")
     regime: Literal["split", "shuttle", "unsolvable"] | None = Field(
         default=None, description="Structural class of the predation graph."
     )
-    alcuin: int | None = Field(
+    alcuin: StrictInt | None = Field(
         default=None, ge=1,
         description="Minimum capacity at which the puzzle is SAT. Equals tau for synthesized specs.",
     )
@@ -566,8 +573,25 @@ class CertifiedPuzzleSpec(PairExclusionSpec):
                         f"unsat_certificate matching pair ({u!r}, {v!r}) is not in predation"
                     )
 
+    def _check_regime_metadata(self, is_standard: bool, min_cap: int) -> None:
+        """Enforce regime='unsolvable' consistency against tau, sat, solvable_at_tau, and alcuin."""
+        if self.regime != "unsolvable":
+            return
+        if self.tau == 0:
+            raise ValueError("metadata 'regime' cannot be 'unsolvable' when tau == 0")
+        if self.sat:
+            raise ValueError("metadata 'regime' cannot be 'unsolvable' when sat=True")
+        if is_standard and self.solvable_at_tau is True:
+            raise ValueError(
+                "metadata 'regime' cannot be 'unsolvable' when solvable_at_tau=True"
+            )
+        if is_standard and self.alcuin is not None and self.alcuin <= min_cap:
+            raise ValueError(
+                f"metadata 'regime' cannot be 'unsolvable' when alcuin ({self.alcuin}) <= {min_cap}"
+            )
+
     def _check_count_metadata(self) -> None:
-        """Enforce redundant object count metadata consistency."""
+        """Enforce redundant object count, alcuin, solvable_at_tau, and regime metadata consistency."""
         if self.n is not None and self.n != len(self.objects) - 1:
             raise ValueError(
                 f"metadata 'n' ({self.n}) does not match len(objects) - 1 ({len(self.objects) - 1})"
@@ -576,6 +600,50 @@ class CertifiedPuzzleSpec(PairExclusionSpec):
             raise ValueError(
                 f"metadata 'N' ({self.N}) does not match len(objects) ({len(self.objects)})"
             )
+        min_cap = max(self.tau, 1)
+        start_banks = set(self.start.values())
+        goal_banks = set(self.goal.values())
+        is_standard = (start_banks == {"L"} and goal_banks == {"R"}) or (
+            start_banks == {"R"} and goal_banks == {"L"}
+        )
+        if self.tau == 0:
+            if self.alcuin is not None and self.alcuin != 1:
+                raise ValueError(
+                    f"metadata 'alcuin' ({self.alcuin}) must equal 1 when tau == 0"
+                )
+            if self.solvable_at_tau is False:
+                raise ValueError(
+                    "metadata 'solvable_at_tau' must be True when tau == 0"
+                )
+        if self.solvable_at_tau is not None:
+            if self.sat and self.capacity <= min_cap and self.solvable_at_tau is not True:
+                raise ValueError(
+                    f"metadata 'solvable_at_tau' must be True when sat=True and capacity ({self.capacity}) <= {min_cap}"
+                )
+            if not self.sat and self.capacity >= min_cap and self.solvable_at_tau is not False:
+                raise ValueError(
+                    f"metadata 'solvable_at_tau' must be False when sat=False and capacity ({self.capacity}) >= {min_cap}"
+                )
+        if self.alcuin is not None:
+            if is_standard and self.tau >= 1 and self.alcuin not in (self.tau, self.tau + 1):
+                raise ValueError(
+                    f"metadata 'alcuin' ({self.alcuin}) must be in ({self.tau}, {self.tau + 1}) on standard boundary"
+                )
+            if self.solvable_at_tau is not None and self.solvable_at_tau is not (
+                self.alcuin <= min_cap
+            ):
+                raise ValueError(
+                    f"metadata 'alcuin' ({self.alcuin}) conflicts with solvable_at_tau={self.solvable_at_tau}"
+                )
+            if self.sat and self.alcuin > self.capacity:
+                raise ValueError(
+                    f"metadata 'alcuin' ({self.alcuin}) exceeds capacity ({self.capacity}) on SAT spec"
+                )
+            if not self.sat and self.alcuin <= self.capacity:
+                raise ValueError(
+                    f"metadata 'alcuin' ({self.alcuin}) must exceed capacity ({self.capacity}) on UNSAT spec"
+                )
+        self._check_regime_metadata(is_standard, min_cap)
 
     @model_validator(mode="after")
     def _check_certified_invariants(self) -> "CertifiedPuzzleSpec":

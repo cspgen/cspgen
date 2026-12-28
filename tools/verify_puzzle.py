@@ -504,6 +504,10 @@ def _validate_twin_polarity(twin_path: Path, source_sat: bool) -> None:
     """Load twin JSON and verify boolean sat polarity is opposite to source_sat."""
     with open(twin_path) as f:
         twin = json.load(f)
+    if not isinstance(twin, dict):
+        raise RuntimeError(
+            f"twin file {twin_path.name!r} must contain a JSON object, got {type(twin).__name__}"
+        )
     if not isinstance(twin.get("sat"), bool):
         raise RuntimeError(
             f"twin file {twin_path.name!r} is missing or has non-bool 'sat' field"
@@ -583,10 +587,49 @@ def _check_macro_dag_spec(
         )
 
     _check_sat_consistency(fresh_records, spec)
+    _verify_macro_dag_unit_metadata(spec, fresh_records)
     _verify_scalar_materialization(spec, fresh_records)
     _verify_supergraph_replay(spec)
     if check_nontriviality:
         _check_macro_dag_nontriviality(spec, fresh_records)
+
+
+def _verify_macro_dag_unit_metadata(
+    spec: dict[str, Any],
+    fresh_records: dict[str, dict[str, Any]],
+) -> None:
+    """Run solver-backed metadata checks on pair_exclusion MacroDAG units."""
+    from theories.pair_exclusion.prefilter import build_predation_graph, compute_tau
+    from theories.pair_exclusion.verifier import _evaluate_alcuin_metadata
+
+    for unit_id, unit_spec in spec["unit_specs"].items():
+        if unit_spec.get("theory") != "pair_exclusion":
+            continue
+        if not any(
+            unit_spec.get(field) is not None
+            for field in ("alcuin", "solvable_at_tau", "regime")
+        ):
+            continue
+        pred_graph = build_predation_graph(unit_spec)
+        tau = compute_tau(pred_graph)
+        is_sat = _unit_is_sat("pair_exclusion", fresh_records[unit_id])
+        results: dict[str, tuple[bool | None, str]] = {}
+        _evaluate_alcuin_metadata(
+            unit_spec,
+            consensus_sat=is_sat,
+            consensus_tau=tau,
+            results=results,
+            pred_graph=pred_graph,
+        )
+        failures = [
+            f"{field}: {msg}"
+            for field, (ok, msg) in results.items()
+            if ok is False
+        ]
+        if failures:
+            raise RuntimeError(
+                f"unit {unit_id!r} pair_exclusion metadata invalid: {'; '.join(failures)}"
+            )
 
 
 def _verify_macro_dag(
@@ -673,6 +716,10 @@ def _verify_single_file(
         with out_cm, err_cm:
             with open(path) as f:
                 spec = json.load(f)
+            if not isinstance(spec, dict):
+                raise ValueError(
+                    f"{path.name}: expected JSON object, got {type(spec).__name__}"
+                )
             is_macro_dag = spec.get("format") in ("macro_dag", "macro_dag_v1")
             if is_macro_dag:
                 _check_macro_dag_spec(
@@ -684,7 +731,7 @@ def _verify_single_file(
                 return True, None
 
             theory = spec.get("theory")
-            if theory not in THEORY_REGISTRY:
+            if not isinstance(theory, str) or theory not in THEORY_REGISTRY:
                 msg = (
                     f"{path.name}: unknown theory '{theory}'. "
                     f"Known: {list(THEORY_REGISTRY)}"

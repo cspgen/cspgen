@@ -66,6 +66,14 @@ def _validate_spec(spec: dict) -> None:
         raise ValueError(f"all items in 'entities' must be hashable: {err}") from err
     if len(entities) != len(entity_set):
         raise ValueError("duplicate entries found in 'entities'")
+    if "n" in spec and spec["n"] is not None:
+        n_val = spec["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int):
+            raise ValueError(f"metadata 'n' must be an integer (bool excluded), got {n_val!r}")
+        if n_val != len(entities):
+            raise ValueError(
+                f"metadata 'n' ({n_val}) does not match len(entities) ({len(entities)})"
+            )
 
     durations = spec["durations"]
     if not isinstance(durations, dict):
@@ -91,6 +99,9 @@ def _validate_spec(spec: dict) -> None:
         raise ValueError(f"'deadline' must be a non-negative integer, got {deadline!r}")
 
     _validate_spec_dependencies(spec.get("dependencies", []), entity_set)
+
+    if "sat" in spec and not isinstance(spec["sat"], bool):
+        raise ValueError(f"'sat' must be a bool, got {spec['sat']!r}")
 
 
 def verify_schedule(schedule: dict[str, int], spec: dict) -> dict:
@@ -523,6 +534,15 @@ def _check_candidate_unsat_twin(
         return False, f"unsat_twin {dep_reason}"
     if twin_dep_pairs != dep_pairs:
         return False, "unsat_twin.dependencies do not match spec dependencies"
+
+    if "n" in twin and twin["n"] is not None:
+        if not _is_strict_int(twin["n"], minimum=1) or twin["n"] != len(twin_entities):
+            return (
+                False,
+                f"unsat_twin.n ({twin['n']!r}) does not match len(entities) ({len(twin_entities)})",
+            )
+    if "sat" in twin and twin["sat"] is not False:
+        return False, f"unsat_twin.sat must be False, got {twin['sat']!r}"
 
     twin_deadline = twin.get("deadline")
     if not _is_strict_int(twin_deadline, minimum=0) or twin_deadline >= cp_len:

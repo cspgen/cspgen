@@ -163,6 +163,28 @@ def can_split(non_escort, predation, capacity):
     return False
 
 
+def min_split_capacity(G: nx.Graph) -> int:
+    """Exact minimum capacity C >= 1 such that vertices split into 2 independent sets <= C.
+
+    Assumes G is bipartite. Returns 0 if G has no nodes.
+    """
+    n = G.number_of_nodes()
+    if n == 0:
+        return 0
+    reachable = {0}
+    for comp in nx.connected_components(G):
+        sub = G.subgraph(comp)
+        if sub.number_of_edges() == 0:
+            a, b = 0, 1
+        else:
+            color = nx.bipartite.color(sub)
+            c0 = sum(1 for v in comp if color[v] == 0)
+            c1 = len(comp) - c0
+            a, b = (c0, c1) if c0 <= c1 else (c1, c0)
+        reachable = {s + a for s in reachable} | {s + b for s in reachable}
+    return min(max(s, n - s) for s in reachable)
+
+
 _FLOW_SOURCE: tuple[str, None] = ("__S__", None)
 _FLOW_SINK: tuple[str, None] = ("__T__", None)
 
@@ -644,8 +666,13 @@ def classify_optimality(*, tau, L_min, regime, predation, split, n_cargo, spec):
     """
     edge_count = len(predation)
     capacity = spec["capacity"]
+    start_banks = set(spec.get("start", {}).values())
+    goal_banks = set(spec.get("goal", {}).values())
+    is_standard = (start_banks == {"L"} and goal_banks == {"R"}) or (
+        start_banks == {"R"} and goal_banks == {"L"}
+    )
 
-    if split and n_cargo > capacity:
+    if is_standard and split and n_cargo > capacity:
         return {
             "type": "structural",
             "theorem": "Q1",
@@ -657,7 +684,7 @@ def classify_optimality(*, tau, L_min, regime, predation, split, n_cargo, spec):
             "claim": "can_split -> L_min = 3 (Q1, proved all n)",
         }
 
-    if tau == 0 and capacity == 1 and n_cargo >= 1:
+    if is_standard and tau == 0 and capacity == 1 and n_cargo >= 1:
         lb = 2 * n_cargo - 1
         return {
             "type": "structural",
@@ -670,7 +697,7 @@ def classify_optimality(*, tau, L_min, regime, predation, split, n_cargo, spec):
             "claim": "Empty predation -> L_min = 2n-1 (Q7, proved all n)",
         }
 
-    if tau == 1 and regime == "shuttle" and capacity == 1:
+    if is_standard and tau == 1 and regime == "shuttle" and capacity == 1:
         if edge_count == 1:
             lb = 2 * n_cargo - 1
             return {

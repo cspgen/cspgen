@@ -80,8 +80,7 @@
           "o3"
         ]
       ],
-      "capacity": 2,
-      "sat": true
+      "capacity": 2
     },
     "u1:T2.2b": {
       "theory": "parallel_workflow_cover",
@@ -90,8 +89,7 @@
         "task_1"
       ],
       "dependencies": [],
-      "workers": 2,
-      "sat": true
+      "workers": 2
     }
   },
   "formal_records": {
