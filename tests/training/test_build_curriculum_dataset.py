@@ -455,6 +455,34 @@ def test_input_validation_errors(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("flag", "value", "expected"),
+    [
+        ("--slack-range", "5,1", "0 <= MIN <= MAX"),
+        ("--slack-range", "-1,2", "0 <= MIN <= MAX"),
+        ("--deficit-range", "0,1", "1 <= MIN <= MAX"),
+        ("--deficit-range", "3,2", "1 <= MIN <= MAX"),
+        ("--slack-range", "1", "MIN,MAX"),
+        ("--deficit-range", "1,x", "MIN,MAX"),
+    ],
+)
+def test_cli_rejects_invalid_ranges(
+    flag: str, value: str, expected: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args([f"{flag}={value}"])
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert f"argument {flag}:" in error
+    assert expected in error
+
+
+def test_cli_accepts_single_value_ranges_at_minimum() -> None:
+    args = build_parser().parse_args(["--slack-range", "0,0", "--deficit-range", "1,1"])
+    assert args.slack_range == (0, 0)
+    assert args.deficit_range == (1, 1)
+
+
 def test_cli_build_training_batch_new_flags(tmp_path: Path) -> None:
     out_sep = tmp_path / "cli_rlvr_sep"
     proc = subprocess.run(
