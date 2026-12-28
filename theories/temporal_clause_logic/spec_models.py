@@ -450,7 +450,8 @@ class ClauseLiteral(BaseModel):
     step: StrictInt | None = Field(
         default=None,
         ge=0,
-        description="Optional discrete time step >= 0; omit for stepless clauses.",
+        le=MAX_HORIZON,
+        description=f"Optional discrete time step in 0..{MAX_HORIZON}; omit for stepless clauses.",
     )
 
     @model_validator(mode="before")
@@ -532,7 +533,11 @@ class TimeStampedLiteral(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     var: str = Field(min_length=1, description="Proposition name.")
-    step: StrictInt = Field(ge=0, description="Discrete time step >= 0.")
+    step: StrictInt = Field(
+        ge=0,
+        le=MAX_HORIZON,
+        description=f"Discrete time step in 0..{MAX_HORIZON}.",
+    )
     negated: StrictBool = Field(description="True when the literal is negated.")
 
 
@@ -582,7 +587,11 @@ class TemporalClauseLogicUnsatCertificate(BaseModel):
 
     type: Literal["contradiction"]
     var: str = Field(min_length=1, description="Contradictory proposition name.")
-    step: StrictInt = Field(ge=0, description="Contradictory time step >= 0.")
+    step: StrictInt = Field(
+        ge=0,
+        le=MAX_HORIZON,
+        description=f"Contradictory time step in 0..{MAX_HORIZON}.",
+    )
     scc: list[TimeStampedLiteral] = Field(
         min_length=2,
         description="Maximal strongly connected component containing var(step) and ~var(step).",
@@ -618,7 +627,12 @@ class TemporalClauseLogicUnitResult(BaseModel):
     true_count: StrictInt | None = Field(default=None, ge=0)
     uniqueness_by: str | None = None
     contradiction_var: str | None = None
-    contradiction_step: StrictInt | None = Field(default=None, ge=0)
+    contradiction_step: StrictInt | None = Field(
+        default=None,
+        ge=0,
+        le=MAX_HORIZON,
+        description=f"Contradictory time step in 0..{MAX_HORIZON} on UNSAT. None on SAT.",
+    )
     contradiction_scc: list[TimeStampedLiteral] | None = None
     unsat_reason: Literal["contradiction"] | None = None
     sat_certificate: TemporalClauseLogicSatCertificate | None = None
@@ -800,7 +814,8 @@ class CertifiedTemporalClauseLogicSpec(TemporalClauseLogicSpec):
     contradiction_step: StrictInt | None = Field(
         default=None,
         ge=0,
-        description="Contradictory time step >= 0 on UNSAT. None on SAT.",
+        le=MAX_HORIZON,
+        description=f"Contradictory time step in 0..{MAX_HORIZON} on UNSAT. None on SAT.",
     )
     contradiction_scc: list[TimeStampedLiteral] | None = Field(
         default=None,

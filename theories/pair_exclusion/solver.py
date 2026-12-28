@@ -18,6 +18,7 @@ are also used directly by tests and analysis scripts.
 import copy
 import math
 from collections import defaultdict, deque
+from collections.abc import Sequence
 from itertools import combinations
 
 import networkx as nx
@@ -170,7 +171,7 @@ def _spec_valid(spec: object) -> bool:
 
 # --- BFS ---
 
-def _bfs_state_valid(state: tuple, idx: dict, escort: object, predation: list) -> bool:
+def _bfs_state_valid(state: tuple, idx: dict, escort: object, predation: Sequence) -> bool:
     escort_bank = state[idx[escort]]
     for a, b in predation:
         if state[idx[a]] != escort_bank and state[idx[a]] == state[idx[b]]:

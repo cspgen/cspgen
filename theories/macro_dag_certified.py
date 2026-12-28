@@ -503,6 +503,68 @@ def _validate_pair_exclusion_unit_metadata(
     )
 
 
+def _validate_temporal_clause_logic_unit_metadata(
+    unit_id: str,
+    spec: dict[str, Any],
+) -> None:
+    """Validate horizon bounds on a temporal_clause_logic unit spec."""
+    if "horizon" not in spec:
+        return
+    horizon = spec["horizon"]
+    if not _is_strict_int(horizon, minimum=1) or horizon > MAX_TEMPORAL_HORIZON:
+        raise ValueError(
+            f"unit {unit_id!r}: 'horizon' must be an int in 1..{MAX_TEMPORAL_HORIZON} "
+            f"(bool excluded), got {horizon!r}"
+        )
+
+
+def _validate_temporal_clause_logic_record_against_horizon(
+    unit_id: str,
+    horizon: int,
+    record: TemporalClauseLogicUnitResult,
+) -> None:
+    """Validate a coerced TemporalClauseLogicUnitResult against the unit spec horizon."""
+    expected_len = horizon + 1
+    if record.Model is not None:
+        for prop, vals in record.Model.items():
+            if len(vals) != expected_len:
+                raise ValueError(
+                    f"unit {unit_id!r}: Model[{prop!r}] length {len(vals)} "
+                    f"does not match horizon + 1 ({expected_len})"
+                )
+    if record.sat_certificate is not None:
+        for prop, vals in record.sat_certificate.assignment.items():
+            if len(vals) != expected_len:
+                raise ValueError(
+                    f"unit {unit_id!r}: sat_certificate.assignment[{prop!r}] length {len(vals)} "
+                    f"does not match horizon + 1 ({expected_len})"
+                )
+    if record.contradiction_step is not None and record.contradiction_step > horizon:
+        raise ValueError(
+            f"unit {unit_id!r}: contradiction_step {record.contradiction_step} "
+            f"exceeds horizon ({horizon})"
+        )
+    if record.contradiction_scc is not None:
+        for idx, lit in enumerate(record.contradiction_scc):
+            if lit.step > horizon:
+                raise ValueError(
+                    f"unit {unit_id!r}: contradiction_scc[{idx}].step {lit.step} "
+                    f"exceeds horizon ({horizon})"
+                )
+    if record.unsat_certificate is not None:
+        if record.unsat_certificate.step > horizon:
+            raise ValueError(
+                f"unit {unit_id!r}: unsat_certificate.step {record.unsat_certificate.step} "
+                f"exceeds horizon ({horizon})"
+            )
+        for idx, lit in enumerate(record.unsat_certificate.scc):
+            if lit.step > horizon:
+                raise ValueError(
+                    f"unit {unit_id!r}: unsat_certificate.scc[{idx}].step {lit.step} "
+                    f"exceeds horizon ({horizon})"
+                )
+
+
 def _validate_unit_spec_metadata(
     unit_id: str,
     theory: str,
@@ -515,13 +577,8 @@ def _validate_unit_spec_metadata(
     _validate_unit_n_and_sat(unit_id, theory, spec, raw_record)
     if theory == "pair_exclusion":
         _validate_pair_exclusion_unit_metadata(unit_id, spec, raw_record)
-    if theory == "temporal_clause_logic" and "horizon" in spec:
-        horizon = spec["horizon"]
-        if not _is_strict_int(horizon, minimum=1) or horizon > MAX_TEMPORAL_HORIZON:
-            raise ValueError(
-                f"unit {unit_id!r}: 'horizon' must be an int in 1..{MAX_TEMPORAL_HORIZON} "
-                f"(bool excluded), got {horizon!r}"
-            )
+    if theory == "temporal_clause_logic":
+        _validate_temporal_clause_logic_unit_metadata(unit_id, spec)
 
 
 class MacroDAGEdge(BaseModel):
@@ -632,7 +689,14 @@ class CertifiedMacroDAGSpec(BaseModel):
                 _MERGED_MODELS[theory].model_validate(merged)
             elif theory in _RECORD_ONLY_MODELS:
                 _validate_unit_spec_metadata(unit_id, theory, spec, raw_record=raw_record)
-                _RECORD_ONLY_MODELS[theory].model_validate(raw_record)
+                validated_record = _RECORD_ONLY_MODELS[theory].model_validate(raw_record)
+                if (
+                    isinstance(validated_record, TemporalClauseLogicUnitResult)
+                    and "horizon" in spec
+                ):
+                    _validate_temporal_clause_logic_record_against_horizon(
+                        unit_id, spec["horizon"], validated_record
+                    )
             else:
                 raise ValueError(
                     f"unit {unit_id!r}: theory {theory!r} has no registered certified model"

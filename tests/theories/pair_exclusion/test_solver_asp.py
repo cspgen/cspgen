@@ -147,3 +147,15 @@ def test_solve_asp_large_capacity_wgc(huge_cap):
     spec = _spec(["E", "W", "G", "C"], [["W", "G"], ["G", "C"]], capacity=huge_cap)
     assert solve_asp(spec) == {"sat": True, "L_min": 1, "N_paths": 1}
 
+
+@pytest.mark.parametrize(
+    "objects,predation",
+    [
+        (["E", "W"], []),
+        (["E", "W", "G"], [["W", "G"]]),
+    ],
+)
+@pytest.mark.parametrize("huge_cap", [2**31, 2**32 + 1, 10**12])
+def test_solve_asp_large_capacity_small_n(objects, predation, huge_cap):
+    spec = _spec(objects, predation, capacity=huge_cap)
+    assert solve_asp(spec) == {"sat": True, "L_min": 1, "N_paths": 1}

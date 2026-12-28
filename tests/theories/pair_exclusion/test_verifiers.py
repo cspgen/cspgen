@@ -399,9 +399,11 @@ def test_verify_and_registry_accept_large_capacity(huge_cap):
 
     spec = {**_WGC, "capacity": huge_cap}
     assert verify(spec, name=f"wgc-cap-{huge_cap}") is True
+    assert spec["capacity"] == huge_cap
     verify_fn = THEORY_REGISTRY["pair_exclusion"]
     assert callable(verify_fn)
     assert verify_fn(spec) is True
+    assert spec["capacity"] == huge_cap
 
 
 @pytest.mark.parametrize(

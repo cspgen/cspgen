@@ -279,7 +279,7 @@ def _validate_spec(spec: dict) -> tuple[list[str], list[dict], int]:
     horizon = spec["horizon"]
     if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1 or horizon > MAX_HORIZON:
         raise ValueError(
-            f"render_deterministic: spec['horizon'] must be an int in 1..{MAX_HORIZON}"
+            f"render_deterministic: spec['horizon'] must be an int in 1..{MAX_HORIZON} (bool excluded)"
         )
 
     propositions, prop_set = _validate_propositions(spec["propositions"])

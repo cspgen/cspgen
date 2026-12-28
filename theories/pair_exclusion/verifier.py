@@ -828,9 +828,11 @@ def verify(spec: dict, name: str = "spec", require_cert: bool = False) -> bool:
         raise RuntimeError("All verification engines inconclusive; cannot determine sat verdict")
     if len(conclusive) < 2:
         only_engine = next(iter(conclusive))
+        n_conclusive = len(conclusive)
+        n_inconclusive = len(solvers) - n_conclusive
         raise RuntimeError(
-            f"Insufficient verification consensus: only 1 engine ({only_engine}) conclusive "
-            f"(2 engines inconclusive); at least 2 independent engines are required"
+            f"Insufficient verification consensus: only {n_conclusive} engine ({only_engine}) conclusive "
+            f"({n_inconclusive} engines inconclusive); at least 2 independent engines are required"
         )
 
     (
