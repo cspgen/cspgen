@@ -72,11 +72,25 @@ def _check_strict_int(value: object, name: str) -> int:
     return value
 
 
+def _max_feasible_slots(n: int | None, horizon: int | None) -> int:
+    """Return the maximum n * (horizon + 1) slot count achievable under given dimensions."""
+    if n is not None and horizon is not None:
+        return n * (horizon + 1)
+    if n is not None:
+        max_h = min(_MAX_HORIZON, _MAX_EFF_CLAUSES // n - 1)
+        return n * (max_h + 1)
+    if horizon is not None:
+        max_n = _MAX_EFF_CLAUSES // (horizon + 1)
+        return max_n * (horizon + 1)
+    return _MAX_EFF_CLAUSES
+
+
 def _validate_params(
     n: int | None,
     horizon: int | None,
     budget: int,
     seed: int | None,
+    target_true_count: int | None = None,
 ) -> None:
     if n is not None:
         n_val = _check_strict_int(n, "n")
@@ -102,13 +116,105 @@ def _validate_params(
             f"infeasible parameters: n * 2 = {n * 2} "
             f"exceeds max effective clauses {_MAX_EFF_CLAUSES}"
         )
+    if target_true_count is not None:
+        tc_val = _check_strict_int(target_true_count, "target_true_count")
+        if tc_val < 1:
+            raise ValueError(
+                f"target_true_count must be >= 1 for temporal_clause_logic "
+                f"(non-static trajectory requires at least one True and one False), got {tc_val}"
+            )
+        max_slots = _max_feasible_slots(n, horizon)
+        if tc_val > max_slots - 1:
+            raise ValueError(
+                f"infeasible target_true_count={tc_val}: exceeds max non-static "
+                f"true slots {max_slots - 1} for n={n!r}, horizon={horizon!r}"
+            )
+
+
+def _sample_dimensions_for_target(
+    n: int | None,
+    horizon: int | None,
+    min_slots: int,
+    rng: random.Random,
+) -> tuple[int, int]:
+    """Sample compatible (n, horizon) with min_slots <= n * (horizon + 1) <= _MAX_EFF_CLAUSES."""
+    if n is not None and horizon is not None:
+        return (n, horizon)
+    if n is not None:
+        tiers = (
+            [hv for hv in _DEFAULT_HORIZON_POOL if min_slots <= n * (hv + 1) <= BF_CAP],
+            [hv for hv in range(1, _MAX_HORIZON + 1) if min_slots <= n * (hv + 1) <= BF_CAP],
+            [
+                hv
+                for hv in range(1, _MAX_HORIZON + 1)
+                if min_slots <= n * (hv + 1) <= _MAX_EFF_CLAUSES
+            ],
+        )
+        for pool in tiers:
+            if pool:
+                return (n, rng.choice(pool))
+        raise ValueError(f"infeasible target_true_count for n={n}")
+
+    if horizon is not None:
+        tiers_n = (
+            [nv for nv in _DEFAULT_N_POOL if min_slots <= nv * (horizon + 1) <= BF_CAP],
+            [
+                nv
+                for nv in range(_MIN_N, BF_CAP // (horizon + 1) + 1)
+                if min_slots <= nv * (horizon + 1) <= BF_CAP
+            ],
+            [
+                nv
+                for nv in range(_MIN_N, _MAX_EFF_CLAUSES // (horizon + 1) + 1)
+                if min_slots <= nv * (horizon + 1) <= _MAX_EFF_CLAUSES
+            ],
+        )
+        for pool_n in tiers_n:
+            if pool_n:
+                return (rng.choice(pool_n), horizon)
+        raise ValueError(f"infeasible target_true_count for horizon={horizon}")
+
+    compact_cap = min(_MAX_EFF_CLAUSES, max(BF_CAP, min_slots + 6))
+    pair_tiers = (
+        [
+            (nv, hv)
+            for nv in _DEFAULT_N_POOL
+            for hv in _DEFAULT_HORIZON_POOL
+            if min_slots <= nv * (hv + 1) <= BF_CAP
+        ],
+        [
+            (nv, hv)
+            for hv in range(1, _MAX_HORIZON + 1)
+            for nv in range(_MIN_N, BF_CAP // (hv + 1) + 1)
+            if min_slots <= nv * (hv + 1) <= BF_CAP
+        ],
+        [
+            (nv, hv)
+            for hv in range(1, _MAX_HORIZON + 1)
+            for nv in range(_MIN_N, compact_cap // (hv + 1) + 1)
+            if min_slots <= nv * (hv + 1) <= compact_cap
+        ],
+        [
+            (nv, hv)
+            for hv in range(1, _MAX_HORIZON + 1)
+            for nv in range(_MIN_N, _MAX_EFF_CLAUSES // (hv + 1) + 1)
+            if min_slots <= nv * (hv + 1) <= _MAX_EFF_CLAUSES
+        ],
+    )
+    for pair_pool in pair_tiers:
+        if pair_pool:
+            return rng.choice(pair_pool)
+    raise ValueError(f"infeasible target_true_count for min_slots={min_slots}")
 
 
 def _sample_dimensions(
     n: int | None,
     horizon: int | None,
     rng: random.Random,
+    target_true_count: int | None = None,
 ) -> tuple[int, int]:
+    if target_true_count is not None:
+        return _sample_dimensions_for_target(n, horizon, target_true_count + 1, rng)
     if n is not None and horizon is not None:
         return (n, horizon)
     if n is None and horizon is None:
@@ -169,15 +275,35 @@ def _sample_target_model(
     propositions: list[str],
     horizon: int,
     rng: random.Random,
+    target_true_count: int | None = None,
 ) -> dict[str, list[bool]]:
-    model: dict[str, list[bool]] = {
-        p: [rng.random() < 0.5 for _ in range(horizon + 1)]
+    if target_true_count is None:
+        model: dict[str, list[bool]] = {
+            p: [rng.random() < 0.5 for _ in range(horizon + 1)]
+            for p in propositions
+        }
+        if all(len(set(vals)) == 1 for vals in model.values()):
+            fp = rng.choice(propositions)
+            ft = rng.randint(1, horizon)
+            model[fp][ft] = not model[fp][0]
+        return model
+
+    slots = [(p, t) for p in propositions for t in range(horizon + 1)]
+    true_slots = set(rng.sample(slots, target_true_count))
+    model = {
+        p: [(p, t) in true_slots for t in range(horizon + 1)]
         for p in propositions
     }
     if all(len(set(vals)) == 1 for vals in model.values()):
-        fp = rng.choice(propositions)
-        ft = rng.randint(1, horizon)
-        model[fp][ft] = not model[fp][0]
+        # Since 1 <= target_true_count <= len(slots) - 1, at least one all-True
+        # row and one all-False row exist; swap one step to guarantee a flip.
+        true_props = [p for p in propositions if model[p][0]]
+        false_props = [p for p in propositions if not model[p][0]]
+        tp = rng.choice(true_props)
+        fp = rng.choice(false_props)
+        swap_t = rng.randint(1, horizon)
+        model[tp][swap_t] = False
+        model[fp][swap_t] = True
     return model
 
 
@@ -313,9 +439,12 @@ def _sample_candidate(
     actual_n: int,
     actual_horizon: int,
     rng: random.Random,
+    target_true_count: int | None = None,
 ) -> dict[str, Any]:
     propositions = [f"prop_{i}" for i in range(actual_n)]
-    model = _sample_target_model(propositions, actual_horizon, rng)
+    model = _sample_target_model(
+        propositions, actual_horizon, rng, target_true_count=target_true_count
+    )
 
     order = list(propositions)
     rng.shuffle(order)
@@ -579,20 +708,25 @@ def _make_balanced_twin(
     )
 
 
-def _synthesize_core(
+def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     n: int | None,
     horizon: int | None,
     budget: int = 500,
     seed: int | None = None,
     *,
     balanced_twin: bool = False,
+    target_true_count: int | None = None,
 ) -> tuple[dict[str, Any], SolveResult, dict[str, Any], SolveResult, str] | None:
-    _validate_params(n, horizon, budget, seed)
+    _validate_params(n, horizon, budget, seed, target_true_count=target_true_count)
     rng = random.Random(seed)
 
     for _ in range(budget):
-        actual_n, actual_horizon = _sample_dimensions(n, horizon, rng)
-        candidate = _sample_candidate(actual_n, actual_horizon, rng)
+        actual_n, actual_horizon = _sample_dimensions(
+            n, horizon, rng, target_true_count=target_true_count
+        )
+        candidate = _sample_candidate(
+            actual_n, actual_horizon, rng, target_true_count=target_true_count
+        )
 
         if _effective_clause_count(candidate["clauses"], actual_horizon) > _MAX_EFF_CLAUSES:
             continue
@@ -601,6 +735,11 @@ def _synthesize_core(
 
         result_sat = _THEORY.solve(candidate)
         if not result_sat.sat:
+            continue
+        if (
+            target_true_count is not None
+            and result_sat.formal_record["true_count"] != target_true_count
+        ):
             continue
 
         G_T = _build_implication_graph(
@@ -644,13 +783,26 @@ def synthesize(
     horizon: int | None = None,
     budget: int = 500,
     seed: int | None = None,
+    target_true_count: int | None = None,
 ) -> dict[str, Any] | None:
     """Return a certified SAT temporal_clause_logic spec, or None if budget exhausted."""
-    res = _synthesize_core(n=n, horizon=horizon, budget=budget, seed=seed)
+    res = _synthesize_core(
+        n=n,
+        horizon=horizon,
+        budget=budget,
+        seed=seed,
+        target_true_count=target_true_count,
+    )
     if res is None:
         return None
     candidate, result_sat, _twin, _result_unsat, solver_agreement = res
-    return _certify_sat(candidate, result_sat, solver_agreement)
+    sat_spec = _certify_sat(candidate, result_sat, solver_agreement)
+    if target_true_count is not None and sat_spec["true_count"] != target_true_count:
+        raise RuntimeError(
+            f"synthesize: certified true_count={sat_spec['true_count']} "
+            f"does not match target_true_count={target_true_count}"
+        )
+    return sat_spec
 
 
 def synthesize_pair(
@@ -658,6 +810,7 @@ def synthesize_pair(
     horizon: int | None = None,
     budget: int = 500,
     seed: int | None = None,
+    target_true_count: int | None = None,
     *,
     balanced_twin: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -673,6 +826,7 @@ def synthesize_pair(
         budget=budget,
         seed=seed,
         balanced_twin=balanced_twin,
+        target_true_count=target_true_count,
     )
     if res is None:
         raise RuntimeError(
@@ -681,6 +835,11 @@ def synthesize_pair(
         )
     candidate, result_sat, twin, result_unsat, solver_agreement = res
     sat_spec = _certify_sat(candidate, result_sat, solver_agreement)
+    if target_true_count is not None and sat_spec["true_count"] != target_true_count:
+        raise RuntimeError(
+            f"synthesize_pair: certified true_count={sat_spec['true_count']} "
+            f"does not match target_true_count={target_true_count}"
+        )
     unsat_spec = _certify_unsat(twin, result_unsat, solver_agreement)
     if balanced_twin and len(unsat_spec["clauses"]) != len(sat_spec["clauses"]):
         raise RuntimeError("synthesize_pair: balanced_twin violated clause count parity")
@@ -740,6 +899,13 @@ def build_parser(cfg: dict[str, Any] | None = None) -> argparse.ArgumentParser:
         help="Time horizon T in 1..5 (steps 0..T). Default: sampled.",
     )
     parser.add_argument(
+        "--target-true-count",
+        type=int,
+        default=None,
+        dest="target_true_count",
+        help="Target count of True (proposition, step) assignments in 1..n*(horizon+1)-1.",
+    )
+    parser.add_argument(
         "--budget",
         type=int,
         default=500,
@@ -780,6 +946,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             horizon=args.horizon,
             budget=args.budget,
             seed=args.seed,
+            target_true_count=args.target_true_count,
         )
         stem = f"n{sat_spec['n']}_h{sat_spec['horizon']}"
         sat_path, unsat_path = _prepare_output_paths(stem, args.output)

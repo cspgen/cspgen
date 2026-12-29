@@ -324,3 +324,137 @@ def test_cli_roundtrip(tmp_path: Path) -> None:
         assert ok, reason
         assert verify_spec(spec, require_cert=True) is True
         CertifiedTemporalClauseLogicSpec.model_validate(spec)
+
+
+@pytest.mark.parametrize(
+    ("n", "horizon", "target_true_count"),
+    [
+        (2, 1, 1),
+        (2, 1, 2),
+        (2, 1, 3),
+        (3, 2, 1),
+        (3, 2, 4),
+        (3, 2, 8),
+        (4, 4, 17),
+    ],
+)
+def test_target_true_count_exact_and_non_static(
+    n: int,
+    horizon: int,
+    target_true_count: int,
+) -> None:
+    sat_spec, unsat_spec = synthesize_pair(
+        n=n, horizon=horizon, seed=5, target_true_count=target_true_count
+    )
+    sat_only = synthesize(
+        n=n, horizon=horizon, seed=5, target_true_count=target_true_count
+    )
+    assert sat_only == sat_spec
+    assert sat_spec["true_count"] == target_true_count
+    assert sum(sum(vals) for vals in sat_spec["Model"].values()) == target_true_count
+    assert any(len(set(vals)) > 1 for vals in sat_spec["Model"].values())
+    scc_steps = {node["step"] for node in unsat_spec["contradiction_scc"]}
+    assert len(scc_steps) >= 2
+    for spec in (sat_spec, unsat_spec):
+        ok, reason = verify_candidate(spec)
+        assert ok, reason
+        assert verify_spec(spec, require_cert=True) is True
+        CertifiedTemporalClauseLogicSpec.model_validate(spec)
+
+
+@pytest.mark.parametrize(
+    ("n", "horizon", "target_true_count"),
+    [
+        (None, None, 3),
+        (None, None, 10),
+        (None, None, 20),
+        (2, None, 7),
+        (None, 2, 10),
+    ],
+)
+def test_target_true_count_with_omitted_dimensions(
+    n: int | None,
+    horizon: int | None,
+    target_true_count: int,
+) -> None:
+    spec_a = synthesize(
+        n=n, horizon=horizon, seed=9, target_true_count=target_true_count
+    )
+    spec_b = synthesize(
+        n=n, horizon=horizon, seed=9, target_true_count=target_true_count
+    )
+    assert spec_a is not None
+    assert spec_a == spec_b
+    assert spec_a["true_count"] == target_true_count
+    assert any(len(set(vals)) > 1 for vals in spec_a["Model"].values())
+    ok, reason = verify_candidate(spec_a)
+    assert ok, reason
+    CertifiedTemporalClauseLogicSpec.model_validate(spec_a)
+
+
+@pytest.mark.parametrize(
+    ("n", "horizon", "bad_target"),
+    [
+        (2, 1, True),
+        (2, 1, False),
+        (2, 1, 0),
+        (2, 1, -1),
+        (2, 1, 1.5),
+        (2, 1, "2"),
+        (2, 1, 4),
+        (2, 1, 5),
+        (2, None, 12),
+        (None, 1, 60),
+        (None, None, 60),
+    ],
+)
+def test_invalid_target_true_count_rejected_immediately(
+    n: int | None,
+    horizon: int | None,
+    bad_target: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _fail_solve(self: TemporalClauseLogicTheory, spec: dict[str, Any]) -> SolveResult:
+        raise AssertionError("solve should not be called for invalid target_true_count")
+
+    monkeypatch.setattr(TemporalClauseLogicTheory, "solve", _fail_solve)
+    with pytest.raises(ValueError, match="target_true_count"):
+        synthesize(n=n, horizon=horizon, target_true_count=bad_target)
+    with pytest.raises(ValueError, match="target_true_count"):
+        synthesize_pair(n=n, horizon=horizon, target_true_count=bad_target)
+
+
+def test_cli_target_true_count_roundtrip(tmp_path: Path) -> None:
+    out_sat = tmp_path / "temporal_target.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "cspgen",
+            "synthesize",
+            "--theory",
+            "temporal_clause_logic",
+            "--n",
+            "3",
+            "--horizon",
+            "1",
+            "--target-true-count",
+            "4",
+            "--seed",
+            "0",
+            "--output",
+            str(out_sat),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=_REPO_ROOT,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is True
+    assert payload["spec"]["true_count"] == 4
+    ok, reason = verify_candidate(payload["spec"])
+    assert ok, reason
+

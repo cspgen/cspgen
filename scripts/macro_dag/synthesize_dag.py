@@ -29,8 +29,8 @@ Supported theories in skeleton:
   T2.1  (step_precedence)            - source unit (linear chain, N_ord=1)
   T2.2a (critical_path_scheduling)   - sink unit or source unit
   T2.2b (parallel_workflow_cover)    - sink unit, source unit, or fixed source unit
-  T3.1  (binary_clause_logic)        - fixed source unit (fixed_spec/fixed_spec_unsat keys)
-  T3.2  (temporal_clause_logic)      - fixed unit (fixed_spec/fixed_spec_unsat keys)
+  T3.1  (binary_clause_logic)        - source unit (backward-calibrated True_count), standalone sink, or fixed unit (fixed_spec/fixed_spec_unsat)
+  T3.2  (temporal_clause_logic)      - source unit (backward-calibrated True_count), standalone sink, or fixed unit (fixed_spec/fixed_spec_unsat)
 
 Fixed-spec units (any topology: source, intermediate, or sink):
   Instead of synthesizer_params, provide fixed_spec + fixed_spec_unsat in the skeleton.
@@ -54,6 +54,15 @@ import networkx as nx
 
 from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_json_aware
 from cspgen._paths import output_root, resolve_data_file
+from generators.binary_clause_logic.backward_synthesizer import (
+    _make_balanced_twin as _make_binary_clause_logic_balanced_twin,
+)
+from generators.binary_clause_logic.backward_synthesizer import (
+    synthesize as synthesize_binary_clause_logic,
+)
+from generators.binary_clause_logic.backward_synthesizer import (
+    synthesize_pair as synthesize_binary_clause_logic_pair,
+)
 from generators.bipartite_vertex_cover.backward_synthesizer import (
     synthesize as synthesize_bipartite_vertex_cover,
 )
@@ -68,6 +77,30 @@ from generators.parallel_workflow_cover.backward_synthesizer import (
 )
 from generators.step_precedence.backward_synthesizer import (
     synthesize as synthesize_step_precedence,
+)
+from generators.temporal_clause_logic.backward_synthesizer import (
+    _MAX_EFF_CLAUSES as _TEMPORAL_CLAUSE_LOGIC_MAX_EFF_CLAUSES,
+)
+from generators.temporal_clause_logic.backward_synthesizer import (
+    _MAX_HORIZON as _TEMPORAL_CLAUSE_LOGIC_MAX_HORIZON,
+)
+from generators.temporal_clause_logic.backward_synthesizer import (
+    _MIN_N as _TEMPORAL_CLAUSE_LOGIC_MIN_N,
+)
+from generators.temporal_clause_logic.backward_synthesizer import (
+    _has_cross_step_scc as _temporal_clause_logic_has_cross_step_scc,
+)
+from generators.temporal_clause_logic.backward_synthesizer import (
+    _make_balanced_twin as _make_temporal_clause_logic_balanced_twin,
+)
+from generators.temporal_clause_logic.backward_synthesizer import (
+    _max_feasible_slots as _temporal_clause_logic_max_slots,
+)
+from generators.temporal_clause_logic.backward_synthesizer import (
+    synthesize as synthesize_temporal_clause_logic,
+)
+from generators.temporal_clause_logic.backward_synthesizer import (
+    synthesize_pair as synthesize_temporal_clause_logic_pair,
 )
 from generators.weighted_exclusion.backward_synthesizer import (
     synthesize as synthesize_weighted_exclusion,
@@ -85,6 +118,7 @@ from theories.macro_dag import (
     _unit_id_from_slug,
 )
 from theories.macro_dag_witness import assert_unique_entity_set_witnesses
+from verifiers.gates import run_gates
 
 # ---------------------------------------------------------------------------
 # Theory mappings
@@ -199,6 +233,7 @@ _CERTIFIED_FIELDS_BY_THEORY: dict[str, set[str]] = {
 
 # Required synthesizer_params keys per theory (sources may omit calibrated targets).
 _REQUIRED_SYNTHESIZER_PARAMS: dict[str, set[str]] = {
+    "binary_clause_logic": set(),
     "bipartite_vertex_cover": set(),
     "pair_exclusion": {"target_tau", "n_objects"},
     "critical_path_scheduling": {
@@ -208,8 +243,15 @@ _REQUIRED_SYNTHESIZER_PARAMS: dict[str, set[str]] = {
     },
     "step_precedence": set(),
     "parallel_workflow_cover": set(),
+    "temporal_clause_logic": set(),
     "weighted_exclusion": set(),
 }
+
+# Clause-logic theories (T3.1/T3.2): no scalar/ENTITY_SET input ports; True_count output.
+_CLAUSE_LOGIC_THEORIES: frozenset[str] = frozenset({
+    "binary_clause_logic",
+    "temporal_clause_logic",
+})
 
 # Theories with scalar bounds supporting slack, deficit, and Gate 4 cliffs.
 _SCALAR_THEORIES: frozenset[str] = frozenset({
@@ -466,6 +508,49 @@ def _validate_no_non_passive_intermediates(skeleton: dict) -> None:
             )
 
 
+def _validate_clause_logic_topology(
+    skeleton: dict,
+    sink_unit_ids: set[str],
+    source_unit_ids: set[str],
+) -> None:
+    """Enforce that T3.1/T3.2 units never receive incoming edges or break TC4/link invariants."""
+    for unit_id in sorted(skeleton["units"]):
+        theory = _get_theory_from_unit_id(unit_id)
+        if theory in _CLAUSE_LOGIC_THEORIES and unit_id not in source_unit_ids:
+            raise ValueError(
+                f"unit {unit_id!r} (theory={theory!r}) cannot receive incoming edges; "
+                f"{theory} has no scalar or ENTITY_SET input ports and can only appear "
+                "as a source or standalone sink unit"
+            )
+    unsat_target_unit = skeleton.get("unsat_target_unit")
+    if isinstance(unsat_target_unit, str) and unsat_target_unit in skeleton["units"]:
+        target_theory = _get_theory_from_unit_id(unsat_target_unit)
+        if (
+            target_theory in _CLAUSE_LOGIC_THEORIES
+            and unsat_target_unit not in sink_unit_ids
+        ):
+            raise ValueError(
+                f"unsat_target_unit {unsat_target_unit!r} (theory={target_theory!r}) "
+                f"has outgoing edges; {target_theory} outputs None on UNSAT and cannot "
+                "be unsat_target_unit when feeding downstream units"
+            )
+    standalone_clause_sinks = sorted(
+        uid
+        for uid in sink_unit_ids
+        if _get_theory_from_unit_id(uid) in _CLAUSE_LOGIC_THEORIES
+    )
+    if (
+        standalone_clause_sinks
+        and len(sink_unit_ids) > 1
+        and unsat_target_unit is None
+    ):
+        raise ValueError(
+            "multi-sink skeleton containing standalone clause-logic sink(s) "
+            f"{standalone_clause_sinks} requires explicit 'unsat_target_unit' "
+            "for TC4 single-UNSAT-core isolation"
+        )
+
+
 def _validate_skeleton(skeleton: dict) -> None:
     """Validate required keys, topology metadata, and unit params of the skeleton dict."""
     if "edges" not in skeleton:
@@ -475,7 +560,7 @@ def _validate_skeleton(skeleton: dict) -> None:
 
     units = set(skeleton["units"].keys())
     _validate_skeleton_edges(skeleton["edges"], units)
-    sink_unit_ids, _ = _determine_unit_topology(skeleton)
+    sink_unit_ids, source_unit_ids = _determine_unit_topology(skeleton)
     _validate_no_non_passive_intermediates(skeleton)
     _validate_skeleton_units(skeleton["units"], sink_unit_ids=sink_unit_ids)
 
@@ -486,6 +571,8 @@ def _validate_skeleton(skeleton: dict) -> None:
         raise ValueError(
             f"skeleton 'unsat_target_unit' {unsat_target_unit!r} must name a unit in skeleton['units']"
         )
+
+    _validate_clause_logic_topology(skeleton, sink_unit_ids, source_unit_ids)
 
     unsat_pattern = skeleton.get("unsat_pattern")
     if unsat_pattern is not None and unsat_pattern not in {"sink_local", "upstream_induced"}:
@@ -619,8 +706,10 @@ def _synthesize_unit(unit_id: str, params: dict, seed: int | None = None) -> dic
     if seed is not None:
         call_params = {**call_params, "seed": seed}
 
-    if theory == "bipartite_vertex_cover":
-        spec: dict | None = synthesize_bipartite_vertex_cover(**call_params)
+    if theory == "binary_clause_logic":
+        spec: dict | None = synthesize_binary_clause_logic(**call_params)
+    elif theory == "bipartite_vertex_cover":
+        spec = synthesize_bipartite_vertex_cover(**call_params)
     elif theory == "pair_exclusion":
         spec = synthesize_pair_exclusion(**call_params)
     elif theory == "critical_path_scheduling":
@@ -629,6 +718,8 @@ def _synthesize_unit(unit_id: str, params: dict, seed: int | None = None) -> dic
         spec = synthesize_step_precedence(**call_params)
     elif theory == "parallel_workflow_cover":
         spec = synthesize_parallel_workflow_cover(**call_params)
+    elif theory == "temporal_clause_logic":
+        spec = synthesize_temporal_clause_logic(**call_params)
     elif theory == "weighted_exclusion":
         spec = synthesize_weighted_exclusion(**call_params)
     else:
@@ -742,6 +833,69 @@ def _with_scalar_synth_kwargs(
     return updated
 
 
+def _verify_clause_logic_unsat_sink_pair(
+    unit_id: str,
+    theory: str,
+    sat_spec: dict,
+    unsat_spec: dict,
+) -> None:
+    """Verify balanced clause-count parity, TC1 prefilter, run_gates, and T3.2 cross-step SCC."""
+    sat_clean = _strip_certified_fields(sat_spec, theory)
+    unsat_clean = _strip_certified_fields(unsat_spec, theory)
+    if len(unsat_clean["clauses"]) != len(sat_clean["clauses"]):
+        raise RuntimeError(
+            f"UNSAT sink {unit_id!r} ({theory}) violated balanced clause-count parity: "
+            f"{len(unsat_clean['clauses'])} != {len(sat_clean['clauses'])}"
+        )
+    th = load_theory(theory)
+    if not th.prefilter(unsat_clean):
+        raise RuntimeError(
+            f"UNSAT sink {unit_id!r} ({theory}) failed TC1 prefilter (trivial unit contradiction)"
+        )
+    result_sat = th.solve(sat_clean)
+    result_unsat = th.solve(unsat_clean)
+    if not result_sat.sat:
+        raise RuntimeError(f"SAT sink {unit_id!r} ({theory}) solved as UNSAT")
+    if result_unsat.sat:
+        raise RuntimeError(f"UNSAT sink {unit_id!r} ({theory}) solved as SAT")
+    gate_result = run_gates(sat_clean, result_sat, result_unsat)
+    if not gate_result.passed:
+        raise RuntimeError(
+            f"UNSAT sink {unit_id!r} ({theory}) failed run_gates gate {gate_result.gate}: "
+            f"{gate_result.signal}"
+        )
+    if theory == "temporal_clause_logic" and not _temporal_clause_logic_has_cross_step_scc(
+        result_unsat
+    ):
+        raise RuntimeError(
+            f"UNSAT sink {unit_id!r} ({theory}) lacks a cross-step contradiction SCC"
+        )
+
+
+def _synthesize_clause_logic_sink_pair(
+    unit_id: str,
+    theory: str,
+    params: dict,
+    seed: int | None,
+) -> tuple[dict, dict]:
+    """Synthesize a jointly certified balanced (SAT, UNSAT) pair for a standalone T3.1/T3.2 sink."""
+    call_params = _prepare_synthesizer_params(params)
+    if seed is not None:
+        call_params = {**call_params, "seed": seed}
+    if theory == "binary_clause_logic":
+        sat_spec, unsat_spec = synthesize_binary_clause_logic_pair(
+            **call_params, balanced_twin=True
+        )
+    elif theory == "temporal_clause_logic":
+        sat_spec, unsat_spec = synthesize_temporal_clause_logic_pair(
+            **call_params, balanced_twin=True
+        )
+    else:
+        raise ValueError(f"unsupported clause-logic theory {theory!r}")
+    _verify_clause_logic_unsat_sink_pair(unit_id, theory, sat_spec, unsat_spec)
+    return sat_spec, unsat_spec
+
+
 def _synthesize_sinks(
     skeleton: dict,
     sink_unit_ids: set[str],
@@ -751,6 +905,7 @@ def _synthesize_sinks(
     sink_deficit: dict[str, int] | None = None,
     unsat_pattern: str | None = None,
     check_nontriviality: bool = False,
+    paired_unsat_sinks: dict[str, dict] | None = None,
 ) -> dict[str, dict]:
     """Synthesize terminal sink units (out-degree = 0) or copy fixed_spec sinks."""
     sink_specs: dict[str, dict] = {}
@@ -760,6 +915,14 @@ def _synthesize_sinks(
             sink_specs[unit_id] = copy.deepcopy(unit_info["fixed_spec"])
             continue
         theory = _get_theory_from_unit_id(unit_id)
+        if theory in _CLAUSE_LOGIC_THEORIES:
+            sat_spec, unsat_spec = _synthesize_clause_logic_sink_pair(
+                unit_id, theory, unit_info["synthesizer_params"], seed=next_seed()
+            )
+            sink_specs[unit_id] = sat_spec
+            if paired_unsat_sinks is not None:
+                paired_unsat_sinks[unit_id] = unsat_spec
+            continue
         s_val = (sink_slack or {}).get(unit_id, 0)
         d_val = (
             (sink_deficit or {}).get(unit_id, 1)
@@ -858,6 +1021,199 @@ def _require_min_source_target(
         )
 
 
+def _validate_clause_logic_explicit_target(
+    unit_id: str,
+    theory: str,
+    x_star: int,
+    params: dict,
+) -> None:
+    """Validate optional explicit target_true_count in source synthesizer_params."""
+    explicit_tc = params.get("target_true_count")
+    if explicit_tc is None:
+        return
+    if isinstance(explicit_tc, bool) or not isinstance(explicit_tc, int):
+        raise ValueError(
+            f"source unit {unit_id!r}: target_true_count must be an integer (not bool), "
+            f"got {explicit_tc!r}"
+        )
+    min_domain = 1 if theory == "temporal_clause_logic" else 0
+    if explicit_tc < min_domain:
+        raise ValueError(
+            f"source unit {unit_id!r}: target_true_count must be >= {min_domain} "
+            f"for {theory}, got {explicit_tc}"
+        )
+    if explicit_tc != x_star:
+        raise ValueError(
+            f"source unit {unit_id!r}: explicit target_true_count={explicit_tc} "
+            f"conflicts with backward-calibrated target {x_star}"
+        )
+
+
+def _validate_binary_clause_logic_source_bounds(
+    unit_id: str,
+    x_star: int,
+    params: dict,
+    *,
+    needs_unsat_drop: bool,
+    needs_unsat_raise: bool,
+    edge_scale: int,
+) -> None:
+    """Validate binary_clause_logic calibrated target against n and UNSAT headroom."""
+    min_x = 1 if needs_unsat_drop else 0
+    if x_star < min_x:
+        raise ValueError(
+            f"source unit {unit_id!r}: backward_targets() returned x_star={x_star} < {min_x} "
+            f"(scale={edge_scale}) for binary_clause_logic."
+        )
+    configured_n = params.get("n")
+    if configured_n is None:
+        return
+    if isinstance(configured_n, bool) or not isinstance(configured_n, int) or configured_n < 2:
+        raise ValueError(
+            f"source unit {unit_id!r}: n must be an integer >= 2, got {configured_n!r}"
+        )
+    if x_star > configured_n:
+        raise ValueError(
+            f"source unit {unit_id!r}: target_true_count={x_star} exceeds configured n={configured_n}"
+        )
+    if needs_unsat_raise and x_star + 1 > configured_n:
+        raise ValueError(
+            f"source unit {unit_id!r}: negative-scale UNSAT requires target_true_count >= "
+            f"{x_star + 1}, which exceeds configured n={configured_n}"
+        )
+
+
+def _validate_temporal_clause_logic_source_bounds(
+    unit_id: str,
+    x_star: int,
+    params: dict,
+    *,
+    needs_unsat_drop: bool,
+    needs_unsat_raise: bool,
+    edge_scale: int,
+) -> None:
+    """Validate temporal_clause_logic calibrated target against n, horizon, and UNSAT headroom."""
+    min_x = 2 if needs_unsat_drop else 1
+    if x_star < min_x:
+        raise ValueError(
+            f"source unit {unit_id!r}: backward_targets() returned x_star={x_star} < {min_x} "
+            f"(scale={edge_scale}) for temporal_clause_logic."
+        )
+    configured_n = params.get("n")
+    if configured_n is not None:
+        if (
+            isinstance(configured_n, bool)
+            or not isinstance(configured_n, int)
+            or configured_n < _TEMPORAL_CLAUSE_LOGIC_MIN_N
+        ):
+            raise ValueError(
+                f"source unit {unit_id!r}: n must be an integer >= "
+                f"{_TEMPORAL_CLAUSE_LOGIC_MIN_N} (not bool), got {configured_n!r}"
+            )
+    configured_horizon = params.get("horizon")
+    if configured_horizon is not None:
+        if (
+            isinstance(configured_horizon, bool)
+            or not isinstance(configured_horizon, int)
+            or configured_horizon < 1
+            or configured_horizon > _TEMPORAL_CLAUSE_LOGIC_MAX_HORIZON
+        ):
+            raise ValueError(
+                f"source unit {unit_id!r}: horizon must be an integer in "
+                f"1..{_TEMPORAL_CLAUSE_LOGIC_MAX_HORIZON} (not bool), got {configured_horizon!r}"
+            )
+    if (
+        configured_n is not None
+        and configured_horizon is not None
+        and configured_n * (configured_horizon + 1) > _TEMPORAL_CLAUSE_LOGIC_MAX_EFF_CLAUSES
+    ):
+        raise ValueError(
+            f"source unit {unit_id!r}: infeasible temporal_clause_logic parameters "
+            f"n * (horizon + 1) = {configured_n * (configured_horizon + 1)} "
+            f"> {_TEMPORAL_CLAUSE_LOGIC_MAX_EFF_CLAUSES}"
+        )
+    if (
+        configured_n is not None
+        and configured_horizon is None
+        and configured_n * 2 > _TEMPORAL_CLAUSE_LOGIC_MAX_EFF_CLAUSES
+    ):
+        raise ValueError(
+            f"source unit {unit_id!r}: infeasible temporal_clause_logic parameters "
+            f"n * 2 = {configured_n * 2} > {_TEMPORAL_CLAUSE_LOGIC_MAX_EFF_CLAUSES}"
+        )
+    max_true_count = _temporal_clause_logic_max_slots(configured_n, configured_horizon) - 1
+    if x_star > max_true_count:
+        raise ValueError(
+            f"source unit {unit_id!r}: target_true_count={x_star} exceeds max non-static "
+            f"true slots {max_true_count} for n={configured_n!r}, horizon={configured_horizon!r}"
+        )
+    if needs_unsat_raise and x_star + 1 > max_true_count:
+        raise ValueError(
+            f"source unit {unit_id!r}: negative-scale UNSAT requires target_true_count >= "
+            f"{x_star + 1}, which exceeds max non-static true slots {max_true_count} "
+            f"for n={configured_n!r}, horizon={configured_horizon!r}"
+        )
+
+
+def _calibrate_clause_logic_source(
+    skeleton: dict,
+    unit_id: str,
+    theory: str,
+    x_star: int,
+    params: dict,
+    *,
+    bound_interval: tuple[int | None, int | None] | None = None,
+) -> dict:
+    """Calibrate target_true_count for a binary_clause_logic or temporal_clause_logic source."""
+    if isinstance(x_star, bool) or not isinstance(x_star, int):
+        raise ValueError(
+            f"source unit {unit_id!r}: x_star must be an integer (not bool), got {x_star!r}"
+        )
+    if bound_interval is not None:
+        lo, hi = bound_interval
+        if lo is not None and x_star < lo:
+            raise ValueError(
+                f"source unit {unit_id!r}: target_true_count={x_star} violates lower bound {lo}"
+            )
+        if hi is not None and x_star > hi:
+            raise ValueError(
+                f"source unit {unit_id!r}: target_true_count={x_star} violates upper bound {hi}"
+            )
+    _validate_clause_logic_explicit_target(unit_id, theory, x_star, params)
+
+    edge_scale = _get_source_edge_scale(
+        skeleton, unit_id, target_unit=skeleton.get("unsat_target_unit")
+    )
+    unsat_pattern = skeleton.get("unsat_pattern")
+    needs_unsat_drop = edge_scale > 0 and unsat_pattern != "sink_local"
+    needs_unsat_raise = edge_scale < 0 and unsat_pattern != "sink_local"
+
+    if theory == "binary_clause_logic":
+        _validate_binary_clause_logic_source_bounds(
+            unit_id,
+            x_star,
+            params,
+            needs_unsat_drop=needs_unsat_drop,
+            needs_unsat_raise=needs_unsat_raise,
+            edge_scale=edge_scale,
+        )
+    elif theory == "temporal_clause_logic":
+        _validate_temporal_clause_logic_source_bounds(
+            unit_id,
+            x_star,
+            params,
+            needs_unsat_drop=needs_unsat_drop,
+            needs_unsat_raise=needs_unsat_raise,
+            edge_scale=edge_scale,
+        )
+    else:
+        raise ValueError(f"unsupported clause-logic theory {theory!r}")
+
+    calibrated = dict(params)
+    calibrated["target_true_count"] = x_star
+    return calibrated
+
+
 def _calibrate_source_params(
     skeleton: dict,
     unit_id: str,
@@ -917,10 +1273,42 @@ def _calibrate_source_params(
         _require_min_source_target(skeleton, unit_id, x_star, 2, 1)
         calibrated["target_cut_weight"] = float(x_star)
         return calibrated
+    if theory in _CLAUSE_LOGIC_THEORIES:
+        return _calibrate_clause_logic_source(
+            skeleton,
+            unit_id,
+            theory,
+            x_star,
+            params,
+            bound_interval=bound_interval,
+        )
     raise NotImplementedError(
         f"No target injection rule for source theory {theory!r} (unit {unit_id!r}). "
         "Add a calibration branch for this theory."
     )
+
+
+def _verify_clause_logic_source_target(
+    unit_id: str,
+    theory: str,
+    spec: dict,
+    expected_true_count: int,
+    bound_interval: tuple[int | None, int | None] | None = None,
+) -> None:
+    """Verify synthesized clause-logic source realizes expected true_count and bounds."""
+    realized = spec.get("true_count")
+    if isinstance(realized, bool) or not isinstance(realized, int) or realized != expected_true_count:
+        raise RuntimeError(
+            f"source unit {unit_id!r} ({theory}): synthesized true_count={realized!r} "
+            f"does not match calibrated target {expected_true_count}"
+        )
+    if bound_interval is not None:
+        lo, hi = bound_interval
+        if (lo is not None and realized < lo) or (hi is not None and realized > hi):
+            raise RuntimeError(
+                f"source unit {unit_id!r} ({theory}): synthesized true_count={realized} "
+                f"violates downstream bound interval {bound_interval}"
+            )
 
 
 def _synthesize_sources(
@@ -955,22 +1343,26 @@ def _synthesize_sources(
                 "Ensure every sink unit implements target_threshold() for its inject in_port."
             )
         x_star = targets[unit_id]
+        unit_bounds = (bounds or {}).get(unit_id)
         calibrated = _calibrate_source_params(
             skeleton,
             unit_id,
             theory,
             x_star,
             unit_info["synthesizer_params"],
-            bound_interval=(bounds or {}).get(unit_id),
+            bound_interval=unit_bounds,
         )
         x_sat = int(calibrated["target_L_min"]) if theory == "pair_exclusion" else x_star
         source_targets[unit_id] = x_sat
         call_params = _with_scalar_synth_kwargs(
             theory, calibrated, check_nontriviality=check_nontriviality
         )
-        source_specs[unit_id] = _synthesize_unit(
-            unit_id, call_params, seed=next_seed()
-        )
+        spec = _synthesize_unit(unit_id, call_params, seed=next_seed())
+        if theory in _CLAUSE_LOGIC_THEORIES:
+            _verify_clause_logic_source_target(
+                unit_id, theory, spec, x_sat, bound_interval=unit_bounds
+            )
+        source_specs[unit_id] = spec
 
     return source_specs, source_targets
 
@@ -1207,6 +1599,8 @@ def _validate_unsat_source_feasibility(
         "bipartite_vertex_cover": 1,
         "weighted_exclusion": 1,
         "step_precedence": 1,
+        "binary_clause_logic": 0,
+        "temporal_clause_logic": 1,
     }.get(theory, 1)
     if x_unsat < min_feasible:
         raise ValueError(
@@ -1429,6 +1823,13 @@ def _synthesize_unsat_source_unit(
             x_unsat=x_unsat,
             check_nontriviality=check_nontriviality,
         )
+    if theory in _CLAUSE_LOGIC_THEORIES:
+        _validate_unsat_source_feasibility(unit_id, theory, x_unsat)
+        call_params = dict(params)
+        call_params["target_true_count"] = x_unsat
+        spec = _synthesize_unit(unit_id, call_params, seed=next_seed())
+        _verify_clause_logic_source_target(unit_id, theory, spec, x_unsat)
+        return spec, None
     raise NotImplementedError(
         f"No UNSAT target rule for theory {theory!r} (unit {unit_id!r})"
     )
@@ -1445,6 +1846,16 @@ def _select_active_unsat_sources(
     ancestors = _ancestors_of(skeleton["edges"], unsat_target_unit)
     cand_sources = {u for u in source_unit_ids if u in ancestors}
     if not cand_sources:
+        target_info = skeleton["units"].get(unsat_target_unit, {})
+        target_theory = _get_theory_from_unit_id(unsat_target_unit)
+        is_standalone_clause_logic = target_theory in _CLAUSE_LOGIC_THEORIES
+        is_standalone_fixed = isinstance(target_info, dict) and "fixed_spec" in target_info
+        if (
+            skeleton.get("unsat_pattern") != "upstream_induced"
+            and ancestors == {unsat_target_unit}
+            and (is_standalone_clause_logic or is_standalone_fixed)
+        ):
+            return set()
         raise ValueError(
             f"unsat_target_unit {unsat_target_unit!r} has no ancestor source unit"
         )
@@ -1540,6 +1951,26 @@ def _synthesize_unsat_sources(
     return unsat_source_specs, unsat_edit_distances
 
 
+def _make_clause_logic_unsat_sink(
+    unit_id: str,
+    theory: str,
+    sat_spec: dict,
+    *,
+    seed: int | None = None,
+) -> dict:
+    """Construct and verify a balanced UNSAT twin for a standalone clause-logic sink unit."""
+    clean_sat = _strip_certified_fields(sat_spec, theory)
+    rng = random.Random(seed)
+    if theory == "binary_clause_logic":
+        unsat_spec = _make_binary_clause_logic_balanced_twin(clean_sat, rng)
+    elif theory == "temporal_clause_logic":
+        unsat_spec = _make_temporal_clause_logic_balanced_twin(clean_sat, rng)
+    else:
+        raise ValueError(f"unsupported clause-logic theory {theory!r}")
+    _verify_clause_logic_unsat_sink_pair(unit_id, theory, clean_sat, unsat_spec)
+    return unsat_spec
+
+
 def _synthesize_unsat_sink_unit(
     skeleton: dict,
     unit_id: str,
@@ -1548,11 +1979,20 @@ def _synthesize_unsat_sink_unit(
     *,
     deficit: int = 1,
     check_nontriviality: bool = False,
+    paired_unsat_sinks: dict[str, dict] | None = None,
 ) -> dict:
     """Re-synthesize a target sink at injected_value + deficit for sink_local UNSAT."""
     unit_info = skeleton["units"][unit_id]
     if "fixed_spec" in unit_info:
         return copy.deepcopy(unit_info["fixed_spec_unsat"])
+
+    theory = _get_theory_from_unit_id(unit_id)
+    if theory in _CLAUSE_LOGIC_THEORIES:
+        if paired_unsat_sinks is not None and unit_id in paired_unsat_sinks:
+            return copy.deepcopy(paired_unsat_sinks[unit_id])
+        return _make_clause_logic_unsat_sink(
+            unit_id, theory, materialized_unit_specs[unit_id], seed=next_seed()
+        )
 
     injected_ports = [
         _port_from_slug(edge["to"])
@@ -1571,7 +2011,6 @@ def _synthesize_unsat_sink_unit(
     y_inj = math.ceil(raw_inj) if isinstance(raw_inj, float) else int(raw_inj)
     raised = y_inj + deficit
 
-    theory = _get_theory_from_unit_id(unit_id)
     params = _with_scalar_synth_kwargs(
         theory,
         unit_info["synthesizer_params"],
@@ -1613,6 +2052,7 @@ def _select_unsat_sinks(
     *,
     sink_deficit: dict[str, int] | None = None,
     check_nontriviality: bool = False,
+    paired_unsat_sinks: dict[str, dict] | None = None,
 ) -> dict[str, dict]:
     """Select sink specs for UNSAT twin preserving TC4 single-core isolation."""
     unsat_pattern = skeleton.get("unsat_pattern")
@@ -1637,6 +2077,7 @@ def _select_unsat_sinks(
                     next_seed,
                     deficit=(sink_deficit or {}).get(uid, 1),
                     check_nontriviality=check_nontriviality,
+                    paired_unsat_sinks=paired_unsat_sinks,
                 )
             else:
                 unsat_sink_specs[uid] = copy.deepcopy(sink_specs[uid])
@@ -1646,8 +2087,17 @@ def _select_unsat_sinks(
     for unit_id in sorted(sink_unit_ids):
         unit_info = skeleton["units"][unit_id]
         is_target = unsat_target_unit is None or unit_id == unsat_target_unit
+        theory = _get_theory_from_unit_id(unit_id)
         if is_target and "fixed_spec" in unit_info:
             unsat_sink_specs[unit_id] = copy.deepcopy(unit_info["fixed_spec_unsat"])
+        elif is_target and theory in _CLAUSE_LOGIC_THEORIES:
+            if paired_unsat_sinks is not None and unit_id in paired_unsat_sinks:
+                unsat_sink_specs[unit_id] = copy.deepcopy(paired_unsat_sinks[unit_id])
+            else:
+                seed_val = next_seed() if next_seed is not None else None
+                unsat_sink_specs[unit_id] = _make_clause_logic_unsat_sink(
+                    unit_id, theory, sink_specs[unit_id], seed=seed_val
+                )
         else:
             unsat_sink_specs[unit_id] = copy.deepcopy(sink_specs[unit_id])
     return unsat_sink_specs
@@ -1708,6 +2158,10 @@ def _verify_unsat_core_isolation(
     if unsat_target_unit is not None and unsat_units != {unsat_target_unit}:
         raise RuntimeError(
             f"TC4 violation: expected UNSAT core {{{unsat_target_unit!r}}}, got {sorted(unsat_units)}"
+        )
+    if unsat_target_unit is None and len(unsat_units) != 1:
+        raise RuntimeError(
+            f"TC4 violation: expected single UNSAT core, got {sorted(unsat_units)}"
         )
     if skeleton.get("unsat_pattern") == "upstream_induced":
         unsat_sources = [u for u in sorted(source_unit_ids) if not unsat_map[u]]
@@ -2236,7 +2690,9 @@ def synthesize_dag(
             params = skeleton["units"][source].get("synthesizer_params", {})
             if params.get("unique_cover"):
                 params["preserve_cover_ids"] = True
-    sink_unit_ids, source_unit_ids = _determine_unit_topology(skeleton)
+    sink_unit_ids, raw_source_unit_ids = _determine_unit_topology(skeleton)
+    # Isolated units (in-degree=0, out-degree=0) are synthesized once as terminal sinks.
+    source_unit_ids = raw_source_unit_ids - sink_unit_ids
     is_training, sink_slack, sink_deficit, target_uid = _resolve_curriculum_config(
         skeleton,
         sink_unit_ids,
@@ -2261,6 +2717,7 @@ def synthesize_dag(
         return rng.randint(0, 2**32)
 
     unsat_pattern = skeleton.get("unsat_pattern")
+    paired_unsat_sinks: dict[str, dict] = {}
     # Step 1: Synthesise terminal sink units (out-degree = 0)
     sink_specs = _synthesize_sinks(
         skeleton,
@@ -2270,6 +2727,7 @@ def synthesize_dag(
         sink_deficit=sink_deficit if is_training else None,
         unsat_pattern=unsat_pattern,
         check_nontriviality=check_nontriviality,
+        paired_unsat_sinks=paired_unsat_sinks,
     )
 
     # Step 2: Pre-resolve ENTITY_SET suppliers (if any) & build projected MacroDAG stub
@@ -2403,6 +2861,7 @@ def synthesize_dag(
         next_seed=_next_seed,
         sink_deficit=sink_deficit if is_training else None,
         check_nontriviality=check_nontriviality,
+        paired_unsat_sinks=paired_unsat_sinks,
     )
     unsat_full_specs: dict[str, dict] = {
         **unsat_sink_specs,
