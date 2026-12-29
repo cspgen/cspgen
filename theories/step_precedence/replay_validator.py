@@ -69,11 +69,11 @@ def replay_validator(spec: dict[str, Any], model: dict[str, Any]) -> bool:
     # 1. Spec boundary validation
     entities, entity_set, dependencies = _validate_replay_spec(spec)
 
-    # 2. Model ingress check
+    # 2. Model ingress check (P5: malformed candidate returns False, never raises)
     if not isinstance(model, dict):
         return False
     if "Order" not in model:
-        raise KeyError("model missing required key: 'Order'")
+        return False
     ordering = model["Order"]
 
     # 3. Witness validation (returns False on invalid witness without raising)

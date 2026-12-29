@@ -95,6 +95,7 @@ Deterministic levels `L0`–`L2` render via `prose/renderers/<theory>.py` (and `
 
 - `--level {0,1,2,3}` / `--target-level {0,1,2,3}` -- difficulty level (`0`–`2` template, `3` LLM `adapt`)
 - `--wrap-mode {cascade,template,adapt}` -- `cascade` (default, degrades to `template-L0` floor on repair exhaustion), `template` (deterministic only), `adapt` (strict L3)
+- `--bridge-mode {explicit,latent}` -- (`certify-prose-dag` only) `explicit` (default, states injected bridge bounds) or `latent` (withholds injected bridge bounds and uses `supergraph_unit_specs` on `ENTITY_SET` targets)
 - `--model`, `--adapt-model`, `--extract-model` -- litellm model selection
 - `--adapt-temperature FLOAT` -- sampling temperature for `L3` `adapt()` (default `0.4`)
 - `--max-adapt-attempts INT` -- bounded `L3` semantic repair budget (`1..3`, default `2`)
@@ -145,9 +146,9 @@ PROSE_MODEL=openrouter/google/gemini-2.5-flash \
   python3 -m cspgen batch-prose generated/pair_exclusion --level 2 --min-grade A --json
 ```
 
-**Inspect deterministic L2 MacroDAG prose with latent bridges (`--no-gate`):**
+**Inspect deterministic L2 MacroDAG prose with latent bridges (`--bridge-mode latent --no-gate`):**
 ```bash
-python3 -m cspgen certify-prose-dag generated/macro_dag/budget_t21_t22a_sat.json --level 2 --theme lab_protocol --no-gate
+python3 -m cspgen certify-prose-dag generated/macro_dag/budget_t21_t22a_sat.json --level 2 --theme lab_protocol --bridge-mode latent --no-gate
 ```
 
 **Offline `--oracle` verification across the full 204-trial suite (`--eval-suite all`, `--per-theory-pairs 10`, `--require-unsat-cert`, `204 / 204`):**

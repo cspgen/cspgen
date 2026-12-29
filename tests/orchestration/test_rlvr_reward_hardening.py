@@ -567,3 +567,57 @@ def test_score_completion_parses_only_once(
     assert res_bad.passed is False and res_bad.reason == "parse_error"
     assert calls == 1
 
+
+@pytest.mark.parametrize(
+    "raw_payload",
+    [
+        # Stray trailing '}' with and without reasoning prefix
+        'Result: {"sat": true, "witness": {"a": 1}} }',
+        '{"sat": true, "witness": {"a": 1}}}',
+        '{"a": "}"} }',
+        'Note {foo: {"sat": true, "witness": {"a": 1}} }',
+        # Non-standard JSON constants across Stage 1 (direct), Stage 2 (fenced), Stage 3 (prefixed)
+        '{"sat": true, "x": NaN}',
+        '{"sat": true, "x": Infinity}',
+        '{"sat": true, "x": -Infinity}',
+        '```json\n{"sat": true, "x": NaN}\n```',
+        '```json\n{"sat": true, "x": Infinity}\n```',
+        '```json\n{"sat": true, "x": -Infinity}\n```',
+        'Result: {"sat": true, "x": NaN}',
+        'Result: {"sat": true, "x": Infinity}',
+        'Result: {"sat": true, "x": -Infinity}',
+        # Duplicate JSON keys across Stage 1 (direct), Stage 2 (fenced), Stage 3 (prefixed)
+        '{"sat": false, "sat": true}',
+        '{"sat": true, "witness": {"order": [], "order": ["A"]}}',
+        '```json\n{"sat": false, "sat": true}\n```',
+        'Result: {"sat": false, "sat": true}',
+        'Result: {"sat": true, "witness": {"order": [], "order": ["A"]}}',
+    ],
+    ids=[
+        "prefixed_stray_brace",
+        "direct_stray_brace",
+        "quoted_brace_then_stray_brace",
+        "prefix_open_brace_and_stray_brace",
+        "direct_nan",
+        "direct_infinity",
+        "direct_neg_infinity",
+        "fenced_nan",
+        "fenced_infinity",
+        "fenced_neg_infinity",
+        "stage3_nan",
+        "stage3_infinity",
+        "stage3_neg_infinity",
+        "direct_dup_top_key",
+        "direct_dup_nested_key",
+        "fenced_dup_top_key",
+        "stage3_dup_top_key",
+        "stage3_dup_nested_key",
+    ],
+)
+def test_parse_json_object_rejects_stray_brace_constants_and_duplicate_keys(
+    raw_payload: str,
+) -> None:
+    with pytest.raises(ValueError):
+        rlvr_reward_mod._parse_json_object(raw_payload)
+
+
