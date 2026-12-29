@@ -3,7 +3,7 @@ Extended MacroDAG motif integration and unit tests:
   - Multi-edge source scale resolution & mixed-sign contradiction detection
   - Intermediate synthesis for critical_path_scheduling and step_precedence
   - sink_local and negative-scale upstream_induced UNSAT isolation
-  - CertifiedMacroDAGSpec, TC4 single-UNSAT-core, upstream-induced UNSAT zero terminal-sink diff,
+  - CertifiedMacroDAGSpec, TC4 [single-unsat-core], upstream-induced UNSAT zero terminal-sink diff,
     parallel track invariance, prose checks matrix, theme pool overflow safety,
     and offline --oracle receiver pilot across all 5 extended-motif skeletons.
 """

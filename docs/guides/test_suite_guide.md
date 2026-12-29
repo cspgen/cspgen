@@ -36,7 +36,7 @@ For the scaffolding sequence (which test files to create and in what order) see 
 |---|---|
 | `tests/verifiers/test_gates_boundary.py` | Gates framework: `SpecContractError`, missing fields, `_spec_without` pattern |
 | `tests/adversarial/` | Cross-theory mutation tests for R4, R6, R7, R10, P5-P8 invariants (see §5 for slugs) |
-| `tests/meta/` | Meta-tests: doc/code consistency invariants (slug linter, scope staleness); cross-theory contract guards (Pydantic return-self, model_validate non-None); doc-to-solver port contract verification (`test_theory_doc_contracts.py`); AST structural invariants (`test_code_invariants.py`): bans validator decorators on extracted helpers (R4 [internal-invariants]), flags dead `isinstance(..., bool)` in `mode="after"` (R7 [boundary-validation]), bans bare `assert` in validator and `_check_*` methods (R4/R7 [internal-invariants/boundary-validation]), flags dead `else:` after unconditional `return`/`raise` (R1 [control-flow]), bans `return self` in extracted `_check_*(self) -> None:` helpers - the `-> None` return annotation is the discriminator that distinguishes helpers from the top-level dispatcher (R4 [internal-invariants]); canary fixtures for all five checks |
+| `tests/meta/` | Meta-tests: doc/code consistency invariants (slug linter, scope staleness); cross-theory contract guards (Pydantic return-self, model_validate non-None); doc-to-solver port contract verification (`test_theory_doc_contracts.py`); AST structural invariants (`test_code_invariants.py`): bans validator decorators on extracted helpers (R4 [internal-invariants]), flags dead `isinstance(..., bool)` in `mode="after"` (R7 [boundary-validation]), bans bare `assert` in validator and `_check_*` methods (R4 [internal-invariants] / R7 [boundary-validation]), flags dead `else:` after unconditional `return`/`raise` (R1 [control-flow]), bans `return self` in extracted `_check_*(self) -> None:` helpers - the `-> None` return annotation is the discriminator that distinguishes helpers from the top-level dispatcher (R4 [internal-invariants]); canary fixtures for all five checks |
 | `tests/cli/` | CLI correctness, flag parsing, manifest parity |
 | `tests/prose/` | Prose pipeline correctness; mock-based behavioral unit tests for P8 [prose-cert-loop] (items 1, 2, 4, 5) in `test_certify_prose_unit.py`; live LLM round-trip tests (`test_prose_pipeline.py`, see §1.4) |
 | `tests/orchestration/test_threshold_protocol.py` | Cross-theory `target_threshold()` contract testing across all supporting theories (`CriticalPathTheory`, `PairExclusionTheory`, `ParallelWorkflowCoverTheory`, `WeightedExclusionTheory`, `BipartiteVertexCoverTheory`, plus `StepPrecedenceTheory` asserting `NotImplementedError`). Verifies protocol invariants and **instance reuse cache isolation (R5 [variable-scope])**: asserts that sequential invocations on a reused instance (`solve(sat_spec)` -> `solve(structural_unsat_spec)` -> `target_threshold()`) do not leak stale metrics from the prior solve and strictly raise `pytest.raises(ValueError, match=r"solve\(\)")`. |
@@ -44,7 +44,7 @@ For the scaffolding sequence (which test files to create and in what order) see 
 | `tests/orchestration/test_inject_contract.py` | `inject()` and `InjectContract` unit contract: arithmetic transforms (`scale`, `offset`, affine), key handling (`KeyError` on missing port), immutability, `UpstreamUnsatError` upstream guard, ceiling division boundary proof |
 | `tests/orchestration/test_validate_inline_edge_list.py` | `validate_inline_edge_list()`: slug syntax, scale constraints, type consistency, port casing, mnemonic-axis check, registry membership, dimension compatibility, and unique input bindings |
 | `tests/eval/` | Receiver evaluation analysis tests (`test_analyze_eval.py`: paired twin metrics, yield, failure taxonomy, statistical summaries) |
-| `tests/macro_dag/` | MacroDAG synthesis, calibration, motif topology, budget scaling, TC4/TC5 twin-edit minimization, and nontriviality verification tests |
+| `tests/macro_dag/` | MacroDAG synthesis, calibration, motif topology, budget scaling, TC4 [single-unsat-core] / TC5 [minimal-unsat-edit] twin-edit minimization, and nontriviality verification tests |
 | `tests/training/` | Stratified curriculum batch builder and dataset audit tests (`test_build_curriculum_dataset.py`, `test_audit_dataset.py`) |
 
 P8.5 behavioral unit tests (greedy extraction decoding) must mock or spy on the underlying LLM provider call inside `extract()` - specifically the `litellm.completion(...)` invocation in `prose/prose_to_spec.py` - and assert that `temperature=0.0` is explicitly passed. Testing at the `extract()` function signature alone is insufficient: `extract()` has no `temperature` parameter, so the assertion must reach the provider call boundary. Patch `prose.prose_to_spec.litellm.completion` (not `client.chat.completions.create`; the module uses `litellm`).
@@ -326,7 +326,7 @@ When writing `pytest.raises(..., match=...)` in spec model and adversarial tests
 
 ### 4.1 Gate chain isolation via `monkeypatch`
 
-**Problem:** Testing Gate 3's behavior on a cyclic spec requires bypassing the replay validator - a cyclic spec has no valid topological ordering, so `validate_witness()` would legitimately fail, but that failure is not what Gate 3 is testing.
+**Problem:** Testing Gate 3 [bound-sole-cause] behavior on a cyclic spec requires bypassing the replay validator - a cyclic spec has no valid topological ordering, so `validate_witness()` would legitimately fail, but that failure is not what Gate 3 [bound-sole-cause] is testing.
 
 **Pattern:**
 
@@ -356,7 +356,7 @@ def test_gate3_cyclic_spec_caught(monkeypatch):
 **Three non-negotiable requirements:**
 
 1. **Patch the class, not the instance.** `run_gates()` calls `load_theory()`, which instantiates a fresh `TheoryClass()`. Any patch applied to a pre-existing instance has no effect.
-2. **Provide fake `SolveResult` objects that satisfy all gates before the one being tested.** If testing Gate 3, Gates 1 and 2 must see SAT-True and UNSAT-False respectively.
+2. **Provide fake `SolveResult` objects that satisfy all gates before the one being tested.** If testing Gate 3 [bound-sole-cause], Gates 1 and 2 must see SAT-True and UNSAT-False respectively.
 3. **Fake models need only the fields the targeted gate reads.** Do not reproduce the full solver output format in a fake - only add fields the gate under test actually inspects.
 
 The `monkeypatch` fixture automatically reverses after the test function exits. No explicit teardown is needed.
@@ -621,7 +621,7 @@ Standard theory tests must not import internal functions - they test at the publ
   * R5 `[variable-scope]` (instance cache isolation) -> `tests/orchestration/test_threshold_protocol.py` (sequential instance reuse: SAT -> structural UNSAT -> `target_threshold()` raises `pytest.raises(ValueError, match=r"solve\(\)")`).
   * R6 `[error-handling]` -> `tests/adversarial/test_presentation_safety.py`
   * R7 `[boundary-validation]` -> `tests/adversarial/test_relational_integrity.py`; §5.4 item 3 (undirected relation canonicalization tests)
-  * P4 `[spec-contract-layering]` -> `tests/theories/pair_exclusion/test_prefilter.py` (subset contract: accepts spec without `capacity`/`start`/`goal`); `tests/theories/pair_exclusion/test_solver.py` (full contract: rejects spec missing `capacity`). Scoped to `pair_exclusion` - see `code_audit_criteria.md` P4 for theory scope qualification.
+  * P4 `[spec-contract-layering]` -> `tests/theories/pair_exclusion/test_prefilter.py` (subset contract: accepts spec without `capacity`/`start`/`goal`); `tests/theories/pair_exclusion/test_solver.py` (full contract: rejects spec missing `capacity`). Scoped to `pair_exclusion` - see `code_audit_criteria.md` P4 [`spec-contract-layering`] for theory scope qualification.
   * P5 `[candidate-contract]` -> `tests/adversarial/test_candidate_contract.py`
   * P6 `[solver-consensus]` & R10 `[multistate-propagation]` (solver consensus) -> `tests/adversarial/test_solver_consensus.py`
   * P6.6 `[solver-consensus]` (cross-solver boundary domain parity) -> `tests/theories/{theory}/test_solver_{engine}.py` (pairwise boundary rejection parity between primary and secondary engines).

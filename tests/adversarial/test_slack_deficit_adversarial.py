@@ -4,9 +4,9 @@ Cross-theory triviality-cliff, split-cover, multi-deficit, and MacroDAG
 sink-side calibration adversarial suite.
 
 Covers:
-1. Gate 4 triviality-cliff exact off-by-one boundary attacks across all 5
+1. Gate 4 [nontriviality-cliff] exact off-by-one boundary attacks across all 5
    scalar-bounded theories (including float/disconnected-component cliffs) plus
-   structural theory Gate 4 skipping and malformed twin_spec / non-finite scalar
+   structural theory Gate 4 [nontriviality-cliff] skipping and malformed twin_spec / non-finite scalar
    SpecContractError propagation.
 2. T1.1 (bipartite_vertex_cover) connected split-cover uniqueness
    (count_min_vertex_covers == 1) simultaneous with positive slack, multi-deficit
@@ -15,11 +15,11 @@ Covers:
    (n_backtracking_steps >= 1), honest alcuin/solvable_at_tau on deadlock,
    MacroDAG odd-parity alignment, and non-passive T1.2 intermediate rejection.
 4. MacroDAG sink-side calibration adversarial cases: negative-scale tightening,
-   |scale| > 1 stepping and multi-hop signed chains, fan-out TC4 sibling
+   |scale| > 1 stepping and multi-hop signed chains, fan-out TC4 [single-unsat-core] sibling
    collision vs safe margins, and upstream_induced x_sat anti-shortcut pinning.
 5. End-to-end training batch synthesis + tools/verify_puzzle.py
    --check-nontriviality across linear, fan-out, and converging motifs, with
-   non-vacuous Gate 4a / Gate 4b mutation failure checks.
+   non-vacuous Gate 4a [sat-upper-cliff] / Gate 4b [unsat-lower-cliff] mutation failure checks.
 
 See docs/guides/code_audit_criteria.md R4 [internal-invariants],
 R7 [boundary-validation], R11 [mutable-input], P5 [candidate-contract],
@@ -330,7 +330,7 @@ def _mutate_sink_bound_and_refresh(
 
 
 # ===========================================================================
-# Pillar 1: Gate 4 Triviality-Cliff Boundary Suite (All 8 Theories)
+# Pillar 1: Gate 4 [nontriviality-cliff] Boundary Suite (All 8 Theories)
 # ===========================================================================
 
 _SCALAR_CLIFF_CASES: list[
@@ -366,7 +366,7 @@ def test_gate4_exact_off_by_one_cliffs_all_scalar_theories(
     l_triv: int | float,
     step: int | float,
 ) -> None:
-    """Gate 4a (< U_triv) and Gate 4b (>= L_triv) enforce exact off-by-one cliffs."""
+    """Gate 4a [sat-upper-cliff] (< U_triv) and Gate 4b [unsat-lower-cliff] (>= L_triv) enforce exact off-by-one cliffs."""
     theory = load_theory(theory_name)
     base_spec = builder()
     assert theory.has_scalar_bound() is True
@@ -380,7 +380,7 @@ def test_gate4_exact_off_by_one_cliffs_all_scalar_theories(
         theory_name, valid_sat, valid_unsat, check_nontriviality=True
     ).passed is True
 
-    # Gate 4a rejects == U_triv and > U_triv
+    # Gate 4a [sat-upper-cliff] rejects == U_triv and > U_triv
     for bad_sat_val in (u_triv, u_triv + step):
         trivial_sat = {**base_spec, field: bad_sat_val}
         res_4a = _solve_and_gate(
@@ -390,7 +390,7 @@ def test_gate4_exact_off_by_one_cliffs_all_scalar_theories(
         assert res_4a.gate == 4
         assert res_4a.signal is not None and "Gate 4a" in res_4a.signal
 
-    # Gate 4b rejects < L_triv (L_triv - step)
+    # Gate 4b [unsat-lower-cliff] rejects < L_triv (L_triv - step)
     trivial_unsat = {**base_spec, field: l_triv - step}
     res_4b = _solve_and_gate(
         theory_name, valid_sat, trivial_unsat, check_nontriviality=True
@@ -512,7 +512,7 @@ def test_structural_theories_skip_gate4_and_reject_invalid_deficits(
     theory_name: str,
     pair_factory: Callable[[], tuple[dict[str, Any], dict[str, Any]]],
 ) -> None:
-    """Structural theories skip Gate 4 cleanly and enforce unit-deficit guard."""
+    """Structural theories skip Gate 4 [nontriviality-cliff] cleanly and enforce unit-deficit guard."""
     theory = load_theory(theory_name)
     assert theory.has_scalar_bound() is False
     sat_spec, unsat_spec = pair_factory()
@@ -526,7 +526,7 @@ def test_structural_theories_skip_gate4_and_reject_invalid_deficits(
     assert run_gates(
         sat_spec, res_sat, res_unsat, check_nontriviality=True, twin_spec=unsat_spec
     ).passed is True
-    # Structural early-exit occurs before Gate 4 twin_spec inspection
+    # Structural early-exit occurs before Gate 4 [nontriviality-cliff] twin_spec inspection
     assert run_gates(
         sat_spec, res_sat, res_unsat, check_nontriviality=True, twin_spec={"bad": 1}
     ).passed is True
@@ -550,7 +550,7 @@ def test_gate4_malformed_twin_spec_and_non_finite_cliff_raise_spec_contract_erro
     res_sat = theory.solve(sat_spec)
     res_unsat = theory.solve(unsat_spec)
 
-    # _validate_twin_spec runs before Gate 4a check
+    # _validate_twin_spec runs before Gate 4a [sat-upper-cliff] check
     for bad_twin in (
         "not_a_dict",
         {**unsat_spec, "theory": "bipartite_vertex_cover"},
@@ -565,7 +565,7 @@ def test_gate4_malformed_twin_spec_and_non_finite_cliff_raise_spec_contract_erro
                 twin_spec=cast(Any, bad_twin),
             )
 
-    # Non-finite or bool return values from any Gate 4 cliff/scalar method raise SpecContractError
+    # Non-finite or bool return values from any Gate 4 [nontriviality-cliff] method raise SpecContractError
     good_sat = _make_critical_path_spec(deadline=9)
     good_res_sat = theory.solve(good_sat)
     for method_name in ("scalar_bound", "trivial_sat_bound", "trivial_unsat_bound"):
@@ -632,7 +632,7 @@ def test_make_twin_mutation_purity_and_cliff_order_invariance() -> None:
 
 
 def test_bipartite_vertex_cover_connected_split_cover_unique_slack_and_deficit() -> None:
-    """T1.1 connected split-cover simultaneously achieves unique MVC, slack > 0, Gate 4."""
+    """T1.1 connected split-cover simultaneously achieves unique MVC, slack > 0, Gate 4 [nontriviality-cliff]."""
     theory = BipartiteVertexCoverTheory()
 
     sat_spec, unsat_spec = synthesize_bipartite_vertex_cover_pair(
@@ -778,7 +778,7 @@ def test_pair_exclusion_multi_deficit_backtracking_and_zero_cap_boundary() -> No
     with pytest.raises(ValueError):
         theory.make_twin(sat_spec, deficit=5)
 
-    # Deficit == tau gives capacity=0: solver UNSAT, Gate 4b fails, schema/verifier reject
+    # Deficit == tau gives capacity=0: solver UNSAT, Gate 4b [unsat-lower-cliff] fails, schema/verifier reject
     zero_twin = theory.make_twin(sat_spec, deficit=4)
     assert zero_twin["capacity"] == 0
     zero_res = theory.solve(zero_twin)
@@ -1088,7 +1088,7 @@ def test_macro_dag_negative_scale_budget_consumption(tmp_path: Path) -> None:
 
 
 def test_macro_dag_non_unit_scale_stepping_and_signed_chains(tmp_path: Path) -> None:
-    """|scale| > 1 stepping and multi-hop signed chain pinning keep TC4 isolated."""
+    """|scale| > 1 stepping and multi-hop signed chain pinning keep TC4 [single-unsat-core] isolated."""
     # Direct _solve_unsat_x checks where unstepped _solve_for_x misses k_star - deficit
     # scale=3, offset=1, k_star=10, deficit=2 => k_unsat=8, ceil(7/3)=3 -> 10 (must step to 2 -> 7)
     x_pos = _solve_unsat_x(10, 2, 3, 1)
@@ -1189,7 +1189,7 @@ def test_macro_dag_non_unit_scale_stepping_and_signed_chains(tmp_path: Path) -> 
 
 
 def test_macro_dag_fanout_tc4_sibling_collision_vs_safe_margin(tmp_path: Path) -> None:
-    """Fan-out rejects deficit that starves a non-target sibling (TC4) and accepts safe deficit."""
+    """Fan-out rejects deficit that starves a non-target sibling (TC4 [single-unsat-core]) and accepts safe deficit."""
     skel = {
         "unsat_pattern": "upstream_induced",
         "unsat_target_unit": "u2:T1.2b",
@@ -1217,7 +1217,7 @@ def test_macro_dag_fanout_tc4_sibling_collision_vs_safe_margin(tmp_path: Path) -
     }
     skel_path = _write_json(tmp_path / "fanout_tc4.json", skel)
 
-    # deficit=2 forces x_unsat=3 < 4 = k*(u3:T1.2b) -> TC4 sibling collision
+    # deficit=2 forces x_unsat=3 < 4 = k*(u3:T1.2b) -> TC4 [single-unsat-core] sibling collision
     with pytest.raises(ValueError, match="TC4 fan-out sibling safety"):
         synthesize_dag(
             str(skel_path),
@@ -1426,7 +1426,7 @@ def _build_motif_skeleton(motif: str, tmp_path: Path) -> Path:
         }
         return _write_json(tmp_path / "motif_fan_out.json", skel)
     if motif == "converging":
-        # Derived from fan_in_t11_t21_t22a.json with 2-layer 10-node sink for Gate 4 headroom
+        # Derived from fan_in_t11_t21_t22a.json with 2-layer 10-node sink for Gate 4 [nontriviality-cliff] headroom
         skel = {
             "unsat_pattern": "upstream_induced",
             "unsat_target_unit": "u3:T2.2a",
@@ -1538,7 +1538,7 @@ def test_e2e_training_batch_verify_puzzle_and_nonvacuous_mutations(
     )
     assert unpaired_ok.returncode == 0, unpaired_ok.stderr
 
-    # Non-vacuous Gate 4a mutation: push target scalar sink bound up to U_triv
+    # Non-vacuous Gate 4a [sat-upper-cliff] mutation: push target scalar sink bound up to U_triv
     sink_spec = sat_doc["unit_specs"][target_sink]
     sink_theory = load_theory(sink_spec["theory"])
     u_triv = sink_theory.trivial_sat_bound(sink_spec)
@@ -1550,7 +1550,7 @@ def test_e2e_training_batch_verify_puzzle_and_nonvacuous_mutations(
     assert proc_4a.returncode == 1
     assert "Gate 4a failed" in proc_4a.stderr
 
-    # Non-vacuous Gate 4b mutation: push target UNSAT core sink bound down to L_triv - 1
+    # Non-vacuous Gate 4b [unsat-lower-cliff] mutation: push target UNSAT core sink bound down to L_triv - 1
     unsat_sink_spec = unsat_doc["unit_specs"][target_sink]
     l_triv = sink_theory.trivial_unsat_bound(unsat_sink_spec)
     mut_unsat = _mutate_sink_bound_and_refresh(

@@ -74,7 +74,7 @@ docs/
 
 ## Step 2 - Implement `TheoryBase`
 
-Your `solver.py` must subclass `TheoryBase` from `theories/base.py` and implement its ten core interface methods (plus the Gate 4 cliff interface for scalar-bounded theories and `_require_unit_deficit` for structural twins). Seven require an override in the solver pipeline; three have defaults (plus opt-in cliff defaults) and must be reviewed. Implement them in this order - each one gates the next.
+Your `solver.py` must subclass `TheoryBase` from `theories/base.py` and implement its ten core interface methods (plus the Gate 4 [`nontriviality-cliff`] cliff interface for scalar-bounded theories and `_require_unit_deficit` for structural twins). Seven require an override in the solver pipeline; three have defaults (plus opt-in cliff defaults) and must be reviewed. Implement them in this order - each one gates the next.
 
 **Solver pipeline vs. prose pipeline.** The ten methods below are the solver pipeline - called by `run_gates`, gate tests, and the catalog builder. `TheoryBase` also declares prose/equivalence methods (`equivalence_check`, `extractor_schema`, `diagnose`, and the legacy `format_template_vars` stub) for the prose pipeline; live deterministic prose rendering uses `prose/renderers/<theory>.py` (registered in `prose/renderers/__init__.py`). These raise `NotImplementedError` by default and are never called by `run_gates` or the solver tests. Implement `equivalence_check` (see §2k) when adding extraction equivalence tests or building the prose pipeline; leave the remaining prompt/extractor methods unimplemented until prose work begins.
 
@@ -148,9 +148,9 @@ Returns the UNSAT twin - a minimal tightening mutation that makes the puzzle uns
 
 ### 2d. `make_unconstrained(spec) -> dict`
 
-Returns a copy with the scalar bound relaxed to a non-binding value (e.g. capacity = len(spec['objects']), path budget = |E|). Gate 3 uses this to confirm that UNSAT is caused by the scalar bound alone, not structural unreachability. For pair_exclusion: `capacity = len(spec['objects'])`.
+Returns a copy with the scalar bound relaxed to a non-binding value (e.g. capacity = len(spec['objects']), path budget = |E|). Gate 3 [`bound-sole-cause`] uses this to confirm that UNSAT is caused by the scalar bound alone, not structural unreachability. For pair_exclusion: `capacity = len(spec['objects'])`.
 
-Only called when `has_scalar_bound()` returns `True` (§2h). Theories that return `False` from `has_scalar_bound()` never have this method called by `run_gates` - Gate 3 short-circuits before reaching it.
+Only called when `has_scalar_bound()` returns `True` (§2h). Theories that return `False` from `has_scalar_bound()` never have this method called by `run_gates` - Gate 3 [`bound-sole-cause`] short-circuits before reaching it.
 
 ---
 
@@ -208,7 +208,7 @@ def validate_boundary_conditions(self, spec):
 
 **Default: `True`.** Override to `False` for structural theories.
 
-Controls whether `run_gates` runs Gate 3 and optional Gate 4. When `False`, Gate 3 is skipped entirely (`make_unconstrained` is never called) and opt-in Gate 4 (`check_nontriviality=True`) is also skipped automatically. Use `False` for theories where UNSAT is a structural property (e.g. a directed cycle in a DAG, unsatisfiable 2-SAT clauses) rather than a scalar-bound violation - there is no scalar to relax.
+Controls whether `run_gates` runs Gate 3 [`bound-sole-cause`] and optional Gate 4 [`nontriviality-cliff`]. When `False`, Gate 3 [`bound-sole-cause`] is skipped entirely (`make_unconstrained` is never called) and opt-in Gate 4 [`nontriviality-cliff`] (`check_nontriviality=True`) is also skipped automatically. Use `False` for theories where UNSAT is a structural property (e.g. a directed cycle in a DAG, unsatisfiable 2-SAT clauses) rather than a scalar-bound violation - there is no scalar to relax.
 
 ```python
 # step_precedence: solvability = acyclicity; no scalar bound to relax
@@ -216,7 +216,7 @@ def has_scalar_bound(self) -> bool:
     return False
 ```
 
-**Illustrative future-theory note (not implemented in `theories/`).** For a scalar-bounded edge-cut budget theory with upper threshold $K$, return `True` and implement `make_unconstrained` to relax $K$ (`K = |E|`) so Gate 3 still asks whether UNSAT is caused by the $K$-constraint alone.
+**Illustrative future-theory note (not implemented in `theories/`).** For a scalar-bounded edge-cut budget theory with upper threshold $K$, return `True` and implement `make_unconstrained` to relax $K$ (`K = |E|`) so Gate 3 [`bound-sole-cause`] still asks whether UNSAT is caused by the $K$-constraint alone.
 
 ---
 
@@ -285,12 +285,12 @@ def equivalence_check(spec_orig: dict, spec_extr: dict) -> bool | None:
 
 ### 2l. `ThresholdProtocol` and cliff bounds (`target_threshold`, `scalar_bound`, `trivial_sat_bound`, `trivial_unsat_bound`)
 
-**Defined for scalar-bounded theories (`has_scalar_bound() == True`).** Enables `MacroDAG.backward_bounds()` / `backward_targets()` and opt-in Gate 4 non-triviality checks in `verifiers/gates.py` and `tools/verify_puzzle.py --check-nontriviality` without branching on theory-specific field names:
+**Defined for scalar-bounded theories (`has_scalar_bound() == True`).** Enables `MacroDAG.backward_bounds()` / `backward_targets()` and opt-in Gate 4 [`nontriviality-cliff`] non-triviality checks in `verifiers/gates.py` and `tools/verify_puzzle.py --check-nontriviality` without branching on theory-specific field names:
 
 - `target_threshold(in_port) -> int | float`: returns the cached structural threshold for the theory's scalar in-port (set during `solve()`, including on metric UNSAT). Raise `NotImplementedError` for any other `in_port`, raise `ValueError` if called before `solve()`, and clear any prior cached value on structural failure (e.g., cycles or non-bipartite graphs) so reused solver instances never leak stale thresholds. See the per-theory table in [MacroDAG Guide](macro_dag_guide.md#step-5---backward-targets-generator-calibration).
 - `scalar_bound(spec) -> int | float`: returns the active scalar budget/bound carried by `spec` (e.g. `capacity`, `deadline`, `budget`, `workers`, `k`).
-- `trivial_sat_bound(spec) -> int | float`: returns the tightest trivial SAT upper cliff $U_{\mathrm{triv}}(G)$ above/at which `spec` becomes trivially SAT (`scalar_bound(spec) < U_triv(G)` fails Gate 4a when violated).
-- `trivial_unsat_bound(spec) -> int | float`: returns the tightest trivial UNSAT lower cliff $L_{\mathrm{triv}}(G)$ below which an UNSAT twin becomes trivially UNSAT (`scalar_bound(twin_spec) >= L_triv(twin_spec)` fails Gate 4b when `twin_spec` is provided and violated).
+- `trivial_sat_bound(spec) -> int | float`: returns the tightest trivial SAT upper cliff $U_{\mathrm{triv}}(G)$ above/at which `spec` becomes trivially SAT (`scalar_bound(spec) < U_triv(G)` fails Gate 4a [`sat-upper-cliff`] when violated).
+- `trivial_unsat_bound(spec) -> int | float`: returns the tightest trivial UNSAT lower cliff $L_{\mathrm{triv}}(G)$ below which an UNSAT twin becomes trivially UNSAT (`scalar_bound(twin_spec) >= L_triv(twin_spec)` fails Gate 4b [`unsat-lower-cliff`] when `twin_spec` is provided and violated).
 
 Structural theories leave the `TheoryBase` defaults (raising `NotImplementedError`).
 
@@ -333,7 +333,7 @@ THEORY_REGISTRY = {
 
 ## Step 3 - Gate chain test
 
-Write `test_gate_chain.py` in `tests/theories/your_theory/`. It exercises the gate framework (`verifiers/gates.py`) via your theory as the concrete specimen. Minimum coverage: one full-chain pass (SAT twin SAT, UNSAT twin UNSAT, gates pass), plus one test per gate failure mode (and opt-in Gate 4 `check_nontriviality=True` with `twin_spec` for scalar-bounded theories).
+Write `test_gate_chain.py` in `tests/theories/your_theory/`. It exercises the gate framework (`verifiers/gates.py`) via your theory as the concrete specimen. Minimum coverage: one full-chain pass (SAT twin SAT, UNSAT twin UNSAT, gates pass), plus one test per gate failure mode (and opt-in Gate 4 [`nontriviality-cliff`] `check_nontriviality=True` with `twin_spec` for scalar-bounded theories).
 
 ```python
 from theories.your_theory.solver import YourTheory  # replace YourTheory with your actual subclass name
@@ -371,7 +371,7 @@ def test_gate2_unsat_twin_sat(regression_spec):
 
 `generators/your_theory/backward_synthesizer.py` implements the proposal loop: sample a candidate spec, call `prefilter`, set the SAT bound (`threshold + slack`), construct the UNSAT twin (`make_twin(..., deficit=deficit)`), run gates (with optional `check_nontriviality=True`), and certify the first candidate that passes within budget.
 
-The `pair_exclusion` generator is the reference: it samples random bipartite predation graphs, pre-filters by `tau(G)`, solves at `cap = tau + slack` (default `slack = 0` for Benchmark/Eval parity), builds the UNSAT twin at `deficit` (default `deficit = 1`), runs Gates 1-3 (plus optional Gate 4), and certifies. Scalar-bounded generators expose `slack`, `deficit`, and `check_nontriviality` so training sets can widen the margin smoothly without changing Benchmark/Eval defaults.
+The `pair_exclusion` generator is the reference: it samples random bipartite predation graphs, pre-filters by `tau(G)`, solves at `cap = tau + slack` (default `slack = 0` for Benchmark/Eval parity), builds the UNSAT twin at `deficit` (default `deficit = 1`), runs Gates 1-3 (plus optional Gate 4 [`nontriviality-cliff`]), and certifies. Scalar-bounded generators expose `slack`, `deficit`, and `check_nontriviality` so training sets can widen the margin smoothly without changing Benchmark/Eval defaults.
 
 **What is theory-specific here:**
 

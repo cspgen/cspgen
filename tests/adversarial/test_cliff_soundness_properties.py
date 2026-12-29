@@ -13,7 +13,7 @@ and verifies:
      L_triv > domain_min.
   3. Universal ordering L_triv <= theta <= U_triv (and L_triv <= tau <= alcuin
      <= U_triv for pair_exclusion).
-  4. Strict interior Gate 4 pass via run_gates(..., check_nontriviality=True).
+  4. Strict interior Gate 4 [nontriviality-cliff] pass via run_gates(..., check_nontriviality=True).
   5. Edgeless cliff contracts for weighted_exclusion and bipartite_vertex_cover.
 """
 
@@ -471,7 +471,7 @@ def _sample_weighted_family(
             weights[v] = float(pool[-1])
         items.append((_make_weighted_exclusion_spec(entities, edges, weights), is_exact, "isolated"))
 
-    # 4. Split-cover graphs for strict interior Gate 4 windows
+    # 4. Split-cover graphs for strict interior Gate 4 [nontriviality-cliff] windows
     for idx in range(10):
         n_bridges = 2 + (idx % 3)
         bridge_w = float(pool[idx % 4])
@@ -617,7 +617,7 @@ def _sample_parallel_workflow_cover_specs() -> list[dict[str, Any]]:
     rng = random.Random(202603)
     specs: list[dict[str, Any]] = []
 
-    # 1. Multi-chain trap DAGs (strict interior Gate 4 windows)
+    # 1. Multi-chain trap DAGs (strict interior Gate 4 [nontriviality-cliff] windows)
     for idx in range(16):
         target_alpha = 3 + (idx % 3)
         min_gap = 1 + (idx % 2)

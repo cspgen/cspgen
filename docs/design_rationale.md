@@ -10,7 +10,7 @@ For operational details and CLI contracts, prefer live code, `python3 -m cspgen 
 
 ### Jo-block composability
 
-`cspgen` follows a gauge-block ("Jo-block") composability model: every theory unit is individually certified in polynomial time (or bounded cross-checked verification), and units compose through an acyclic [MacroDAG](guides/macro_dag_guide.md) whose certification survives composition. A composed puzzle carries both end-to-end parameter replay and single-unit-flip UNSAT isolation (TC4): flipping one targeted unit provably flips the composite verdict without hidden second defects.
+`cspgen` follows a gauge-block ("Jo-block") composability model: every theory unit is individually certified in polynomial time (or bounded cross-checked verification), and units compose through an acyclic [MacroDAG](guides/macro_dag_guide.md) whose certification survives composition. A composed puzzle carries both end-to-end parameter replay and single-unit-flip UNSAT isolation (TC4 [`single-unsat-core`]): flipping one targeted unit provably flips the composite verdict without hidden second defects.
 
 ### The accepted P-time trade-off
 
@@ -121,12 +121,12 @@ Python types (`int`, `float`) cannot distinguish a crossing count from a worker 
 - **In-port disjointness:** Incoming fan-in edges at a node must target distinct in-ports, preventing implicit arity-3 collisions on a single parameter.
 - **Acyclic MacroDAG:** Verified via `nx.is_directed_acyclic_graph`, keeping execution linear in the unit graph.
 - **Single-pass interlock:** An inject adapter must run in one pass without search or backtracking; otherwise it hides an NP-time unit and belongs in `theories/`.
-- **TC4 single-UNSAT-core isolation:** Each UNSAT twin isolates one defect. Motifs prone to ambiguous multi-core failures (such as Crown/W-shape patterns) are excluded from the benchmark suite policy, and `fixed_spec` twins share identical upstream specs outside the target path.
+- **TC4 [`single-unsat-core`] isolation:** Each UNSAT twin isolates one defect. Motifs prone to ambiguous multi-core failures (such as Crown/W-shape patterns) are excluded from the benchmark suite policy, and `fixed_spec` twins share identical upstream specs outside the target path.
 - **Graph-intrinsic vs. `None`-sentinel UNSAT out-ports:** Some ports remain well-defined even when a unit fails its scalar bound (e.g., `T1.1.Vertex_cover_size`), while UNSAT-gated ports (e.g., `T1.2.Min_solution_steps`, `T1.2b.Cut_weight`) emit `None` and raise `UpstreamUnsatError` to halt forward evaluation cleanly.
 
 ### Passive relay saturation risk
 
-In TC4 sink-local pairs, an upstream unit that passes a value passively can sometimes be bypassed by solving the sink alone. Three structural mitigations address this: (1) `upstream_induced` UNSAT pairs where the fault originates upstream, (2) intermediate-value emission / diagnostic checks, and (3) twin segregation across contexts during training/evaluation.
+In TC4 [`single-unsat-core`] sink-local pairs, an upstream unit that passes a value passively can sometimes be bypassed by solving the sink alone. Three structural mitigations address this: (1) `upstream_induced` UNSAT pairs where the fault originates upstream, (2) intermediate-value emission / diagnostic checks, and (3) twin segregation across contexts during training/evaluation.
 
 ---
 
@@ -145,9 +145,9 @@ Metric theories follow a uniform upward-monotonicity convention: `bound >= thres
 - Under training calibration (`--mode training`), sink-side `sink_slack` (`k_eff = k_star + sink_slack`) and `deficit` (`k_unsat = k_star - deficit`) are applied **before** edge inversion, accounting for `|scale| > 1` stepping, `T1.2` odd-parity alignment, `x_sat` anti-shortcut pinning, and fan-out sibling safety.
 - **Why non-passive `T1.2` intermediates reject positive downstream slack:** `T1.2`'s `Min_solution_steps` (`L_min`) depends functionally on its `capacity` input rather than passing through passively, and there is no general closed-form inverse `required_input_for_target()` on `TheoryBase`. Rejecting positive downstream slack behind scalar-emitting `T1.2` intermediates prevents silent miscalibration.
 
-### Gate 4 non-triviality cliffs
+### Gate 4 [`nontriviality-cliff`] non-triviality cliffs
 
-Benchmark mode defaults to sharp transitions (`slack=0, deficit=1`). Training and curriculum modes optionally introduce positive slack and larger deficits, which risks emitting trivially solvable or trivially impossible bounds. Opt-in **Gate 4** (`verifiers/gates.py`) enforces the sandwich invariant:
+Benchmark mode defaults to sharp transitions (`slack=0, deficit=1`). Training and curriculum modes optionally introduce positive slack and larger deficits, which risks emitting trivially solvable or trivially impossible bounds. Opt-in **Gate 4 [`nontriviality-cliff`]** (`verifiers/gates.py`) enforces the sandwich invariant:
 
 ```text
 L_triv <= B_unsat < theta <= B_sat < U_triv
@@ -157,7 +157,7 @@ This rejects both trivially SAT instances (e.g., per-component 2-coloring capaci
 
 ### Connected split-cover insight (`T1.1` / `T1.2`)
 
-Planting edges on only one side leaves zero slack headroom (`tau = min(|L|, |R|)`). Even a split cover (`L1`, `R1`, `L2`, `R2`) fails Gate 4 if left disconnected, because per-component 2-coloring trivially matches `tau`. Adding bridge edge(s) across `L1 x R1` keeps the graph connected and preserves exact `tau` while opening a valid non-trivial slack window.
+Planting edges on only one side leaves zero slack headroom (`tau = min(|L|, |R|)`). Even a split cover ($L_1, R_1, L_2, R_2$) fails Gate 4 [`nontriviality-cliff`] if left disconnected, because per-component 2-coloring trivially matches `tau`. Adding bridge edge(s) across $L_1 \times R_1$ keeps the graph connected and preserves exact `tau` while opening a valid non-trivial slack window.
 
 ---
 
@@ -192,7 +192,7 @@ Operational details and export formats live in the [Training Dataset Guide](guid
 
 - **Tight, verifiable structure:** Pair every task with deterministic SAT/UNSAT certificates rather than bare binary labels.
 - **Orthogonal multi-theory diversity:** Cover all 8 Core Suite theories and 9 topology motifs (10 training motifs including `negative_scale`) so models cannot overfit a single puzzle family.
-- **Decomposable curriculum:** Scale from single-unit `L0` templates to multi-unit `MacroDAG` compositions with controlled `slack` and `deficit` calibrated via Gate 4 cliffs.
+- **Decomposable curriculum:** Scale from single-unit `L0` templates to multi-unit `MacroDAG` compositions with controlled `slack` and `deficit` calibrated via Gate 4 [`nontriviality-cliff`] cliffs.
 - **Separate SFT formatting from RLVR generalization:** Use SFT shards to stabilize structured reasoning/output format; rely on RLVR certificate scoring (`verifiers/rlvr_reward.py`) and non-adjacent twin splits (`shuffled`, `separate_shards`) to eliminate shortcutting.
 - **Evaluate transfer outside synthetic templates:** Track capability curves across instance coordinates and treat template-level memorization separately from instance-level contamination.
 

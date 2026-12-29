@@ -117,7 +117,7 @@ All flags match `cspgen/_manifest.py` (`python3 -m cspgen build-training-batch -
 | `--shard-size` | `500` | Maximum records per shard (`>= 1`) |
 | `--format` | `jsonl` | Output shard format (`jsonl` or `json`) |
 | `--max-attempts-per-pair` | `80` | Maximum synthesis + dedup retries per pair slot before raising `RuntimeError` |
-| `--check-nontriviality` / `--no-check-nontriviality` | `--check-nontriviality` | Enforce Gate 4 scalar non-triviality cliffs across scalar-bounded units |
+| `--check-nontriviality` / `--no-check-nontriviality` | `--check-nontriviality` | Enforce Gate 4 [`nontriviality-cliff`] scalar non-triviality cliffs across scalar-bounded units |
 | `--include-rlvr-fields` / `--no-include-rlvr-fields` | `--no-include-rlvr-fields` | Attach `name_map` / `unit_name_maps`, `require_unsat_cert`, `prompt`, and `oracle_response` to raw records |
 | `--export-format` | `raw` | Record export schema (`raw`, `rlvr`, or `sft_chat`) |
 | `--twin-split` | `paired` | SAT/UNSAT twin arrangement (`paired`, `shuffled`, or `separate_shards`) |
@@ -128,7 +128,7 @@ All flags match `cspgen/_manifest.py` (`python3 -m cspgen build-training-batch -
 
 ---
 
-## 3. Stratification & Gate 4 Feasibility Rules
+## 3. Stratification & Gate 4 [`nontriviality-cliff`] Feasibility Rules
 
 Every pair slot generates one SAT twin (`sat: true`) and one UNSAT twin (`sat: false`).
 
@@ -140,7 +140,7 @@ Every pair slot generates one SAT twin (`sat: true`) and one UNSAT twin (`sat: f
 |---|---|---|
 | `critical_path_scheduling` | `target_n in [5, 7]`, `duration_range=(1, 4)`, `target_critical_path_min = max(3 + deficit, 4)`, `max = min + 5` | `target_n in [6, 9]`, `duration_range=(1, 4)`, `target_critical_path_min = max(4 + deficit, 6)`, `max = min + 6` |
 | `weighted_exclusion` | `target_cut_weight = float(max(3, 2 * deficit + 1) + randint(0, 2))` | `target_cut_weight = float(max(4, 2 * deficit + 2) + randint(0, 3))` |
-| `parallel_workflow_cover` | `target_antichain_size=None` (chosen via `_feasible_pwc_trap_alphas()`); `n in [5, 8]` (`slack == 0`, no Gate 4), `[6, 9]` with `prefer_general_small=True` (`slack == 0`, Gate 4), else `[min_n, min_n + 7]` scanning `cand in 6..27` | `target_antichain_size=None`; `n in [7, 13]` (`slack == 0`, no Gate 4), else `[min_n, max(min_n + 6, 18)]` scanning `cand in 9..27` |
+| `parallel_workflow_cover` | `target_antichain_size=None` (chosen via `_feasible_pwc_trap_alphas()`); `n in [5, 8]` (`slack == 0`, no Gate 4 [`nontriviality-cliff`]), `[6, 9]` with `prefer_general_small=True` (`slack == 0`, Gate 4 [`nontriviality-cliff`]), else `[min_n, min_n + 7]` scanning `cand in 6..27` | `target_antichain_size=None`; `n in [7, 13]` (`slack == 0`, no Gate 4 [`nontriviality-cliff`]), else `[min_n, max(min_n + 6, 18)]` scanning `cand in 9..27` |
 | `bipartite_vertex_cover` | `min_tau = max(2, 2 * deficit)`, `target_tau in [min_tau, min_tau + 1]`, `prefer_general_small=True` | `target_tau = max(3, 2 * deficit) + randint(0, 1)` |
 | `pair_exclusion` | `target_tau = max(2, 2 * deficit) + (randint(0, 1) if deficit == 1 else 0)`, `n_objects = 2 * (target_tau + slack) + 2 + randint(0, 1)`, `budget=400` | Same as `eval_matched` |
 
@@ -156,7 +156,7 @@ These theories have `has_scalar_bound() == False` (`slack` and `deficit` in `cur
 
 ### MacroDAG Motifs (`10` Active + `2` Legacy Aliases across `22` Skeletons)
 
-Each MacroDAG pair passes the raw skeleton through `prepare_training_skeleton()` (`scripts/training/_macro_dag_training_adapters.py`) before calling `synthesize_dag(..., mode="training", check_nontriviality=...)`. The adapters never mutate `configs/macro_dag/*.json`; they randomize fixed units/supergraphs where verbatim configs are deterministic or lack Gate 4 headroom, and clamp `(slack_range, deficit_range)` to structurally feasible intervals:
+Each MacroDAG pair passes the raw skeleton through `prepare_training_skeleton()` (`scripts/training/_macro_dag_training_adapters.py`) before calling `synthesize_dag(..., mode="training", check_nontriviality=...)`. The adapters never mutate `configs/macro_dag/*.json`; they randomize fixed units/supergraphs where verbatim configs are deterministic or lack Gate 4 [`nontriviality-cliff`] headroom, and clamp `(slack_range, deficit_range)` to structurally feasible intervals:
 
 | Motif | Skeleton(s) (`22` total) | Training Adaptation & Range Clamping |
 |---|---|---|
@@ -319,7 +319,7 @@ rlvr_res = score_completion(rlvr_row["ground_truth"], completion_text, require_u
 
 ## 7. Verification & Dataset Auditing
 
-To verify generated specs directly with the Core Suite verifiers and Gate 4 cliffs, extract `record["spec"]` to JSON files and run:
+To verify generated specs directly with the Core Suite verifiers and Gate 4 [`nontriviality-cliff`] cliffs, extract `record["spec"]` to JSON files and run:
 
 ```bash
 .venv/bin/python -m tools.verify_puzzle \
@@ -344,7 +344,7 @@ To verify generated specs directly with the Core Suite verifiers and Gate 4 clif
 **Checks performed:**
 - **Integrity:** Pure-ASCII UTF-8 bytes, `manifest.json` required keys and aggregate counts, per-shard SHA-256 and record counts, `shard["split"]` polarity matching, unlisted `shard_*.json(l)` detection (`unlisted_shard_file` warning), per-format record schema validation, and pure-ASCII prose/prompt/message text.
 - **Leakage & Deduplication:** Fresh `canonicalize_spec()` + `fingerprint_spec()` verification against stored hashes (`hash_mismatch`), held-out leakage checks via `DedupIndex.from_repo_held_out()` and `find_held_out_matches()` (`held_out_leak` with exact-isomorphism bucket-hit verification and source provenance), and intra-dataset duplicate checks verified via `specs_are_isomorphic()` (`intra_dataset_duplicate`). For `sft_chat` records without `spec`, audits stored `metadata` hashes.
-- **Telemetry & Gate 4 Cliffs:** SAT/UNSAT balance (`sat_unsat_imbalance` warning when imbalanced), slice distributions (`kind`, `theory`, `motif`, `level`, `theme`, `bridge_mode`), `slack`/`deficit` histograms, prose char/word percentiles, and Gate 4 cliff margins across all scalar-bounded single-theory and MacroDAG units (`gate4_cliff_violation`).
+- **Telemetry & Gate 4 [`nontriviality-cliff`] Cliffs:** SAT/UNSAT balance (`sat_unsat_imbalance` warning when imbalanced), slice distributions (`kind`, `theory`, `motif`, `level`, `theme`, `bridge_mode`), `slack`/`deficit` histograms, prose char/word percentiles, and Gate 4 [`nontriviality-cliff`] cliff margins across all scalar-bounded single-theory and MacroDAG units (`gate4_cliff_violation`).
 - **Oracle & Prompt-Integrity Verification (`--verify-oracles`):** Re-verifies every `spec` via `THEORY_REGISTRY` or `_check_macro_dag_spec(..., allow_unpaired=True)`, deterministically re-renders `L0`-`L2` prompts from `spec`/metadata (without trusting stored `prose`, `name_map`, `unit_name_maps`, `unit_order`, or `unit_theories`), validates exact turn counts/keys/roles/system prompts/instruction prefixes for `rlvr`, `raw` (requiring `prompt`/`prompt_style`/`require_unsat_cert` when `manifest["include_rlvr_fields"]` is `true` or `oracle_response` is present), `sft_chat` (including strict line-by-line validation of MacroDAG witness, `unsat_certificate`, and `bridge_values` schema sections plus `level`, `bridge_mode`, and single-theory checks), and `L3` records (plus `unit_order`/`unit_theories` against `spec` and manifest-level `mode`/`export_format`/`levels`/`prompt_style`/`require_unsat_cert`/`include_rlvr_fields` validation), and grades every present `oracle_response` via `verifiers.rlvr_reward.score_completion(..., require_unsat_cert=..., alcuin_deadlock_cert=...)`. Prompt mismatches emit `prompt_integrity_mismatch` as a `"warning"` when non-strict and as an `"error"` (failing `oracle_verification["passed"]` and overall `ok`) under `--verify-oracles --strict`; clean `sft_chat` and `L3` records count in `prompts_skipped` with zero findings. Missing `oracle_response` records increment `oracles_skipped`. Raw/RLVR records with missing scoring metadata still emit an `oracle_response_missing` warning, while SFT chat records intentionally omit it and do not warn.
 
 **Exit semantics:** Exits `0` iff `ok` is `True` (zero `"error"` findings, and zero `"warning"` findings under `--strict`), else exits `1` (printing pure-ASCII JSON to stdout when `--json` is passed).
