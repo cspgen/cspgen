@@ -364,6 +364,6 @@ def test_defective_step_precedence_witness_not_masked_as_spec_contract_error():
         "dependencies": [["A", "B"]],
     }
     defective_sat = SolveResult(sat=True, model={}, formal_record={})
-    with pytest.raises(KeyError, match="Order") as exc_info:
+    with pytest.raises(RuntimeError, match="CRITICAL SOLVER DEFECT") as exc_info:
         run_gates(spec, defective_sat, _DUMMY_UNSAT)
     assert not isinstance(exc_info.value, SpecContractError)

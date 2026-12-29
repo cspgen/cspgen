@@ -515,3 +515,117 @@ def test_parallel_workflow_cover_clarifies_poset_chain_semantics() -> None:
         for text in (explicit, latent):
             assert "direct or transitive dependency" in text
             assert "separate workers" in text or "distinct workers" in text
+
+
+def test_pair_exclusion_start_goal_bank_phrasing_uniform_and_non_uniform() -> None:
+    theory = load_theory("pair_exclusion")
+    leak_patterns = theory.constraint_leak_patterns()
+
+    # 1. Standard uniform L -> R across L0..L2 (unthemed and themed)
+    objs = ["Farmer", "Wolf", "Goat", "Cabbage"]
+    uniform_lr = {
+        "theory": "pair_exclusion",
+        "objects": objs,
+        "escort": "Farmer",
+        "start": {o: "L" for o in objs},
+        "goal": {o: "R" for o in objs},
+        "predation": [["Wolf", "Goat"], ["Goat", "Cabbage"]],
+        "capacity": 1,
+        "L_min": 7,
+        "tau": 1,
+    }
+    td = load_theme_data("pair_exclusion", "logistics", uniform_lr, strict=True)
+    for preset in (L0_PRESET, L1_PRESET, L2_PRESET):
+        prose = render_deterministic(uniform_lr, preset, "pair_exclusion")
+        assert prose.isascii()
+        assert "Farmer and all passengers start on the left bank and need to reach the right bank." in prose
+        assert prose_checks.check(prose, constraint_leak_patterns=leak_patterns) == []
+        # No solver metadata leakage
+        assert "L_min" not in prose
+        assert "tau" not in prose
+
+    for preset in (L0_THEMED_PRESET, L1_PRESET, L2_PRESET):
+        themed_prose = render_deterministic(uniform_lr, preset, "pair_exclusion", theme_data=td)
+        assert themed_prose.isascii()
+        escort_themed = td["name_map"]["Farmer"]
+        assert f"{escort_themed} and all passengers start on the left bank and need to reach the right bank." in themed_prose
+        assert prose_checks.check(themed_prose, constraint_leak_patterns=leak_patterns) == []
+
+    # 2. Uniform reversed R -> L
+    uniform_rl = {
+        **uniform_lr,
+        "start": {o: "R" for o in objs},
+        "goal": {o: "L" for o in objs},
+    }
+    for preset in (L0_PRESET, L1_PRESET, L2_PRESET):
+        prose_rl = render_deterministic(uniform_rl, preset, "pair_exclusion")
+        assert "start on the right bank and need to reach the left bank." in prose_rl
+        assert prose_checks.check(prose_rl, constraint_leak_patterns=leak_patterns) == []
+
+    # 3. Non-uniform start and goal bank assignments (unthemed and themed)
+    non_uniform = {
+        "theory": "pair_exclusion",
+        "objects": ["Farmer", "Wolf", "Goat", "Cabbage"],
+        "escort": "Farmer",
+        "start": {"Farmer": "L", "Wolf": "L", "Goat": "R", "Cabbage": "R"},
+        "goal": {"Farmer": "R", "Wolf": "R", "Goat": "L", "Cabbage": "R"},
+        "predation": [["Wolf", "Goat"], ["Goat", "Cabbage"]],
+        "capacity": 1,
+    }
+    for preset in (L0_PRESET, L1_PRESET, L2_PRESET):
+        prose_nu = render_deterministic(non_uniform, preset, "pair_exclusion")
+        assert prose_nu.isascii()
+        assert (
+            "Initially, Farmer, Wolf are on the left bank while Goat, Cabbage are on the right bank."
+            in prose_nu
+        )
+        assert (
+            "At the end, Goat needs to be on the left bank while Farmer, Wolf, Cabbage need to be on the right bank."
+            in prose_nu
+        )
+        assert prose_checks.check(prose_nu, constraint_leak_patterns=leak_patterns) == []
+
+    for preset in (L0_THEMED_PRESET, L1_PRESET, L2_PRESET):
+        themed_nu = render_deterministic(non_uniform, preset, "pair_exclusion", theme_data=td)
+        assert "Farmer" not in themed_nu
+        assert "Goat" not in themed_nu
+        assert td["name_map"]["Goat"] in themed_nu
+        assert prose_checks.check(themed_nu, constraint_leak_patterns=leak_patterns) == []
+
+    # 4. Latent entity set mode uses active-item wording
+    latent_prose = render_deterministic(
+        uniform_lr,
+        L2_PRESET,
+        "pair_exclusion",
+        theme_data={"latent_entity_set": True},
+    )
+    assert "Farmer and every active item start on the left bank and need to reach the right bank." in latent_prose
+    assert prose_checks.check(latent_prose, constraint_leak_patterns=leak_patterns) == []
+
+    # 5. R7 boundary validation: explicit None, unknown/extra keys, missing keys, invalid/bool values,
+    # and malformed start/goal even when objects is empty
+    base_start = {o: "L" for o in objs}
+    base_goal = {o: "R" for o in objs}
+    mixed_goal: dict[object, str] = {**base_goal, 123: "R"}
+    bad_specs = [
+        {**uniform_lr, "start": None},
+        {**uniform_lr, "goal": None},
+        {**uniform_lr, "start": ["L", "L", "L", "L"]},
+        {**uniform_lr, "goal": "R"},
+        {**uniform_lr, "start": {**base_start, "Ghost": "L"}},
+        {**uniform_lr, "goal": mixed_goal},
+        {**uniform_lr, "start": {k: v for k, v in base_start.items() if k != "Wolf"}},
+        {**uniform_lr, "goal": {k: v for k, v in base_goal.items() if k != "Goat"}},
+        {**uniform_lr, "start": {**base_start, "Wolf": "M"}},
+        {**uniform_lr, "start": {**base_start, "Wolf": True}},
+        {**uniform_lr, "goal": {**base_goal, "Goat": None}},
+        {**uniform_lr, "goal": {**base_goal, "Goat": 1}},
+        {**uniform_lr, "objects": [], "start": None},
+        {**uniform_lr, "objects": [], "goal": {"Ghost": "R"}},
+        {**uniform_lr, "objects": [], "start": "invalid"},
+    ]
+    for bad_spec in bad_specs:
+        with pytest.raises(ValueError):
+            render_deterministic(bad_spec, L2_PRESET, "pair_exclusion")
+
+

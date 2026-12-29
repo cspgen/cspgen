@@ -1224,3 +1224,136 @@ def test_fetch_catalogs_json_conforms_to_output_schema(
     _assert_stage_output_conforms("fetch-catalogs", missing_payload)
 
 
+def test_synthesize_output_twin_stem_and_exact_path_contracts(tmp_path: Path) -> None:
+    """Verify --json output_path/unsat_output_path match exact files written for twin-stem and exact-path theories."""
+    # Twin-stem theories: binary_clause_logic and step_precedence strip .json and write <stem>_sat.json + <stem>_unsat.json
+    bcl_arg = tmp_path / "bcl_custom.json"
+    bcl_proc = _run_cli(
+        "synthesize",
+        "--theory",
+        "binary_clause_logic",
+        "--n",
+        "3",
+        "--seed",
+        "0",
+        "--output",
+        str(bcl_arg),
+        "--json",
+    )
+    assert bcl_proc.returncode == 0, bcl_proc.stderr
+    assert bcl_proc.stderr == ""
+    bcl_payload = json.loads(bcl_proc.stdout)
+    _assert_stage_output_conforms("synthesize", bcl_payload)
+    expected_bcl_sat = tmp_path / "bcl_custom_sat.json"
+    expected_bcl_unsat = tmp_path / "bcl_custom_unsat.json"
+    assert Path(bcl_payload["output_path"]) == expected_bcl_sat
+    assert Path(bcl_payload["unsat_output_path"]) == expected_bcl_unsat
+    assert expected_bcl_sat.is_file()
+    assert expected_bcl_unsat.is_file()
+    assert not bcl_arg.exists()
+
+    # Stem without .json suffix on binary_clause_logic produces the same twin-stem filenames
+    bcl_stem_arg = tmp_path / "bcl_bare"
+    bcl_stem_proc = _run_cli(
+        "synthesize",
+        "--theory",
+        "binary_clause_logic",
+        "--n",
+        "3",
+        "--seed",
+        "0",
+        "--output",
+        str(bcl_stem_arg),
+        "--json",
+    )
+    assert bcl_stem_proc.returncode == 0, bcl_stem_proc.stderr
+    bcl_stem_payload = json.loads(bcl_stem_proc.stdout)
+    assert Path(bcl_stem_payload["output_path"]) == tmp_path / "bcl_bare_sat.json"
+    assert Path(bcl_stem_payload["unsat_output_path"]) == tmp_path / "bcl_bare_unsat.json"
+    assert Path(bcl_stem_payload["output_path"]).is_file()
+    assert Path(bcl_stem_payload["unsat_output_path"]).is_file()
+
+    sp_arg = tmp_path / "sp_custom.json"
+    sp_proc = _run_cli(
+        "synthesize",
+        "--theory",
+        "step_precedence",
+        "--n",
+        "4",
+        "--n-ord",
+        "1",
+        "--seed",
+        "0",
+        "--output",
+        str(sp_arg),
+        "--json",
+    )
+    assert sp_proc.returncode == 0, sp_proc.stderr
+    sp_payload = json.loads(sp_proc.stdout)
+    assert Path(sp_payload["output_path"]) == tmp_path / "sp_custom_sat.json"
+    assert Path(sp_payload["unsat_output_path"]) == tmp_path / "sp_custom_unsat.json"
+    assert Path(sp_payload["output_path"]).is_file()
+    assert Path(sp_payload["unsat_output_path"]).is_file()
+    assert not sp_arg.exists()
+
+    # Exact-path theory: writes SAT to exact --output path and UNSAT to <stem>_unsat.json
+    bvc_arg = tmp_path / "bvc_exact.json"
+    bvc_proc = _run_cli(
+        "synthesize",
+        "--theory",
+        "bipartite_vertex_cover",
+        "--target-tau",
+        "2",
+        "--seed",
+        "0",
+        "--output",
+        str(bvc_arg),
+        "--json",
+    )
+    assert bvc_proc.returncode == 0, bvc_proc.stderr
+    bvc_payload = json.loads(bvc_proc.stdout)
+    assert Path(bvc_payload["output_path"]) == bvc_arg
+    assert Path(bvc_payload["unsat_output_path"]) == tmp_path / "bvc_exact_unsat.json"
+    assert bvc_arg.is_file()
+    assert (tmp_path / "bvc_exact_unsat.json").is_file()
+
+
+def test_certify_prose_dag_cli_bridge_mode_flag() -> None:
+    dag_spec = _REPO_ROOT / "generated" / "macro_dag" / "budget_t12_t22a_sat.json"
+    exp_proc = _run_cli(
+        "certify-prose-dag",
+        str(dag_spec),
+        "--level",
+        "2",
+        "--bridge-mode",
+        "explicit",
+        "--no-gate",
+    )
+    lat_proc = _run_cli(
+        "certify-prose-dag",
+        str(dag_spec),
+        "--level",
+        "2",
+        "--bridge-mode",
+        "latent",
+        "--no-gate",
+    )
+    assert exp_proc.returncode == 0, exp_proc.stderr
+    assert lat_proc.returncode == 0, lat_proc.stderr
+    assert exp_proc.stdout != lat_proc.stdout
+    assert "7 time units" in exp_proc.stdout
+    assert "7 time units" not in lat_proc.stdout
+
+    bad_proc = _run_cli(
+        "certify-prose-dag",
+        str(dag_spec),
+        "--level",
+        "2",
+        "--bridge-mode",
+        "bogus",
+        "--no-gate",
+    )
+    assert bad_proc.returncode == 2
+
+
+

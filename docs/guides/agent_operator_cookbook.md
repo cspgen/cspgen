@@ -22,7 +22,7 @@ python3 -m cspgen synthesize --theory pair_exclusion --tau 2 --n 4 --budget 50 -
 python3 -m cspgen verify /tmp/spec.json --json
 ```
 
-Pass `--output <path>` so downstream commands receive a deterministic file path (never glob a whole corpus directory).
+Pass `--output <path>` so downstream commands receive deterministic file paths (never glob a whole corpus directory). Always chain off `--json` `output_path` / `unsat_output_path`: `binary_clause_logic` and `step_precedence` expand `--output` as a twin stem (`<stem>_sat.json` and `<stem>_unsat.json`), while the other 6 theories write SAT to `<path>` and UNSAT to `<stem>_unsat.json`.
 
 ### Recipe 3: Build & Audit a Stratified Training Batch (`$0` offline)
 

@@ -86,10 +86,57 @@ def test_missing_spec_key_raises():
         replay_validator({"entities": ["A"]}, {"Order":["A"]})
 
 
-def test_missing_model_key_raises():
+def test_missing_model_key_returns_false():
     spec = {"entities": ["A"], "dependencies": []}
-    with pytest.raises(KeyError):
-        replay_validator(spec, {})
+    assert replay_validator(spec, {}) is False
+
+
+@pytest.mark.parametrize(
+    "bad_model",
+    [
+        None,
+        [],
+        "Order",
+        123,
+        {},
+        {"order": ["A", "B"]},
+        {"wrong_key": ["A", "B"]},
+        {"Order": None},
+        {"Order": ("A", "B")},
+        {"Order": 42},
+        {"Order": {"A": 0, "B": 1}},
+        {"Order": [1, []]},
+        {"Order": [{"a": 1}, "B"]},
+        {"Order": [["A"], "B"]},
+    ],
+    ids=[
+        "none",
+        "list",
+        "str",
+        "int",
+        "empty_dict",
+        "lowercase_order",
+        "wrong_key",
+        "order_none",
+        "order_tuple",
+        "order_int",
+        "order_dict",
+        "order_unhashable_list",
+        "order_unhashable_dict",
+        "order_nested_list",
+    ],
+)
+def test_malformed_candidate_model_returns_false_without_raising(bad_model):
+    from theories.base import load_theory
+
+    spec = {"entities": ["A", "B"], "dependencies": [["A", "B"]]}
+    assert replay_validator(spec, bad_model) is False
+    assert load_theory("step_precedence").validate_witness(spec, bad_model) is False
+
+
+def test_accepts_model_with_extra_keys():
+    spec = {"entities": ["A", "B"], "dependencies": [["A", "B"]]}
+    assert replay_validator(spec, {"Order": ["A", "B"], "extra": 123}) is True
 
 
 def test_rejects_ghost_node_in_dependency():

@@ -39,6 +39,7 @@ from prose.certify_prose import (
 )
 from prose.llm_endpoint import endpoint_kwargs
 from prose.macro_dag_render import (
+    _is_entity_set_edge,
     build_macro_dag_unit_themes,
     collect_macro_dag_leak_patterns,
     render_macro_dag,
@@ -53,6 +54,7 @@ from prose.prose_params import (
     L3_PRESET,
 )
 from theories.base import load_theory
+from theories.macro_dag import _port_from_slug, _unit_id_from_slug
 from theories.macro_dag_certified import CertifiedMacroDAGSpec
 
 litellm: Any = LazyLiteLLM("MacroDAG prose certification")
@@ -60,6 +62,16 @@ litellm: Any = LazyLiteLLM("MacroDAG prose certification")
 _PROMPTS_DIR = prompts_dir() / "macro_dag"
 _DEFAULT_OUT_DIR = output_root() / "generated" / "prose_dag"
 _LEVEL_TO_PRESET = {0: L0_PRESET, 1: L1_PRESET, 2: L2_PRESET}
+VALID_BRIDGE_MODES: frozenset[str] = frozenset({"explicit", "latent"})
+
+
+def _validate_bridge_mode(bridge_mode: object) -> str:
+    """Validate MacroDAG bridge_mode at every entry point (R7)."""
+    if not isinstance(bridge_mode, str) or bridge_mode not in VALID_BRIDGE_MODES:
+        raise ValueError(
+            f"bridge_mode must be one of {sorted(VALID_BRIDGE_MODES)}, got {bridge_mode!r}"
+        )
+    return bridge_mode
 
 
 @dataclass
@@ -85,6 +97,10 @@ class MacroDAGCascadeResult:
     adapt_model: str | None = None
     extract_model: str | None = None
     phase_count: int = 0
+    bridge_mode: str = "explicit"
+
+    def __post_init__(self) -> None:
+        _validate_bridge_mode(self.bridge_mode)
 
     def to_certificate(
         self,
@@ -103,6 +119,7 @@ class MacroDAGCascadeResult:
             "target_level": self.target_level,
             "target_level_met": self.target_level_met,
             "degraded": self.degraded,
+            "bridge_mode": self.bridge_mode,
             "draft_sha256": self.draft_sha256,
             "attempt_count": self.attempt_count,
             "phase_count": self.phase_count,
@@ -134,6 +151,7 @@ class MacroDAGCascadeResult:
         return {
             "format": "macro_dag",
             "level": self.output_level,
+            "bridge_mode": self.bridge_mode,
             "spec": self.spec,
             "prose": self.prose,
         }
@@ -149,6 +167,7 @@ class MacroDAGCascadeResult:
             "target_level": self.target_level,
             "target_level_met": self.target_level_met,
             "degraded": self.degraded,
+            "bridge_mode": self.bridge_mode,
             "draft_sha256": self.draft_sha256,
             "attempt_count": self.attempt_count,
             "phase_count": self.phase_count,
@@ -199,22 +218,106 @@ _UNIT_EXTRACTION_RULES: dict[str, tuple[str, ...]] = {
 }
 
 
+def _unit_surface_spec_and_hidden_ports(
+    spec: dict[str, Any] | None,
+    validated: CertifiedMacroDAGSpec,
+    uid: str,
+    *,
+    hide_bridge_values: bool,
+) -> tuple[dict[str, Any], frozenset[str]]:
+    """Return (surface_unit_spec, hidden_scalar_ports) rendered in prose for uid."""
+    unit_spec = validated.unit_specs[uid]
+    if not hide_bridge_values:
+        return unit_spec, frozenset()
+    incoming = [e for e in validated.edges if _unit_id_from_slug(e.to_slug) == uid]
+    if not incoming:
+        return unit_spec, frozenset()
+    has_entity_set_in = any(_is_entity_set_edge(e) for e in incoming)
+    super_specs = spec.get("supergraph_unit_specs") if isinstance(spec, dict) else None
+    base_spec = (
+        super_specs[uid]
+        if has_entity_set_in
+        and isinstance(super_specs, dict)
+        and isinstance(super_specs.get(uid), dict)
+        else unit_spec
+    )
+    hidden_scalar_ports = frozenset(
+        dst_port
+        for edge in incoming
+        if not _is_entity_set_edge(edge)
+        for dst_port in (_port_from_slug(edge.to_slug),)
+        if dst_port is not None
+    )
+    return base_spec, hidden_scalar_ports
+
+
+def _relax_schema_for_hidden_ports(
+    schema_dict: dict[str, Any],
+    hidden_scalar_ports: frozenset[str],
+) -> dict[str, Any]:
+    """Return a copy of a unit JSON schema making hidden latent scalar ports optional/nullable."""
+    relaxed = dict(schema_dict)
+    req = relaxed.get("required")
+    if isinstance(req, list):
+        relaxed["required"] = [k for k in req if k not in hidden_scalar_ports]
+    props = relaxed.get("properties")
+    if isinstance(props, dict):
+        new_props = dict(props)
+        for port in sorted(hidden_scalar_ports):
+            if port not in new_props or not isinstance(new_props[port], dict):
+                continue
+            prop_def = dict(new_props[port])
+            if isinstance(prop_def.get("anyOf"), list):
+                any_of = list(prop_def["anyOf"])
+                if {"type": "null"} not in any_of:
+                    any_of.append({"type": "null"})
+                prop_def["anyOf"] = any_of
+                new_props[port] = prop_def
+            else:
+                new_props[port] = {"anyOf": [prop_def, {"type": "null"}]}
+        relaxed["properties"] = new_props
+    return relaxed
+
+
 def _build_unit_instructions(
     validated: CertifiedMacroDAGSpec,
     unit_order: list[str],
+    *,
+    spec: dict[str, Any] | None = None,
+    hide_bridge_values: bool = False,
 ) -> str:
     sections: list[str] = []
     for idx, uid in enumerate(unit_order, start=1):
-        unit_spec = validated.unit_specs[uid]
-        theory_name = str(unit_spec["theory"])
+        base_spec, hidden_scalar_ports = _unit_surface_spec_and_hidden_ports(
+            spec,
+            validated,
+            uid,
+            hide_bridge_values=hide_bridge_values,
+        )
+        using_supergraph = hide_bridge_values and base_spec is not validated.unit_specs[uid]
+        theory_name = str(base_spec["theory"])
         theory = load_theory(theory_name)
         schema = theory.extractor_schema()
         if not issubclass(schema, BaseModel):
             raise TypeError(
                 f"{theory_name}.extractor_schema() must return a BaseModel subclass"
             )
-        schema_json = json.dumps(schema.model_json_schema(), indent=2)
-        rules = _UNIT_EXTRACTION_RULES.get(theory_name, ())
+        schema_dict = schema.model_json_schema()
+        if hidden_scalar_ports:
+            schema_dict = _relax_schema_for_hidden_ports(schema_dict, hidden_scalar_ports)
+        schema_json = json.dumps(schema_dict, indent=2)
+        rules = list(_UNIT_EXTRACTION_RULES.get(theory_name, ()))
+        if hidden_scalar_ports:
+            ports_csv = ", ".join(f'"{p}"' for p in sorted(hidden_scalar_ports))
+            rules.append(
+                f"Latent bridge parameter(s) {ports_csv} are withheld from this phase's prose: "
+                f"OMIT {ports_csv} (or set to null) unless a concrete numeric value is explicitly stated in the prose."
+            )
+        if using_supergraph:
+            rules.append(
+                "This phase describes a candidate supergraph whose active subset is determined upstream: "
+                "extract ALL candidate entities and relations stated in this phase's prose."
+            )
         rules_block = (
             "Theory-specific extraction rules:\n"
             + "\n".join(f"- {rule}" for rule in rules)
@@ -235,9 +338,17 @@ def _extract_dag_units(
     validated: CertifiedMacroDAGSpec,
     unit_order: list[str],
     extract_model: str,
+    *,
+    spec: dict[str, Any] | None = None,
+    hide_bridge_values: bool = False,
 ) -> dict[str, Any]:
     template = _load_extractor_template()
-    unit_instructions = _build_unit_instructions(validated, unit_order)
+    unit_instructions = _build_unit_instructions(
+        validated,
+        unit_order,
+        spec=spec,
+        hide_bridge_values=hide_bridge_values,
+    )
     prompt = template.replace("{unit_instructions}", unit_instructions).replace("{prose}", prose)
     resp = litellm.completion(
         model=extract_model,
@@ -311,17 +422,33 @@ def _run_unit_gates(
     *,
     unit_themes: dict[str, dict[str, Any]] | None = None,
     thematic_naming: bool = False,
+    spec: dict[str, Any] | None = None,
+    hide_bridge_values: bool = False,
 ) -> tuple[bool, str | None]:
     for uid in unit_order:
         if uid not in extracted or not isinstance(extracted[uid], dict):
             return False, f"missing_unit:{uid}"
-        orig_spec = validated.unit_specs[uid]
-        if thematic_naming and unit_themes:
-            name_map = (unit_themes.get(uid) or {}).get("name_map")
-            if isinstance(name_map, dict) and name_map:
-                orig_spec = remap_spec_entities(orig_spec, name_map)
-        theory = load_theory(str(orig_spec["theory"]))
-        passed, error_reason = equivalence_gate.check(theory, orig_spec, extracted[uid])
+        base_spec, hidden_scalar_ports = _unit_surface_spec_and_hidden_ports(
+            spec,
+            validated,
+            uid,
+            hide_bridge_values=hide_bridge_values,
+        )
+        expected_u = _expected_unit_spec(
+            base_spec, uid, unit_themes, thematic_naming=thematic_naming
+        )
+        ext_u = extracted[uid]
+        eval_ext = ext_u
+        if hidden_scalar_ports:
+            for port in sorted(hidden_scalar_ports):
+                if port in ext_u and ext_u[port] is not None:
+                    return False, f"{uid}:latent_bridge_leaked:{port}"
+            eval_ext = {
+                **ext_u,
+                **{p: expected_u[p] for p in hidden_scalar_ports if p in expected_u},
+            }
+        theory = load_theory(str(expected_u["theory"]))
+        passed, error_reason = equivalence_gate.check(theory, expected_u, eval_ext)
         if not passed:
             return False, f"{uid}:{error_reason}"
     return True, None
@@ -339,6 +466,8 @@ def run_macro_dag_template_phase(
     *,
     unit_themes: dict[str, dict[str, Any]] | None = None,
     thematic_naming: bool = False,
+    spec: dict[str, Any] | None = None,
+    hide_bridge_values: bool = False,
 ) -> tuple[bool, dict[str, Any] | None]:
     """Run deterministic prose_checks, greedy extraction, and per-unit equivalence gates."""
     findings = prose_checks.check(prose, constraint_leak_patterns=leak_patterns)
@@ -358,7 +487,14 @@ def run_macro_dag_template_phase(
         return False, None
 
     try:
-        extracted = _extract_dag_units(prose, validated, unit_order, extract_model)
+        extracted = _extract_dag_units(
+            prose,
+            validated,
+            unit_order,
+            extract_model,
+            spec=spec,
+            hide_bridge_values=hide_bridge_values,
+        )
     except _PHASE_HANDLED_ERRORS as err:
         cascade_log.append(
             PhaseRecord(
@@ -378,6 +514,8 @@ def run_macro_dag_template_phase(
         extracted,
         unit_themes=unit_themes,
         thematic_naming=thematic_naming,
+        spec=spec,
+        hide_bridge_values=hide_bridge_values,
     )
     cascade_log.append(
         PhaseRecord(
@@ -411,30 +549,79 @@ def _build_dag_repair_summary(
     unit_order: list[str],
     extracted: dict[str, Any],
     unit_themes: dict[str, dict[str, Any]] | None,
+    *,
+    spec: dict[str, Any] | None = None,
+    hide_bridge_values: bool = False,
 ) -> str | None:
     sections: list[str] = []
     for uid in unit_order:
+        base_spec, hidden_scalar_ports = _unit_surface_spec_and_hidden_ports(
+            spec,
+            validated,
+            uid,
+            hide_bridge_values=hide_bridge_values,
+        )
         expected_u = _expected_unit_spec(
-            validated.unit_specs[uid], uid, unit_themes, thematic_naming=True
+            base_spec, uid, unit_themes, thematic_naming=True
         )
         theory_name = str(expected_u["theory"])
         ext_u = extracted.get(uid)
         if not isinstance(ext_u, dict):
             sections.append(f"Unit {uid} ({theory_name}): missing extracted unit object")
             continue
+
+        unit_notes: list[str] = []
+        eval_ext = ext_u
+        if hidden_scalar_ports:
+            leaked_ports = [
+                p
+                for p in sorted(hidden_scalar_ports)
+                if p in ext_u and ext_u[p] is not None
+            ]
+            if leaked_ports:
+                ports_csv = ", ".join(leaked_ports)
+                unit_notes.append(
+                    f"Latent bridge parameter(s) ({ports_csv}) must NOT state a concrete "
+                    "numeric value; express them strictly as a reference to the upstream phase."
+                )
+            eval_ext = {
+                **ext_u,
+                **{p: expected_u[p] for p in hidden_scalar_ports if p in expected_u},
+            }
+
         theory = load_theory(theory_name)
-        ok, reason = equivalence_gate.check(theory, expected_u, ext_u)
-        if ok:
-            continue
-        if reason == "equivalence_undecidable":
-            return None
-        unit_diff = build_semantic_repair_summary(
-            theory_name, expected_u, ext_u, reason or "semantic_mismatch"
-        )
-        if unit_diff is None:
-            return None
-        sections.append(f"Unit {uid} ({theory_name}):\n{unit_diff}")
+        ok, reason = equivalence_gate.check(theory, expected_u, eval_ext)
+        if not ok:
+            if reason == "equivalence_undecidable":
+                return None
+            unit_diff = build_semantic_repair_summary(
+                theory_name, expected_u, eval_ext, reason or "semantic_mismatch"
+            )
+            if unit_diff is None:
+                return None
+            unit_notes.append(unit_diff)
+        if unit_notes:
+            sections.append(f"Unit {uid} ({theory_name}):\n" + "\n".join(unit_notes))
     return "\n\n".join(sections) if sections else None
+
+
+def _build_invariant_check_spec(
+    spec: dict[str, Any] | None,
+    validated: CertifiedMacroDAGSpec,
+    uid: str,
+    *,
+    hide_bridge_values: bool,
+) -> dict[str, Any]:
+    """Return unit spec for pre-extract invariants, omitting latent hidden scalar bounds."""
+    base_spec, hidden_scalar_ports = _unit_surface_spec_and_hidden_ports(
+        spec,
+        validated,
+        uid,
+        hide_bridge_values=hide_bridge_values,
+    )
+    if not hidden_scalar_ports:
+        return base_spec
+    return {k: v for k, v in base_spec.items() if k not in hidden_scalar_ports}
 
 
 def _run_single_dag_adapt_attempt(
@@ -449,6 +636,9 @@ def _run_single_dag_adapt_attempt(
     unit_themes: dict[str, dict[str, Any]] | None,
     attempt: int,
     repair_summary: str | None,
+    *,
+    spec: dict[str, Any] | None = None,
+    hide_bridge_values: bool = False,
 ) -> tuple[str, str | None, dict[str, Any] | None, str | None]:
     draft_sha = _sha256_prefix(l0_draft)
     try:
@@ -500,9 +690,15 @@ def _run_single_dag_adapt_attempt(
     try:
         for uid in unit_order:
             unit_spec = validated.unit_specs[uid]
+            check_spec = _build_invariant_check_spec(
+                spec,
+                validated,
+                uid,
+                hide_bridge_values=hide_bridge_values,
+            )
             run_pre_extract_invariants(
                 adapted,
-                unit_spec,
+                check_spec,
                 (unit_themes or {}).get(uid, {}),
                 theory_name=str(unit_spec["theory"]),
             )
@@ -520,7 +716,14 @@ def _run_single_dag_adapt_attempt(
         return "stop", None, None, None
 
     try:
-        extracted = _extract_dag_units(adapted, validated, unit_order, extract_model)
+        extracted = _extract_dag_units(
+            adapted,
+            validated,
+            unit_order,
+            extract_model,
+            spec=spec,
+            hide_bridge_values=hide_bridge_values,
+        )
     except _PHASE_HANDLED_ERRORS as err:
         cascade_log.append(
             PhaseRecord(
@@ -540,6 +743,8 @@ def _run_single_dag_adapt_attempt(
         extracted,
         unit_themes=unit_themes,
         thematic_naming=True,
+        spec=spec,
+        hide_bridge_values=hide_bridge_values,
     )
     cascade_log.append(
         PhaseRecord(
@@ -570,6 +775,8 @@ def run_macro_dag_adapt_phase(
     unit_themes: dict[str, dict[str, Any]] | None = None,
     *,
     max_adapt_attempts: int = 2,
+    spec: dict[str, Any] | None = None,
+    hide_bridge_values: bool = False,
 ) -> tuple[bool, str | None, dict[str, Any] | None]:
     """Run optional L3 LLM adaptation with bounded semantic repair retries."""
     attempts_limit = _validate_max_adapt_attempts(max_adapt_attempts)
@@ -587,13 +794,20 @@ def run_macro_dag_adapt_phase(
             unit_themes,
             attempt,
             repair_summary,
+            spec=spec,
+            hide_bridge_values=hide_bridge_values,
         )
         if outcome == "passed":
             return True, adapted, extracted
         if outcome == "stop" or attempt >= attempts_limit or extracted is None:
             return False, None, None
         repair_summary = _build_dag_repair_summary(
-            validated, unit_order, extracted, unit_themes
+            validated,
+            unit_order,
+            extracted,
+            unit_themes,
+            spec=spec,
+            hide_bridge_values=hide_bridge_values,
         )
         if repair_summary is None:
             return False, None, None
@@ -614,6 +828,8 @@ def _build_dag_cascade_result(
     spec: dict[str, Any],
     extract_model: str,
     adapt_model: str | None,
+    *,
+    bridge_mode: str = "explicit",
 ) -> MacroDAGCascadeResult:
     level_to_preset = {0: L0_PRESET, 1: L1_PRESET, 2: L2_PRESET, 3: L3_PRESET}
     winning_preset = level_to_preset.get(output_level, L0_PRESET)
@@ -642,6 +858,7 @@ def _build_dag_cascade_result(
         spec=spec,
         adapt_model=adapt_model,
         extract_model=extract_model,
+        bridge_mode=bridge_mode,
     )
 
 
@@ -664,8 +881,11 @@ def run_macro_dag_cascade(
     theme: str | None = None,
     *,
     max_adapt_attempts: int = 2,
+    bridge_mode: str = "explicit",
 ) -> MacroDAGCascadeResult:
     """Execute Template-First Cascade for an N-unit MacroDAG SAT spec."""
+    resolved_bridge_mode = _validate_bridge_mode(bridge_mode)
+    hide_bridge_values = resolved_bridge_mode == "latent"
     if wrap_mode not in ("cascade", "template", "adapt"):
         raise ValueError(f"Unsupported wrap_mode={wrap_mode!r}")
     if target_level not in (0, 1, 2, 3):
@@ -684,7 +904,7 @@ def run_macro_dag_cascade(
     unit_themes = build_macro_dag_unit_themes(spec, theme, strict=True) if theme else None
     cascade_log: list[PhaseRecord] = []
 
-    l0_floor = render_macro_dag(spec, L0_PRESET)
+    l0_floor = render_macro_dag(spec, L0_PRESET, hide_bridge_values=hide_bridge_values)
     floor_sha = _sha256_prefix(l0_floor)
     winning_prose: str | None = None
     winning_extracted: dict[str, Any] | None = None
@@ -694,7 +914,12 @@ def run_macro_dag_cascade(
 
     if wrap_mode == "adapt" or (wrap_mode == "cascade" and target_level == 3):
         assert adapt_model is not None  # noqa: S101 - guarded above
-        l0_themed = render_macro_dag(spec, L0_THEMED_PRESET, unit_themes=unit_themes)
+        l0_themed = render_macro_dag(
+            spec,
+            L0_THEMED_PRESET,
+            unit_themes=unit_themes,
+            hide_bridge_values=hide_bridge_values,
+        )
         passed, adapted_prose, extracted = run_macro_dag_adapt_phase(
             l0_themed,
             validated,
@@ -706,6 +931,8 @@ def run_macro_dag_cascade(
             adapt_temperature=adapt_temperature,
             unit_themes=unit_themes,
             max_adapt_attempts=max_adapt_attempts,
+            spec=spec,
+            hide_bridge_values=hide_bridge_values,
         )
         if passed and adapted_prose is not None:
             winning_prose = adapted_prose
@@ -720,7 +947,12 @@ def run_macro_dag_cascade(
             if target_level == 0 and unit_themes
             else _LEVEL_TO_PRESET[target_level]
         )
-        rendered = render_macro_dag(spec, preset, unit_themes=unit_themes)
+        rendered = render_macro_dag(
+            spec,
+            preset,
+            unit_themes=unit_themes,
+            hide_bridge_values=hide_bridge_values,
+        )
         sha = _sha256_prefix(rendered)
         passed, extracted = run_macro_dag_template_phase(
             rendered,
@@ -733,6 +965,8 @@ def run_macro_dag_cascade(
             cascade_log,
             unit_themes=unit_themes,
             thematic_naming=preset.thematic_naming,
+            spec=spec,
+            hide_bridge_values=hide_bridge_values,
         )
         return _build_dag_cascade_result(
             certified=passed,
@@ -748,12 +982,18 @@ def run_macro_dag_cascade(
             spec=spec,
             extract_model=extract_model,
             adapt_model=adapt_model,
+            bridge_mode=resolved_bridge_mode,
         )
 
     if wrap_mode == "cascade":
         for lvl, preset in ((2, L2_PRESET), (1, L1_PRESET)):
             if winning_mode is None and target_level >= lvl:
-                rendered = render_macro_dag(spec, preset, unit_themes=unit_themes)
+                rendered = render_macro_dag(
+                    spec,
+                    preset,
+                    unit_themes=unit_themes,
+                    hide_bridge_values=hide_bridge_values,
+                )
                 sha = _sha256_prefix(rendered)
                 passed, extracted = run_macro_dag_template_phase(
                     rendered,
@@ -766,6 +1006,8 @@ def run_macro_dag_cascade(
                     cascade_log,
                     unit_themes=unit_themes,
                     thematic_naming=preset.thematic_naming,
+                    spec=spec,
+                    hide_bridge_values=hide_bridge_values,
                 )
                 if passed:
                     winning_prose = rendered
@@ -784,6 +1026,8 @@ def run_macro_dag_cascade(
                 "template-L0",
                 floor_sha,
                 cascade_log,
+                spec=spec,
+                hide_bridge_values=hide_bridge_values,
             )
             winning_prose = l0_floor if passed else None
             winning_extracted = floor_extracted if passed else None
@@ -805,6 +1049,7 @@ def run_macro_dag_cascade(
         spec=spec,
         extract_model=extract_model,
         adapt_model=adapt_model,
+        bridge_mode=resolved_bridge_mode,
     )
 
 
@@ -819,8 +1064,10 @@ def certify_prose_dag(
     theme: str | None = None,
     output_path: str | None = None,
     max_adapt_attempts: int = 2,
+    bridge_mode: str = "explicit",
 ) -> MacroDAGCascadeResult:
     """Certify a MacroDAG SAT spec JSON from disk and write certificate JSON on pass."""
+    resolved_bridge_mode = _validate_bridge_mode(bridge_mode)
     spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
     result = run_macro_dag_cascade(
         spec=spec,
@@ -831,6 +1078,7 @@ def certify_prose_dag(
         adapt_temperature=adapt_temperature,
         theme=theme,
         max_adapt_attempts=max_adapt_attempts,
+        bridge_mode=resolved_bridge_mode,
     )
     if result.certified:
         dest = output_path
@@ -848,7 +1096,11 @@ def _run_no_gate_preview(
     adapt_model: str | None,
     adapt_temperature: float,
     theme: str | None = None,
+    *,
+    bridge_mode: str = "explicit",
 ) -> str:
+    resolved_bridge_mode = _validate_bridge_mode(bridge_mode)
+    hide_bridge_values = resolved_bridge_mode == "latent"
     validated = _validate_certified_sat_dag(spec)
     unit_order = topological_unit_order(validated)
     unit_themes = build_macro_dag_unit_themes(spec, theme, strict=True) if theme else None
@@ -857,7 +1109,12 @@ def _run_no_gate_preview(
             raise ValueError(
                 "Set --adapt-model, --model, ADAPT_MODEL, or PROSE_MODEL for L3 adapt."
             )
-        l0_themed = render_macro_dag(spec, L0_THEMED_PRESET, unit_themes=unit_themes)
+        l0_themed = render_macro_dag(
+            spec,
+            L0_THEMED_PRESET,
+            unit_themes=unit_themes,
+            hide_bridge_values=hide_bridge_values,
+        )
         return adapt_macro_dag(
             l0_themed, validated, unit_order, adapt_model, temperature=adapt_temperature
         )
@@ -866,7 +1123,12 @@ def _run_no_gate_preview(
         if target_level == 0 and unit_themes
         else _LEVEL_TO_PRESET.get(target_level, L0_PRESET)
     )
-    return render_macro_dag(spec, preset, unit_themes=unit_themes)
+    return render_macro_dag(
+        spec,
+        preset,
+        unit_themes=unit_themes,
+        hide_bridge_values=hide_bridge_values,
+    )
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -890,6 +1152,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default="cascade",
         choices=["cascade", "template", "adapt"],
         help="Prose generation mode (default: cascade).",
+    )
+    parser.add_argument(
+        "--bridge-mode",
+        default="explicit",
+        choices=["explicit", "latent"],
+        help=(
+            "MacroDAG bridge rendering mode: explicit (states injected bound) "
+            "or latent (withholds bound)."
+        ),
     )
     parser.add_argument(
         "--model",
@@ -1014,6 +1285,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 adapt_model,
                 args.adapt_temperature,
                 theme=args.theme,
+                bridge_mode=args.bridge_mode,
             )
         except (ValueError, ImportError, NotImplementedError) as err:
             print(f"Error: {err}", file=sys.stderr)
@@ -1049,6 +1321,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             adapt_temperature=args.adapt_temperature,
             theme=args.theme,
             max_adapt_attempts=args.max_adapt_attempts,
+            bridge_mode=args.bridge_mode,
         )
     except ValueError as err:
         print(f"Error: {err}", file=sys.stderr)

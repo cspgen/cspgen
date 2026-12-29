@@ -610,13 +610,16 @@ python3 -m cspgen certify-prose-dag generated/macro_dag/linear_min_t12_t22a_sat.
 # Template-First Cascade at L2 across any N-unit MacroDAG SAT spec
 PROSE_MODEL=openrouter/google/gemini-2.5-flash \
   python3 -m cspgen certify-prose-dag generated/macro_dag/antichain_cover_t22b_t11_t12_synth_sat.json --level 2
+
+# Offline latent-bridge preview (--bridge-mode latent --no-gate)
+python3 -m cspgen certify-prose-dag generated/macro_dag/budget_t12_t22a_sat.json --level 2 --bridge-mode latent --no-gate
 ```
 
 Runs **Template-First Cascade** (`prose/macro_dag_render.py` + `scripts/macro_dag/certify_prose_dag.py`) for any N-unit MacroDAG SAT spec:
 
 1. Validate the input spec with `CertifiedMacroDAGSpec.model_validate(spec)` and require `sat is True`.
 2. Order all units deterministically in topological order (`nx.lexicographical_topological_sort`), supporting all `9` topology motifs (`10` training motifs including `negative_scale`) across 2-to-5+ unit DAGs.
-3. Render each unit via `render_deterministic()` (using `supergraph_unit_specs` on `ENTITY_SET` targets in `latent` mode so downstream phases stay byte-identical across SAT/UNSAT twins) and compose causal bridge sentences keyed by `causal_primitive` (`TIME_CONSUMPTION`, `BUDGET_CONSUMPTION`, `CAPACITY_ALLOCATION`, `POPULATION_CAPACITY`, `SEQUENTIAL_HANDOFF`, `SUBSET_ACTIVATION`, `CRITICAL_SUBSET`) incorporating exact `scale`/`offset` or active subset projections. Units linked by an `ENTITY_SET` edge share coupled themed entity names via `build_macro_dag_unit_themes()`, while scalar-only units receive strictly disjoint theme slices.
+3. Render each unit via `render_deterministic()` (controlled by `--bridge-mode {explicit,latent}`: `explicit` states injected bounds; `latent` withholds injected bounds and uses `supergraph_unit_specs` on `ENTITY_SET` targets so downstream phases stay byte-identical across SAT/UNSAT twins) and compose causal bridge sentences keyed by `causal_primitive` (`TIME_CONSUMPTION`, `BUDGET_CONSUMPTION`, `CAPACITY_ALLOCATION`, `POPULATION_CAPACITY`, `SEQUENTIAL_HANDOFF`, `SUBSET_ACTIVATION`, `CRITICAL_SUBSET`) incorporating exact `scale`/`offset` or active subset projections. Units linked by an `ENTITY_SET` edge share coupled themed entity names via `build_macro_dag_unit_themes()`, while scalar-only units receive strictly disjoint theme slices.
 4. Run `prose_checks.check()` with aggregated `constraint_leak_patterns()` across all units; any `CRITICAL` finding short-circuits extraction with zero LLM calls.
 5. Call greedy extraction (`temperature=0.0`) using `prose/prompts/macro_dag/extractor.txt` populated with each unit's `extractor_schema()`.
 6. Run `equivalence_gate.check()` per unit against the original `unit_specs`.
@@ -635,6 +638,7 @@ Runs **Template-First Cascade** (`prose/macro_dag_render.py` + `scripts/macro_da
   "target_level": 2,
   "target_level_met": true,
   "degraded": false,
+  "bridge_mode": "explicit",
   "draft_sha256": "...",
   "unit_order": ["u1:T1.2", "u2:T2.2a"],
   "causal_primitives": ["TIME_CONSUMPTION"],

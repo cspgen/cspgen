@@ -1482,8 +1482,8 @@ def build_parser(cfg: dict[str, Any] | None = None) -> argparse.ArgumentParser:
         type=str,
         default=resolved_cfg.get("output"),
         dest="output",
-        help="Explicit output path. Overrides auto-name; file is written directly "
-        "to this path (no collision counter). Deterministic for agent chaining.",
+        help="Explicit output path for SAT file (UNSAT twin derived by appending _unsat; "
+        "no collision counter). Deterministic for agent chaining.",
     )
     parser.add_argument(
         "--name",

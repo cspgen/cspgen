@@ -44,6 +44,112 @@ CAPACITY_POOLS: dict[int, list[str]] = {
 }
 
 
+_BANK_LABELS: dict[str, str] = {
+    "L": "left bank",
+    "R": "right bank",
+}
+
+
+def _resolve_bank_map(
+    spec: dict,
+    field: str,
+    objects: list,
+    default_bank: str,
+) -> dict[str, str]:
+    if field not in spec:
+        return {o: default_bank for o in objects}
+    raw_map = spec[field]
+    if not isinstance(raw_map, dict):
+        raise ValueError(
+            f"render_deterministic: spec['{field}'] must be a dict, got {type(raw_map).__name__}"
+        )
+    try:
+        obj_set = set(objects)
+    except TypeError as err:
+        raise ValueError(
+            f"render_deterministic: spec['objects'] contains unhashable element: {err}"
+        ) from err
+    extra = set(raw_map.keys()) - obj_set
+    if extra:
+        raise ValueError(
+            f"render_deterministic: spec['{field}'] contains unknown object(s): "
+            f"{sorted(extra, key=str)}"
+        )
+    resolved: dict[str, str] = {}
+    for obj in objects:
+        if obj not in raw_map:
+            raise ValueError(
+                f"render_deterministic: spec['{field}'] is missing object {obj!r}"
+            )
+        bank = raw_map[obj]
+        if not isinstance(bank, str) or bank not in _BANK_LABELS:
+            raise ValueError(
+                f"render_deterministic: spec['{field}'][{obj!r}] must be 'L' or 'R', got {bank!r}"
+            )
+        resolved[obj] = bank
+    return resolved
+
+
+def _render_bank_sentence(
+    spec: dict,
+    objects: list,
+    escort_name: str,
+    name_map: dict[str, str],
+    *,
+    latent_entity_set: bool,
+) -> str:
+    """Render concise start/goal bank assignments (uniform or per-entity)."""
+    start_map = _resolve_bank_map(spec, "start", objects, "L")
+    goal_map = _resolve_bank_map(spec, "goal", objects, "R")
+    if not objects:
+        return ""
+
+    start_banks = {start_map[o] for o in objects}
+    goal_banks = {goal_map[o] for o in objects}
+    group_subject = (
+        f"{escort_name} and every active item"
+        if latent_entity_set
+        else f"{escort_name} and all passengers"
+    )
+
+    if len(start_banks) == 1 and len(goal_banks) == 1:
+        start_label = _BANK_LABELS[next(iter(start_banks))]
+        goal_label = _BANK_LABELS[next(iter(goal_banks))]
+        return (
+            f"{group_subject} start on the {start_label} "
+            f"and need to reach the {goal_label}."
+        )
+
+    parts: list[str] = []
+    if len(start_banks) == 1:
+        start_label = _BANK_LABELS[next(iter(start_banks))]
+        parts.append(f"{group_subject} start on the {start_label}.")
+    else:
+        left_start = [name_map.get(o, o) for o in objects if start_map[o] == "L"]
+        right_start = [name_map.get(o, o) for o in objects if start_map[o] == "R"]
+        left_verb = "is" if len(left_start) == 1 else "are"
+        right_verb = "is" if len(right_start) == 1 else "are"
+        parts.append(
+            f"Initially, {', '.join(left_start)} {left_verb} on the left bank "
+            f"while {', '.join(right_start)} {right_verb} on the right bank."
+        )
+
+    if len(goal_banks) == 1:
+        goal_label = _BANK_LABELS[next(iter(goal_banks))]
+        parts.append(f"{group_subject} need to reach the {goal_label}.")
+    else:
+        left_goal = [name_map.get(o, o) for o in objects if goal_map[o] == "L"]
+        right_goal = [name_map.get(o, o) for o in objects if goal_map[o] == "R"]
+        left_need = "needs" if len(left_goal) == 1 else "need"
+        right_need = "needs" if len(right_goal) == 1 else "need"
+        parts.append(
+            f"At the end, {', '.join(left_goal)} {left_need} to be on the left bank "
+            f"while {', '.join(right_goal)} {right_need} to be on the right bank."
+        )
+
+    return " ".join(parts)
+
+
 def render(
     spec: dict,
     params: ProseParameters,
@@ -103,9 +209,19 @@ def render(
             f"{cap_clause}"
         )
 
+    bank_sentence = _render_bank_sentence(
+        spec,
+        objects,
+        escort_name,
+        name_map,
+        latent_entity_set=latent_entity_set,
+    )
+
     pool = POOLS[level]
     ordered_pairs = crc32_permute(pairs, seed, lambda p: f"{p[0]}:{p[1]}")
     sentences = [preamble]
+    if bank_sentence:
+        sentences.append(bank_sentence)
     for raw_u, raw_v in ordered_pairs:
         template = pool[crc32_index(f"{raw_u}:{raw_v}", len(pool))]
         u = name_map.get(raw_u, raw_u)
