@@ -98,7 +98,7 @@ def test_backward_targets_include_intermediates():
 
 
 # ---------------------------------------------------------------------------
-# Tests 2 and 3: synthesize_dag end-to-end + TC4 freeze
+# Tests 2 and 3: synthesize_dag end-to-end + TC4 [single-unsat-core] freeze
 # ---------------------------------------------------------------------------
 
 
@@ -117,11 +117,11 @@ def test_synthesize_dag_3_unit_chain_outputs_and_upstream_induced_unsat(tmp_path
 
     Upstream-induced UNSAT notes:
       T1.1 is a passive relay - tau(G) is graph-intrinsic, independent of k.
-      TC4 is structurally impossible for this topology: freezing u2's graph with tau=3
+      TC4 [single-unsat-core] is structurally impossible for this topology: freezing u2's graph with tau=3
       always injects capacity=3 to u3, keeping u3 SAT. Upstream-induced UNSAT (reduce
       Antichain_size by 1, cascade to k) is the only viable UNSAT mechanism here.
       u3:T1.2 (sink) is identical between twins as a consequence of upstream-induced UNSAT,
-      not TC4.
+      not TC4 [single-unsat-core].
     """
     config_path = str(
         _PROJECT_ROOT / "configs" / "macro_dag" / "antichain_cover_t22b_t11_t12_synth.json"

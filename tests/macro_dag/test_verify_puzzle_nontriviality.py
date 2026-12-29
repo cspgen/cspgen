@@ -31,7 +31,7 @@ def test_default_verify_puzzle_accepts_benchmark_twins_without_nontriviality() -
     bench_sat = _BENCH_DIR / "linear_t11_t12b_sat.json"
     spec = json.loads(bench_sat.read_text(encoding="utf-8"))
     assert _verify_macro_dag(spec, bench_sat) is True
-    # Confirm this benchmark twin hits U_triv under opt-in Gate 4
+    # Confirm this benchmark twin hits U_triv under opt-in Gate 4 [nontriviality-cliff]
     with pytest.raises(RuntimeError, match="Gate 4a failed"):
         _check_macro_dag_spec(spec, bench_sat, check_nontriviality=True)
 
@@ -72,7 +72,7 @@ def test_check_nontriviality_passes_pure_and_mixed_training_twins(
 def test_check_nontriviality_rejects_trivial_sat_and_trivial_unsat_mutations(
     tmp_path: Path,
 ) -> None:
-    """Gate 4a rejects SAT bound >= U_triv and Gate 4b rejects UNSAT core bound < L_triv."""
+    """Gate 4a [sat-upper-cliff] rejects SAT bound >= U_triv and Gate 4b [unsat-lower-cliff] rejects UNSAT core bound < L_triv."""
     sat_str, unsat_str = synthesize_dag(
         str(_CONFIGS_DIR / "linear_t11_t12b.json"),
         name="mut_pair",
@@ -87,7 +87,7 @@ def test_check_nontriviality_rejects_trivial_sat_and_trivial_unsat_mutations(
     sat_spec = json.loads(sat_path.read_text(encoding="utf-8"))
     unsat_spec = json.loads(unsat_path.read_text(encoding="utf-8"))
 
-    # 1. Mutate SAT sink u2:T1.2b budget to U_triv (Gate 4a failure)
+    # 1. Mutate SAT sink u2:T1.2b budget to U_triv (Gate 4a [sat-upper-cliff] failure)
     th_t12b = load_theory("weighted_exclusion")
     u_triv_t12b = th_t12b.trivial_sat_bound(sat_spec["unit_specs"]["u2:T1.2b"])
     # Adjust edge offset so projected budget equals U_triv exactly
@@ -100,7 +100,7 @@ def test_check_nontriviality_rejects_trivial_sat_and_trivial_unsat_mutations(
     with pytest.raises(RuntimeError, match="Gate 4a failed"):
         _check_macro_dag_spec(bad_sat, sat_path, check_nontriviality=True)
 
-    # 2. Mutate UNSAT non-core SAT source u1:T1.1 k to U_triv (Gate 4a failure inside UNSAT twin)
+    # 2. Mutate UNSAT non-core SAT source u1:T1.1 k to U_triv (Gate 4a [sat-upper-cliff] failure inside UNSAT twin)
     th_t11 = load_theory("bipartite_vertex_cover")
     u_triv_t11 = th_t11.trivial_sat_bound(unsat_spec["unit_specs"]["u1:T1.1"])
     bad_unsat_noncore = copy.deepcopy(unsat_spec)
@@ -108,7 +108,7 @@ def test_check_nontriviality_rejects_trivial_sat_and_trivial_unsat_mutations(
     with pytest.raises(RuntimeError, match="Gate 4a failed"):
         _check_macro_dag_spec(bad_unsat_noncore, unsat_path, check_nontriviality=True)
 
-    # 3. Mutate UNSAT core sink u2:T2.2a in linear_t21_t22a so deadline < L_triv (Gate 4b failure)
+    # 3. Mutate UNSAT core sink u2:T2.2a in linear_t21_t22a so deadline < L_triv (Gate 4b [unsat-lower-cliff] failure)
     sat_m_str, unsat_m_str = synthesize_dag(
         str(_CONFIGS_DIR / "linear_t21_t22a.json"),
         name="mut_mixed",
@@ -123,7 +123,7 @@ def test_check_nontriviality_rejects_trivial_sat_and_trivial_unsat_mutations(
     unsat_m = json.loads(unsat_m_path.read_text(encoding="utf-8"))
     th_t22a = load_theory("critical_path_scheduling")
     l_triv_t22a = int(th_t22a.trivial_unsat_bound(unsat_m["unit_specs"]["u2:T2.2a"]))
-    # Lower deadline to l_triv - 1 (>= 1) and update stored formal_records so replay passes and Gate 4b triggers
+    # Lower deadline to l_triv - 1 (>= 1) and update stored formal_records so replay passes and Gate 4b [unsat-lower-cliff] triggers
     target_deadline = max(1, l_triv_t22a - 1)
     assert target_deadline < l_triv_t22a
     bad_unsat_core = copy.deepcopy(unsat_m)

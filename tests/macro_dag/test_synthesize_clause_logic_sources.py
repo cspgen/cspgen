@@ -8,7 +8,7 @@ Covers:
   3. End-to-end synthesize_dag and CLI synthesize-dag without fixed_spec/fixed_spec_unsat
      across upstream_induced (positive and negative scale), sink_local, mixed-sign fan-out,
      training mode with check_nontriviality=True, and standalone unsat_target_unit twins.
-  4. Independent MacroDAG.run(), CertifiedMacroDAGSpec, TC4 single-UNSAT-core isolation,
+  4. Independent MacroDAG.run(), CertifiedMacroDAGSpec, TC4 [single-unsat-core] isolation,
      and verifiers.rlvr_reward oracle grading on synthesized SAT and UNSAT twins.
   5. Backwards-compatible fixed_spec/fixed_spec_unsat override precedence.
 """
@@ -643,8 +643,8 @@ def test_fixed_spec_overrides_preserve_exact_precedence_for_clause_logic(
 
 
 # ---------------------------------------------------------------------------
-# Adversarial review regressions (TC4 multi-sink, balanced standalone sinks,
-# R7 calibration boundary guards, and isolated non-clause-logic gating)
+# Adversarial review regressions (TC4 [single-unsat-core] multi-sink, balanced standalone sinks,
+# R7 [boundary-validation] calibration boundary guards, and isolated non-clause-logic gating)
 # ---------------------------------------------------------------------------
 
 
@@ -727,7 +727,7 @@ def test_standalone_clause_logic_sinks_balanced_tc1_gates_across_twenty_seeds(
         unsat_unit = unsat_doc["unit_specs"][unit_id]
         # Exact clause-count parity (no +1 assertion shortcut)
         assert len(unsat_unit["clauses"]) == len(sat_unit["clauses"])
-        # Non-trivial TC1 prefilter on UNSAT twin
+        # Non-trivial TC1 [unit-propagation-prefilter] prefilter on UNSAT twin
         assert theory.prefilter(unsat_unit) is True
         # Full gate chain verification
         res_sat = theory.solve(sat_unit)

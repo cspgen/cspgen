@@ -1,7 +1,7 @@
 """
 1-unit quality gate pipeline for generated puzzle specs.
 
-Runs pre-gate and Gates 1-3 (plus optional Gate 4) in order against a
+Runs pre-gate and Gates 1-3 (plus optional Gate 4 [nontriviality-cliff]) in order against a
 (spec, SAT result, UNSAT result) triple. Returns on the first failure with
 a diagnostic signal for the generator.
 
@@ -30,7 +30,7 @@ from theories.base import (
 
 
 def _require_finite_scalar(value: object, label: str) -> int | float:
-    """Validate that a Gate 4 scalar bound or cliff value is a finite non-bool number."""
+    """Validate that a Gate 4 [nontriviality-cliff] scalar bound or cliff value is a finite non-bool number."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise SpecContractError(
             f"run_gates Gate 4: {label} must be a finite int or float (not bool), "
@@ -48,7 +48,7 @@ def _read_finite_scalar(
     spec: dict,
     label: str,
 ) -> int | float:
-    """Call a Gate 4 scalar/cliff accessor and require a finite non-bool numeric value."""
+    """Call a Gate 4 [nontriviality-cliff] scalar/cliff accessor and require a finite non-bool numeric value."""
     try:
         value = fn(spec)
     except SpecContractError:
@@ -85,7 +85,7 @@ def _run_gate4_nontriviality(
     spec: dict,
     twin_spec: dict | None,
 ) -> GateResult | None:
-    """Run opt-in Gate 4a (SAT) and Gate 4b (UNSAT) triviality cliff checks."""
+    """Run opt-in Gate 4a [sat-upper-cliff] (SAT) and Gate 4b [unsat-lower-cliff] (UNSAT) triviality cliff checks."""
     validated_twin = (
         _validate_twin_spec(theory, spec, twin_spec)
         if twin_spec is not None
@@ -137,7 +137,7 @@ def run_gates(
     twin_spec: dict | None = None,
 ) -> GateResult:
     """
-    1-unit baseline: pre-gate then Gates 1-3 (and optional Gate 4) in order.
+    1-unit baseline: pre-gate then Gates 1-3 (and optional Gate 4 [nontriviality-cliff]) in order.
     Returns GateResult(passed=True) if all pass.
     Returns GateResult(passed=False, gate=N, signal=...) on the first failure.
 
@@ -145,13 +145,13 @@ def run_gates(
       Pre  (P-time) -- start and goal are valid states
       1    -- SAT twin is SAT
       2    -- UNSAT twin is UNSAT
-             validate_witness called on the SAT witness before Gate 3
+             validate_witness called on the SAT witness before Gate 3 [bound-sole-cause]
       3    -- scalar bound is the sole cause of UNSAT: solver on instance with
              bound relaxed to a non-binding value must return SAT; if still UNSAT,
              goal is structurally unreachable independent of the scalar bound
       4    -- (when check_nontriviality=True and theory.has_scalar_bound() is True)
-             Gate 4a verifies scalar_bound(spec) < trivial_sat_bound(spec);
-             Gate 4b (when twin_spec is provided) verifies
+             Gate 4a [sat-upper-cliff] verifies scalar_bound(spec) < trivial_sat_bound(spec);
+             Gate 4b [unsat-lower-cliff] (when twin_spec is provided) verifies
              scalar_bound(twin_spec) >= trivial_unsat_bound(twin_spec).
     """
     # Phase 1: framework boundary -- 'theory' is the only framework-level key
@@ -194,7 +194,7 @@ def run_gates(
     except TheoryBoundaryError as exc:
         return GateResult(passed=False, gate=0, signal=str(exc))
 
-    # --- Gate 1 ---
+    # --- Gate 1 [sat-twin] ---
     if not result_sat.sat:
         return GateResult(
             passed=False,
@@ -202,7 +202,7 @@ def run_gates(
             signal="SAT twin returned UNSAT -- candidate inconsistent; re-propose",
         )
 
-    # --- Gate 2 ---
+    # --- Gate 2 [unsat-twin] ---
     if result_unsat.sat:
         return GateResult(
             passed=False,
@@ -223,7 +223,7 @@ def run_gates(
             f"model={result_sat.model}"
         )
 
-    # --- Gate 3 ---
+    # --- Gate 3 [bound-sole-cause] ---
     # Verify the scalar bound is the sole cause of UNSAT.
     # Run solver on spec with scalar bound relaxed to a trivial upper bound.
     # Must return SAT. If still UNSAT, goal/target is structurally unreachable
@@ -243,7 +243,7 @@ def run_gates(
             ),
         )
 
-    # --- Gate 4 (opt-in non-triviality cliff check) ---
+    # --- Gate 4 [nontriviality-cliff] (opt-in non-triviality cliff check) ---
     if check_nontriviality:
         gate4_failure = _run_gate4_nontriviality(theory, spec, twin_spec)
         if gate4_failure is not None:

@@ -3,7 +3,7 @@ Converging MacroDAG motif tests:
   - Validates all 5 converging pairs (fan_in, diamond, skip, n_shape, hourglass)
   - Enforces TC4 [single-unsat-core] and upstream-induced UNSAT source SAT
   - Verifies induced-subgraph materialization and MacroDAG.run() idempotency
-  - Verifies Crown / W-shape multi-core rejection under TC4
+  - Verifies Crown / W-shape multi-core rejection under TC4 [single-unsat-core]
 """
 
 from __future__ import annotations
@@ -96,7 +96,7 @@ def test_converging_twins_certified_single_core_and_induced_materialization(stem
 
 
 def test_crown_w_shape_multi_core_rejected_by_tc4(tmp_path: Path) -> None:
-    """Crown / W-shape (u1->v1; u2->{v1,v2}; u3->v2) creates dual UNSAT cores and fails TC4."""
+    """Crown / W-shape (u1->v1; u2->{v1,v2}; u3->v2) creates dual UNSAT cores and fails TC4 [single-unsat-core]."""
     crown_skeleton = {
         "unsat_pattern": "upstream_induced",
         "unsat_target_unit": "u4:T2.2b",

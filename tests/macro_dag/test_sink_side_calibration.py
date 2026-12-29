@@ -308,7 +308,7 @@ def test_benchmark_mode_preserves_legacy_output_and_rejects_nonzero_curriculum(
 
 
 def test_training_mode_linear_curriculum_metadata_and_gate4(tmp_path: Path) -> None:
-    """Training mode records curriculum_metadata, realizes slack/deficit, and passes Gate 4."""
+    """Training mode records curriculum_metadata, realizes slack/deficit, and passes Gate 4 [nontriviality-cliff]."""
     sat_str, unsat_str = synthesize_dag(
         str(_CONFIGS_DIR / "linear_t11_t12b.json"),
         name="train_linear",
@@ -589,7 +589,7 @@ def test_training_rejects_non_passive_t12_intermediate_both_synth_and_fixed(
 
 
 def test_fanout_tc4_sibling_safety_and_fixed_source_checks(tmp_path: Path) -> None:
-    """Reject incompatible fan-out sibling deficits; accept safe fan-out under Gate 4."""
+    """Reject incompatible fan-out sibling deficits; accept safe fan-out under Gate 4 [nontriviality-cliff]."""
     # Sibling collision: u1:T1.1 -> u2:T1.2b (target, k*=3, deficit=2 => x_unsat=1 feasible for T1.1)
     # and u1:T1.1 -> u3:T2.2b (sibling, k*=2 => y_u3=1 < 2!).
     sibling_skel = {
@@ -647,7 +647,7 @@ def test_fanout_tc4_sibling_safety_and_fixed_source_checks(tmp_path: Path) -> No
 
 
 def test_sink_local_training_mode_multi_deficit_and_gate4(tmp_path: Path) -> None:
-    """sink_local UNSAT raises target sink threshold to y_inj + deficit and passes Gate 4."""
+    """sink_local UNSAT raises target sink threshold to y_inj + deficit and passes Gate 4 [nontriviality-cliff]."""
     skel = {
         "unsat_pattern": "sink_local",
         "unsat_target_unit": "u2:T2.2a",
@@ -819,7 +819,7 @@ def test_anti_shortcut_bounds_for_t22b_t12b_and_t22a_with_slack(tmp_path: Path) 
     assert _verify_macro_dag(unsat_w_spec, Path(unsat_w), check_nontriviality=True) is True
     assert Path(sat_w).exists()
 
-    # T1.2b source (budget == float(x_sat) == 4.0, while cut_weight_unsat=2.0, passing Gate 4a)
+    # T1.2b source (budget == float(x_sat) == 4.0, while cut_weight_unsat=2.0, passing Gate 4a [sat-upper-cliff])
     t12b_skel = {
         "edges": [
             {"from": "u1:T1.2b.Cut_weight", "to": "u2:T1.2b.budget", "scale": 1, "offset": 0},

@@ -13,7 +13,7 @@ Four distinct validation mechanisms operate across the repository:
 | Layer | File / Location | Pattern | Target Audience | When It Runs | Complexity | Target Failure Mode |
 |---|---|---|---|---|---|---|
 | **Spec Model** | `spec_models.py`<br>*(covered by [Spec Model Guide](spec_model_guide.md))* | Schema & Certificate Invariant Gate | Catalog Builder & CI | Deserialization / Ingress | $O(1) \dots O(\lvert V\rvert+\lvert E\rvert)$ | Malformed JSON, corrupted certificate fields, schema drift. |
-| **Pattern 1** | `verifier.py` | Multi-Solver Consensus | Auditor / Batch CI | Offline Catalog Audit (`tools/verify_puzzle.py`, optional `--check-nontriviality` / `--allow-unpaired`) | NP / PSPACE (Re-solve) | False-UNSAT, solver timeouts, metric drift (`L_min`, `N_paths`), trivial Gate 4 cliffs. |
+| **Pattern 1** | `verifier.py` | Multi-Solver Consensus | Auditor / Batch CI | Offline Catalog Audit (`tools/verify_puzzle.py`, optional `--check-nontriviality` / `--allow-unpaired`) | NP / PSPACE (Re-solve) | False-UNSAT, solver timeouts, metric drift (`L_min`, `N_paths`), trivial Gate 4 [`nontriviality-cliff`] cliffs. |
 | **Pattern 2** | `certifying_verifier.py` | Linear Certifying Verification | Grader / Benchmark Harness | External Candidate Submission | $O(\lvert V\rvert+\lvert E\rvert)$ (Pure Arithmetic) | Invalid candidate schedule/path/cover; grading latency. |
 | **Pattern 3** | `replay_validator.py` | Solver Replay Validation | Generator Pipeline | Online Candidate Search (`verifiers/gates.py`) | $O(\text{steps})$ (Simulation) | Solver encoding bugs, missing frame axioms (False-SAT). |
 
@@ -215,7 +215,7 @@ Apply `key=str` consistently to any `sorted()` call over a set derived from spec
 
 `tools/verify_puzzle.py` preserves strict default verification for the benchmark twins while exposing two opt-in CLI flags and witness-normalized MacroDAG record comparisons:
 
-* **`--check-nontriviality` (Gate 4 Cliff Checks):** Evaluates `_check_unit_nontriviality` on scalar-bounded standalone specs and `_check_macro_dag_nontriviality` across all units of a MacroDAG spec. Any structural unit where `theory.has_scalar_bound()` is `False` is skipped automatically; scalar-bounded SAT units must satisfy `scalar_bound < trivial_sat_bound` (Gate 4a) and UNSAT units must satisfy `scalar_bound >= trivial_unsat_bound` (Gate 4b).
+* **`--check-nontriviality` (Gate 4 [`nontriviality-cliff`] Cliff Checks):** Evaluates `_check_unit_nontriviality` on scalar-bounded standalone specs and `_check_macro_dag_nontriviality` across all units of a MacroDAG spec. Any structural unit where `theory.has_scalar_bound()` is `False` is skipped automatically; scalar-bounded SAT units must satisfy `scalar_bound < trivial_sat_bound` (Gate 4a [`sat-upper-cliff`]) and UNSAT units must satisfy `scalar_bound >= trivial_unsat_bound` (Gate 4b [`unsat-lower-cliff`]).
 * **`--allow-unpaired` (Standalone Training Specs):** Relaxes the mandatory companion `twin_path` file check in `_check_twin_file`, allowing standalone training files without a paired twin while still validating `twin_path` opposite polarity whenever a referenced twin exists on disk.
 * **Witness-Tie Normalization (`_check_parallel_workflow_cover_record`, `_check_bipartite_vertex_cover_record`):** When replaying MacroDAG units, exact scalar metrics (`Antichain_size`, `tau`, `unsat_reason`) and certificate validity are enforced even when solver tie-breaking produces a different valid optimal witness/chain decomposition than stored in `formal_records`.
 
