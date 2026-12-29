@@ -278,32 +278,83 @@ def _make_balanced_twin(spec: dict, rng: random.Random) -> dict:
     return twin
 
 
+def _validate_synth_params(
+    n: int | None,
+    budget: int,
+    target_true_count: int | None,
+) -> None:
+    """Validate boundary parameters for binary_clause_logic synthesis."""
+    if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
+        raise ValueError(f"budget must be >= 1 (integer, not bool), got {budget!r}")
+    if n is not None:
+        if isinstance(n, bool) or not isinstance(n, int) or n < 2:
+            raise ValueError(f"n must be an integer >= 2, got {n!r}")
+    if target_true_count is not None:
+        if isinstance(target_true_count, bool) or not isinstance(target_true_count, int):
+            raise ValueError(
+                f"target_true_count must be an integer >= 0 (not bool), got {target_true_count!r}"
+            )
+        if target_true_count < 0:
+            raise ValueError(
+                f"target_true_count must be >= 0, got {target_true_count!r}"
+            )
+        if n is not None and target_true_count > n:
+            raise ValueError(
+                f"target_true_count ({target_true_count}) exceeds n ({n})"
+            )
+
+
+def _choose_proposition_count(
+    n: int | None,
+    target_true_count: int | None,
+    rng: random.Random,
+) -> int:
+    """Select proposition count n compatible with target_true_count."""
+    if n is not None:
+        return n
+    if target_true_count is None:
+        return rng.choice([3, 4, 5])
+    default_compatible = [nv for nv in (3, 4, 5) if nv >= target_true_count]
+    if default_compatible:
+        return rng.choice(default_compatible)
+    return rng.choice([target_true_count, target_true_count + 1, target_true_count + 2])
+
+
+def _sample_target_assignment(
+    propositions: list[str],
+    target_true_count: int | None,
+    rng: random.Random,
+) -> dict[str, bool]:
+    """Sample a target truth assignment, optionally matching exact target_true_count."""
+    if target_true_count is None:
+        return {prop: rng.random() < 0.5 for prop in propositions}
+    true_props = set(rng.sample(propositions, target_true_count))
+    return {prop: (prop in true_props) for prop in propositions}
+
+
 def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     n: int | None,
     budget: int = 500,
     seed=None,
     *,
     balanced_twin: bool = False,
+    target_true_count: int | None = None,
 ):
     """
     Run the synthesis loop.
     Returns (candidate, result_sat, twin, result_unsat) or None if budget exhausted.
     """
-    if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
-        raise ValueError(f"budget must be >= 1 (integer, not bool), got {budget!r}")
-    if n is not None:
-        if isinstance(n, bool) or not isinstance(n, int) or n < 2:
-            raise ValueError(f"n must be an integer >= 2, got {n!r}")
+    _validate_synth_params(n, budget, target_true_count)
 
     rng = random.Random(seed)
 
     for _ in range(budget):
         # Step 1: sample n propositions
-        actual_n = n if n is not None else rng.choice([3, 4, 5])
+        actual_n = _choose_proposition_count(n, target_true_count, rng)
         propositions = [f"prop_{i}" for i in range(actual_n)]
 
-        # Step 2: choose random target assignment M
-        assignment = {prop: rng.random() < 0.5 for prop in propositions}
+        # Step 2: choose target assignment M
+        assignment = _sample_target_assignment(propositions, target_true_count, rng)
 
         # Step 3: build multi-step critical-path chain (assertion + disjunction + implications)
         clauses = _build_critical_path_clauses(propositions, assignment, rng)
@@ -320,9 +371,14 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
         if not _THEORY.prefilter(candidate):
             continue
 
-        # Step 5: solve
+        # Step 5: solve and verify true_count when requested
         result_sat = _THEORY.solve(candidate)
         if not result_sat.sat:
+            continue
+        if (
+            target_true_count is not None
+            and result_sat.formal_record["true_count"] != target_true_count
+        ):
             continue
 
         # Step 6: admission gate -- invariant 5
@@ -357,15 +413,21 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     return None
 
 
-def synthesize(n: int | None = None, budget: int = 500, seed=None) -> dict | None:
+def synthesize(
+    n: int | None = None,
+    budget: int = 500,
+    seed=None,
+    target_true_count: int | None = None,
+) -> dict | None:
     """
     Return a certified SAT binary_clause_logic spec dict, or None if budget exhausted.
 
-    n:      number of propositions; None means sample from {3, 4, 5} each attempt.
-    budget: max candidate proposals before giving up.
-    seed:   RNG seed for reproducibility.
+    n:                 number of propositions; None means sample a compatible n.
+    budget:            max candidate proposals before giving up.
+    seed:              RNG seed for reproducibility.
+    target_true_count: optional exact count of True propositions in the unique model (0..n).
     """
-    result = _synthesize_core(n, budget, seed)
+    result = _synthesize_core(n, budget, seed, target_true_count=target_true_count)
     if result is None:
         return None
     candidate, result_sat, _twin, _result_unsat = result
@@ -374,6 +436,11 @@ def synthesize(n: int | None = None, budget: int = 500, seed=None) -> dict | Non
     if not ok:
         raise RuntimeError(f"synthesize: verify_candidate failed on SAT output: {reason}")
     CertifiedBinaryClauseLogicSpec.model_validate(certified)
+    if target_true_count is not None and certified["true_count"] != target_true_count:
+        raise RuntimeError(
+            f"synthesize: certified true_count={certified['true_count']} "
+            f"does not match target_true_count={target_true_count}"
+        )
     return certified
 
 
@@ -381,6 +448,7 @@ def synthesize_pair(
     n: int | None = None,
     budget: int = 500,
     seed=None,
+    target_true_count: int | None = None,
     *,
     balanced_twin: bool = False,
 ) -> tuple[dict, dict]:
@@ -393,7 +461,13 @@ def synthesize_pair(
 
     Raises RuntimeError if budget is exhausted.
     """
-    result = _synthesize_core(n, budget, seed, balanced_twin=balanced_twin)
+    result = _synthesize_core(
+        n,
+        budget,
+        seed,
+        balanced_twin=balanced_twin,
+        target_true_count=target_true_count,
+    )
     if result is None:
         raise RuntimeError(
             f"No certifiable puzzle found within budget={budget} for n={n!r}"
@@ -405,6 +479,11 @@ def synthesize_pair(
     if not ok_sat:
         raise RuntimeError(f"synthesize_pair: verify_candidate failed on SAT output: {reason_sat}")
     CertifiedBinaryClauseLogicSpec.model_validate(sat_certified)
+    if target_true_count is not None and sat_certified["true_count"] != target_true_count:
+        raise RuntimeError(
+            f"synthesize_pair: certified true_count={sat_certified['true_count']} "
+            f"does not match target_true_count={target_true_count}"
+        )
 
     unsat_certified = _certify_unsat(twin, result_unsat)
     ok_unsat, reason_unsat = verify_candidate(unsat_certified)
@@ -431,6 +510,13 @@ def build_parser(cfg: dict[str, Any] | None = None) -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Number of propositions (default: sampled from {3, 4, 5}).",
+    )
+    parser.add_argument(
+        "--target-true-count",
+        type=int,
+        default=None,
+        dest="target_true_count",
+        help="Target count of True propositions in the unique SAT model (0..n).",
     )
     parser.add_argument(
         "--budget",
@@ -473,6 +559,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             n=args.n,
             budget=args.budget,
             seed=args.seed,
+            target_true_count=args.target_true_count,
         )
         if args.output:
             base = Path(args.output)

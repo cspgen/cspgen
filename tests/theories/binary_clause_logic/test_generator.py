@@ -146,3 +146,96 @@ def test_generator_n_equals_2_succeeds():
     ok, reason = verify_candidate(certified)
     assert ok is True, reason
     CertifiedBinaryClauseLogicSpec.model_validate(certified)
+
+
+@pytest.mark.parametrize("target_true_count", [0, 1, 2, 3, 4])
+def test_generator_target_true_count_exact_across_full_range(target_true_count: int):
+    certified = synthesize(n=4, seed=7, target_true_count=target_true_count)
+    assert certified is not None
+    assert len(certified["propositions"]) == 4
+    assert certified["true_count"] == target_true_count
+    assert sum(certified["Model"].values()) == target_true_count
+    assert any(c["type"] == "disjunction" for c in certified["clauses"])
+    H = _build_implication_graph(certified["propositions"], certified["clauses"])
+    assert _all_variables_forced(H, certified["propositions"]) is True
+    ok, reason = verify_candidate(certified)
+    assert ok is True, reason
+    CertifiedBinaryClauseLogicSpec.model_validate(certified)
+
+    sat_spec, unsat_spec = synthesize_pair(
+        n=4, seed=7, target_true_count=target_true_count
+    )
+    assert sat_spec == certified
+    assert sat_spec["true_count"] == target_true_count
+    ok_unsat, reason_unsat = verify_candidate(unsat_spec)
+    assert ok_unsat is True, reason_unsat
+    CertifiedBinaryClauseLogicSpec.model_validate(unsat_spec)
+
+
+@pytest.mark.parametrize("target_true_count", [0, 2, 5, 7])
+def test_generator_target_true_count_with_n_none(target_true_count: int):
+    spec_a = synthesize(n=None, seed=13, target_true_count=target_true_count)
+    spec_b = synthesize(n=None, seed=13, target_true_count=target_true_count)
+    assert spec_a is not None
+    assert spec_a == spec_b
+    assert len(spec_a["propositions"]) >= max(2, target_true_count)
+    assert spec_a["true_count"] == target_true_count
+    ok, reason = verify_candidate(spec_a)
+    assert ok is True, reason
+    CertifiedBinaryClauseLogicSpec.model_validate(spec_a)
+
+
+@pytest.mark.parametrize(
+    ("bad_kwargs", "match"),
+    [
+        ({"n": 4, "target_true_count": True}, "target_true_count"),
+        ({"n": 4, "target_true_count": False}, "target_true_count"),
+        ({"n": 4, "target_true_count": -1}, "target_true_count"),
+        ({"n": 4, "target_true_count": 1.5}, "target_true_count"),
+        ({"n": 4, "target_true_count": "2"}, "target_true_count"),
+        ({"n": 3, "target_true_count": 4}, "exceeds n"),
+        ({"n": None, "target_true_count": -2}, "target_true_count"),
+    ],
+)
+def test_generator_invalid_target_true_count_rejected(bad_kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        synthesize(**bad_kwargs)
+    with pytest.raises(ValueError, match=match):
+        synthesize_pair(**bad_kwargs)
+
+
+def test_generator_cli_target_true_count_roundtrip():
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[3]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "cspgen",
+            "synthesize",
+            "--theory",
+            "binary_clause_logic",
+            "--n",
+            "4",
+            "--target-true-count",
+            "3",
+            "--seed",
+            "0",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=repo_root,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is True
+    assert payload["spec"]["true_count"] == 3
+    ok, reason = verify_candidate(payload["spec"])
+    assert ok is True, reason
+
