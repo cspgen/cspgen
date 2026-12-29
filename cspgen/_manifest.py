@@ -1102,6 +1102,95 @@ STAGES: list[dict[str, Any]] = [
             "python3 -m cspgen doctor --check-endpoint --json",
         ],
     },
+    {
+        "name": "fetch-catalogs",
+        "description": (
+            "Fetch and SHA-256-verify externalized pair_exclusion catalogs "
+            "(annotated_n9.json, annotated_n10.json) from the pinned cspgen-datasets commit "
+            "or a local --source-dir."
+        ),
+        "reads": "Pinned cspgen/cspgen-datasets HTTPS URLs or --source-dir <path>",
+        "writes": "catalogs/pair_exclusion/{annotated_n9,annotated_n10}.json (or --dest / $CSPGEN_EXTERNAL_CATALOGS_DIR)",
+        "positional_args": ["names"],
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional catalog filenames to fetch (default: all external catalogs).",
+                },
+                "dest": {
+                    "type": "string",
+                    "description": "Destination directory (default: $CSPGEN_EXTERNAL_CATALOGS_DIR, repo catalogs/pair_exclusion, or ./catalogs/pair_exclusion).",
+                },
+                "source_dir": {
+                    "type": "string",
+                    "description": "Copy catalogs from a local directory instead of downloading over HTTPS.",
+                },
+                "verify_only": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Verify existing local catalogs match pinned SHA-256 checksums without downloading.",
+                },
+                "force": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Re-download or overwrite even if matching local files already exist.",
+                },
+                "timeout": {
+                    "type": "number",
+                    "default": 60.0,
+                    "description": "HTTP request timeout in seconds (must be finite and > 0; default: 60).",
+                },
+                "json": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Emit structured JSON result or error envelope to stdout.",
+                },
+            },
+            "required": [],
+        },
+        "output_schema": {
+            "type": "object",
+            "properties": {
+                "ok": {"type": "boolean"},
+                "dest": {"type": "string"},
+                "verify_only": {"type": "boolean"},
+                "force": {"type": "boolean"},
+                "source_dir": {"type": ["string", "null"]},
+                "datasets_repo": {"type": "string"},
+                "datasets_commit": {"type": "string"},
+                "catalogs": {
+                    "type": "object",
+                    "description": "Mapping of catalog filename to {status, path, sha256}.",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "status": {"type": "string", "enum": ["fetched", "cached", "verified"]},
+                            "path": {"type": "string"},
+                            "sha256": {"type": "string"},
+                        },
+                    },
+                },
+                "error_code": {"type": ["string", "null"]},
+                "retryable": {"type": ["boolean", "null"]},
+                "message": {"type": ["string", "null"]},
+                "hint": {"type": ["string", "null"]},
+            },
+        },
+        "notes": [
+            "Equivalent to `python3 -m tools.fetch_catalogs` (preserved for backwards compatibility).",
+            "Validates SHA-256 checksums against the pinned cspgen/cspgen-datasets commit before atomically replacing destination files.",
+            "Pass --source-dir <path> for fully offline installs from a local cspgen-datasets checkout.",
+            "--verify-only performs read-only verification of --dest and cannot be combined with --force or --source-dir.",
+        ],
+        "examples": [
+            "python3 -m cspgen fetch-catalogs --json",
+            "python3 -m cspgen fetch-catalogs --verify-only --json",
+            "python3 -m cspgen fetch-catalogs --source-dir /path/to/cspgen-datasets --dest /tmp/catalogs --json",
+        ],
+    },
 ]
 
 PIPELINE_NOTES = [

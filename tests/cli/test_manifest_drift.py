@@ -65,6 +65,7 @@ from scripts.training.audit_dataset import build_parser as build_audit_dataset_p
 from scripts.training.build_curriculum_dataset import (
     build_parser as build_training_batch_parser,
 )
+from tools.fetch_catalogs import build_parser as build_fetch_catalogs_parser
 from tools.pair_exclusion.explore_lmin import build_parser as build_explore_parser
 from tools.verify_puzzle import build_parser as build_verify_parser
 
@@ -94,6 +95,7 @@ _NON_SYNTHESIZE_PARSERS: dict[str, Callable[[], argparse.ArgumentParser]] = {
     "build-training-batch": build_training_batch_parser,
     "audit-dataset": build_audit_dataset_parser,
     "doctor": build_doctor_parser,
+    "fetch-catalogs": build_fetch_catalogs_parser,
 }
 
 
@@ -1149,4 +1151,76 @@ def test_eval_pilot_json_conforms_to_output_schema(tmp_path: Path) -> None:
     invalid_payload = json.loads(invalid_proc.stdout)
     _assert_error_envelope(invalid_payload, "INVALID_ARGS")
     _assert_stage_output_conforms("eval-pilot", invalid_payload)
+
+
+def test_fetch_catalogs_json_conforms_to_output_schema(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import hashlib
+
+    from tools import fetch_catalogs as fetch_catalogs_mod
+
+    src_dir = tmp_path / "src"
+    dest_dir = tmp_path / "dest"
+    body = b'[{"n": 9}]'
+    rel_path = "catalogs/pair_exclusion/annotated_n9.json"
+    src_file = src_dir / rel_path
+    src_file.parent.mkdir(parents=True)
+    src_file.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+
+    monkeypatch.setattr(
+        fetch_catalogs_mod,
+        "CATALOG_MANIFEST",
+        {
+            "annotated_n9.json": {
+                "rel_path": rel_path,
+                "sha256": digest,
+                "url": "https://example.invalid/annotated_n9.json",
+            }
+        },
+    )
+
+    rc = fetch_catalogs_mod.main(
+        ["--source-dir", str(src_dir), "--dest", str(dest_dir), "--json"]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    ok_payload = json.loads(captured.out)
+    _assert_stage_output_conforms("fetch-catalogs", ok_payload)
+    assert ok_payload["ok"] is True
+    assert ok_payload["catalogs"]["annotated_n9.json"]["status"] == "fetched"
+    assert ok_payload["catalogs"]["annotated_n9.json"]["sha256"] == digest
+
+    # Subprocess error envelopes via `python3 -m cspgen fetch-catalogs ... --json`
+    unknown_proc = _run_cli("fetch-catalogs", "annotated_n99.json", "--json")
+    assert unknown_proc.returncode == 1
+    assert unknown_proc.stderr == ""
+    unknown_payload = json.loads(unknown_proc.stdout)
+    _assert_error_envelope(unknown_payload, "INVALID_ARGS")
+    _assert_stage_output_conforms("fetch-catalogs", unknown_payload)
+
+    bad_flag_proc = _run_cli("fetch-catalogs", "--unknown-flag", "--json")
+    assert bad_flag_proc.returncode == 1
+    assert bad_flag_proc.stderr == ""
+    bad_flag_payload = json.loads(bad_flag_proc.stdout)
+    _assert_error_envelope(bad_flag_payload, "INVALID_ARGS")
+    _assert_stage_output_conforms("fetch-catalogs", bad_flag_payload)
+
+    missing_verify_proc = _run_cli(
+        "fetch-catalogs",
+        "--verify-only",
+        "--dest",
+        str(tmp_path / "empty_dest"),
+        "--json",
+    )
+    assert missing_verify_proc.returncode == 1
+    assert missing_verify_proc.stderr == ""
+    missing_payload = json.loads(missing_verify_proc.stdout)
+    _assert_error_envelope(missing_payload, "AUDIT_FAILED")
+    _assert_stage_output_conforms("fetch-catalogs", missing_payload)
+
 

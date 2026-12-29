@@ -5,6 +5,7 @@ Checks that every stage in _manifest.py has the required structural keys,
 and that `python3 -m cspgen --schema` returns a valid, self-consistent manifest.
 """
 
+import importlib.metadata
 import json
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+import cspgen
 from cspgen.__main__ import _DISPATCH
 from cspgen._manifest import PIPELINE_NOTES, STAGES
 
@@ -64,6 +66,7 @@ def _run_schema(*args) -> dict:
 
 def test_cli_root_schema_structure():
     manifest = _run_schema("--schema")
+    assert manifest["version"] == cspgen.__version__
     assert "stages" in manifest
     assert "pipeline_notes" in manifest
     assert "scripts" not in manifest
@@ -74,6 +77,7 @@ def test_cli_root_schema_function_calling_format():
     manifest = _run_schema("--schema", "--format", "function-calling")
     assert "tools" in manifest
     assert "stages" not in manifest
+    assert "version" not in manifest
     tool = manifest["tools"][0]
     assert tool["type"] == "function"
     fn = tool["function"]
@@ -90,6 +94,71 @@ def test_cli_subcommand_schema_function_calling_format():
     assert fn["name"] == "synthesize"
     assert "parameters" in fn
     assert "input_schema" not in fn
+
+
+def test_package_version_matches_pyproject_and_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    pyproject_version = cspgen._read_pyproject_version(ROOT / "pyproject.toml")
+    assert pyproject_version is not None
+    assert cspgen.__version__ == pyproject_version
+    assert cspgen._FALLBACK_VERSION == pyproject_version
+
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "9.8.7")
+    assert cspgen._resolve_version() == "9.8.7"
+
+    def _missing_pkg(_name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError("cspgen")
+
+    monkeypatch.setattr(importlib.metadata, "version", _missing_pkg)
+    assert cspgen._resolve_version(ROOT / "pyproject.toml") == pyproject_version
+
+    # CRLF + decoy tables must read only [project].version.
+    custom_toml = tmp_path / "pyproject.toml"
+    custom_toml.write_bytes(
+        b'[tool.other]\r\nversion = "9.9.9"\r\n'
+        b'[project]\r\nname = "cspgen"\r\nversion = "1.2.3" # inline comment\r\n'
+        b'[[tool.mypy.overrides]]\r\nversion = "8.8.8"\r\n'
+    )
+    assert cspgen._resolve_version(custom_toml) == "1.2.3"
+
+    # Array-table header right after [project] must exit [project] table.
+    array_table_toml = tmp_path / "array_table.toml"
+    array_table_toml.write_text(
+        '[project]\nname = "cspgen"\n[[project.extra]]\nversion = "7.7.7"\n',
+        encoding="utf-8",
+    )
+    assert cspgen._resolve_version(array_table_toml) == cspgen._FALLBACK_VERSION
+
+    # Missing pyproject.toml in isolated directory falls back cleanly.
+    assert cspgen._resolve_version(tmp_path / "absent.toml") == pyproject_version
+
+
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_cli_version_flag(flag: str) -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "cspgen", flag],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert result.stdout == f"cspgen {cspgen.__version__}\n"
+
+
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_cli_version_flag_rejects_extra_args(flag: str) -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "cspgen", flag, "--extra"],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "does not accept extra arguments" in result.stderr
 
 
 def test_cli_root_schema_stage_names_match_manifest():

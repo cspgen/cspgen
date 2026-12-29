@@ -29,7 +29,7 @@ Certified constraint-satisfaction puzzle generator with multi-solver verificatio
 - **N-unit `MacroDAG` composition** across 22 skeletons / 44 certified twin files and 9 topology motifs (10 training motifs including `negative_scale`), with compile-time dimensional port typing (`theories/dimensions.py`), `InjectContract` affine transfers, `ENTITY_SET` projection, and single-UNSAT-core isolation (TC4).
 - **Multi-solver verification & certificates:** Pure-Python replay validators, polynomial Min-Max dual UNSAT certificates, Gate 1-3 minimal-defect checks, opt-in Gate 4 non-triviality cliffs, and cross-solver agreement (`Z3+BFS`, `NetworkX`, `Clingo/ASP`, `graphlib`).
 - **Template-First prose cascade (`L0`-`L3`):** Deterministic `$0` rendering for `L0`-`L2` and optional LLM `adapt()` + round-trip equivalence gating at `L3` (requires `.[llm]`).
-- **Training & evaluation pipelines:** Stratified `raw` / `rlvr` / `sft_chat` batch generation, SHA-256 & leakage auditing, oracle completion scoring, and paired evaluation reports across 12 CLI subcommands.
+- **Training & evaluation pipelines:** Stratified `raw` / `rlvr` / `sft_chat` batch generation, SHA-256 & leakage auditing, oracle completion scoring, and paired evaluation reports across 13 CLI subcommands.
 
 ## Quick Start
 
@@ -49,7 +49,8 @@ python3 -m venv .venv
 Run core workflows:
 
 ```bash
-# Inspect CLI manifest and run offline health check
+# Inspect CLI version, manifest, and run offline health check
+.venv/bin/cspgen --version
 .venv/bin/cspgen --help
 .venv/bin/cspgen --schema
 .venv/bin/cspgen doctor
@@ -71,7 +72,7 @@ make check
 
 # Optional: fetch externalized large pair_exclusion catalogs (annotated_n9.json, annotated_n10.json)
 # from https://github.com/cspgen/cspgen-datasets with SHA-256 verification
-.venv/bin/python -m tools.fetch_catalogs
+.venv/bin/cspgen fetch-catalogs
 CSPGEN_REQUIRE_EXTERNAL_CATALOGS=1 .venv/bin/python -m pytest -m catalog
 ```
 
