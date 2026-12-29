@@ -39,6 +39,7 @@ Proof-carrying spec files (`specs/`, `catalogs/`, `generated/macro_dag/`) store 
 | **Alcuin deadlock cert** | `--alcuin-deadlock-cert` | Opt-in flag (requires `--require-unsat-cert`) enabling Csorba dual max-flow UNSAT certificates for `pair_exclusion` Alcuin deadlocks (`capacity == tau`) instead of marking them `out_of_scope`. |
 | **Diagnostic trace** | `--diagnostic-trace` | Opt-in MacroDAG triage flag requesting `bridge_values` and `unit_sat` (excluded from pass/fail grading). |
 | **Live API controls** | `--model`, `--temperature`, `--max-tokens`, `--concurrency N` | Overrides `RECEIVER_MODEL` / `PROSE_MODEL`, sampling temperature (default `0.0`), completion cap (default `2048`), and concurrent `litellm` worker threads (default `1`; trials are reassembled in exact input order). |
+| **CI gates & JSON output** | `--min-pass-rate R`, `--fail-on-incomplete-oracle`, `--json` | Opt-in CI gates (all off by default): `--min-pass-rate` requires overall `pass_rate >= R` (`R in [0.0, 1.0]`, fails closed on `0` trials); `--fail-on-incomplete-oracle` requires `--oracle` and fails closed unless `total_trials > 0` and `passed_trials == total_trials`. `--json` emits pure-ASCII JSON reports or error envelopes (`INVALID_ARGS`, `MISSING_MODEL_CONFIG`, `GATE_REJECTED`) to stdout. Exits `0` on pass, `1` on invalid args/IO/config errors, `2` on gate failure (while still writing `--output` and `--markdown-output`). |
 
 ---
 
@@ -374,7 +375,7 @@ Each JSON report contains `summary` (`overall`, `single_theory_overall`, `by_lev
    - Values `< 1.0` quantify **compositional degradation** beyond independent unit difficulty (multi-unit context interference under `explicit`, plus sequential causal arithmetic or subset projection compounding under `latent`).
    - `by_motif` (and the Markdown `### By Topology Motif` table) stratifies MacroDAG pass rates and mean $p^k$ yields across all `9` deterministic topology motifs (`linear_2`, `chain_deep`, `fan_out`, `parallel_chains`, `fan_in`, `diamond`, `skip`, `n_shape`, `hourglass`), matching each trial's `"motif"` field (`by_unit_count` stratifies by unit count alongside `by_motif`).
 4. **Benchmarking `ENTITY_SET` motifs & avoiding saturation:**
-   - Always pass `--bridge-mode latent` when evaluating converging `ENTITY_SET` motifs (`fan_in`, `diamond`, `skip`, `n_shape`, `hourglass`): `supergraph_unit_specs` and their inactive distractor traps are **only** rendered in `latent` mode (`explicit` mode bypasses supergraphs and prints projected active entities).
+   - Always pass `--bridge-mode latent` when evaluating converging `ENTITY_SET` motifs (`fan_in`, `diamond`, `skip`, `n_shape`, `hourglass`): `supergraph_unit_specs` and their inactive distractor traps are **only** rendered in `latent` mode (`explicit` mode bypasses supergraphs and prints projected active entities). Whenever `--bridge-mode explicit` is used with `--eval-suite advanced_motifs`, `--eval-suite all`, or any loaded MacroDAG spec containing `supergraph_unit_specs`, `eval-pilot` emits a warning to `stderr` and records a structured `"ENTITY_SET_EXPLICIT_MODE"` entry in the report's `"warnings"` list (without polluting `--json` stdout).
    - Small canonical single-theory `T1.1` / `T2.1` / `T2.2a` items can saturate fast models; non-`T1.2` frontier discrimination relies on latent anti-shortcut supergraph distractors, branching active DAGs, and non-unit weights/durations (see [MacroDAG Guide](macro_dag_guide.md#authoring-anti-shortcut-entity_set-supergraphs--difficulty-calibration)).
    - Every SAT unit witness is graded against the **projected** `unit_specs[uid]` (exact entity-set equality on `Order`, `critical_path`, `chain_cover`, etc.), so retaining any inactive supergraph entity fails `validate_witness()` immediately.
 5. **Slicing saved report JSONs:**
@@ -421,6 +422,39 @@ python3 -m cspgen analyze-eval \
 
 - **Single-report forensics (`reports[]` / `primary`):** Recomputes `paired` twin metrics directly from `trials`, stratifies `by_level` / `by_theory` / `by_motif` and `macro_dag_yield`, maps failing trials into canonical `reason_taxonomy` buckets (`parse_error`, `sat_mismatch`, `witness_rejected`, `unsat_cert_rejected`, `unit_failed`, `missing_response`, `receiver_error`, `other`) plus `by_unit_failed_reason` and `raw_reason_counts`, identifies MacroDAG `first_failing_hop` (`u1`, `u2`, `u3+`, `unknown`, `by_unit_id`), and summarizes `latency_s` / `total_tokens` percentiles (`count`, `mean`, `min`, `p50`, `p90`, `p95`, `max`).
 - **Multi-report comparisons (`comparisons[]`):** Aligns trials by `item_id` against `reports[0]` and computes exact two-sided binomial McNemar `exact_p_value`, continuity-corrected `asymptotic_p_value`, deterministic seeded paired bootstrap `delta_ci95`, `pair_accuracy_delta`, `cert_gaming_delta_shift`, MacroDAG $p^k$ yield shifts, `explicit_vs_latent` summary (when both bridge modes are present), and a cost/token/accuracy `pareto_table` with `pareto_optimal` flags.
+
+### Reasoning-Regression CI Gates & Exit Codes
+
+Both `eval-pilot` and `analyze-eval` provide opt-in CI gate flags (omitting all gate flags preserves exit `0` behavior). Exit codes follow a uniform contract:
+
+- `0`: All enabled gates passed (or no gates enabled).
+- `1`: Invalid CLI arguments / out-of-range thresholds / incompatible flag combinations (e.g., comparison-only gates with 1 report, or `--fail-on-incomplete-oracle` without `--oracle`), IO errors, or report parse errors (`INVALID_ARGS`, `MISSING_MODEL_CONFIG`, or `AUDIT_FAILED` under `--json`).
+- `2`: One or more enabled CI gates failed. Both commands still write `--output` and `--markdown-output` artifacts before exiting `2`, populate structured `gate_failures` entries in JSON (with `"ok": false` and `"error_code": "GATE_REJECTED"`), and render a `## Gate Failures` Markdown section.
+
+| Command | Flag | Domain | Fail-Closed Rule |
+|---|---|---|---|
+| `eval-pilot` | `--min-pass-rate R` | `[0.0, 1.0]` | Fails (exit `2`) if `total_trials == 0` or `pass_rate < R`. |
+| `eval-pilot` | `--fail-on-incomplete-oracle` | flag (`--oracle` required) | Exits `1` without `--oracle`; fails (exit `2`) if `total_trials == 0` or `passed_trials < total_trials`. |
+| `analyze-eval` | `--max-accuracy-drop D` | `[0.0, 1.0]` (2+ reports) | Fails (exit `2`) if `aligned_item_count == 0` / `aligned_accuracy_delta` is unavailable or `baseline - candidate > D` (improvements never fail). |
+| `analyze-eval` | `--max-pair-accuracy-drop D` | `[0.0, 1.0]` (2+ reports) | Fails (exit `2`) if `pair_accuracy_delta` is unavailable or `baseline - candidate > D` (improvements never fail). |
+| `analyze-eval` | `--mcnemar-alpha A` | `(0.0, 1.0]` (2+ reports) | Fails (exit `2`) if `aligned_item_count == 0` or candidate regresses (`baseline_only > candidate_only`) with `exact_p_value <= A` (ties and improvements never fail). |
+| `analyze-eval` | `--max-false-sat-rate R` | `[0.0, 1.0]` (1+ reports) | Checks primary report (single-report mode) or each candidate `reports[1:]` (multi-report mode); fails (exit `2`) if `paired.false_sat_rate` is unavailable or `> R`. |
+| `analyze-eval` | `--max-cert-gaming-delta R` | `[0.0, 1.0]` (1+ reports) | Checks primary report (single-report mode) or each candidate `reports[1:]` (multi-report mode); fails (exit `2`) if `paired.cert_gaming_delta` is unavailable or `> R`. |
+
+```bash
+# Oracle CI gate (exits 2 if any trial fails)
+python3 -m cspgen eval-pilot \
+  --canonical-suite --eval-suite all --level 2 --bridge-mode latent \
+  --oracle --require-unsat-cert --fail-on-incomplete-oracle \
+  -o /tmp/oracle_ci.json
+
+# Candidate vs baseline regression CI gate (exits 2 on regression or cert gaming)
+python3 -m cspgen analyze-eval \
+  /tmp/baseline_report.json /tmp/candidate_report.json \
+  --max-accuracy-drop 0.05 --max-pair-accuracy-drop 0.05 \
+  --max-false-sat-rate 0.10 --max-cert-gaming-delta 0.05 \
+  --mcnemar-alpha 0.05 --json -o /tmp/gate_report.json
+```
 
 ---
 

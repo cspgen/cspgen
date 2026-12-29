@@ -17,12 +17,15 @@ from prose.prose_params import L0_PRESET
 from prose.template_render import render_deterministic
 from scripts.eval.run_receiver_pilot import (
     EvalItem,
+    GradeResult,
     TrialRecord,
     _extract_reasoning_tokens,
     _wilson_ci,
     build_oracle_response,
     build_receiver_prompt,
     compute_pilot_summary,
+    detect_pilot_warnings,
+    evaluate_pilot_gates,
     grade_response,
     load_canonical_suite,
     load_eval_item,
@@ -798,3 +801,396 @@ def test_themed_witness_translation_rejects_raw_or_unknown_names(tmp_path: Path)
             dag_item, json.dumps({"sat": True, "unit_witnesses": raw_unit_witnesses})
         )
         assert raw_dag_grade.passed is False
+
+
+def test_eval_pilot_min_pass_rate_gate_pass_fail_zero_trials_and_artifacts(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    step_a = tmp_path / "step_a.json"
+    step_b = tmp_path / "step_b.json"
+    step_a.write_text(json.dumps(_SINGLE_THEORY_CASES[1][1]), encoding="utf-8")
+    step_b.write_text(json.dumps(_SINGLE_THEORY_CASES[1][1]), encoding="utf-8")
+
+    # Pre-collected responses: 1/2 pass -> pass_rate == 0.5
+    resp_path = tmp_path / "responses.json"
+    resp_path.write_text(
+        json.dumps({
+            "step_a": json.dumps({"sat": True, "witness": {"order": ["A", "B", "C"]}}),
+            "step_b": json.dumps({"sat": False, "witness": None}),
+        }),
+        encoding="utf-8",
+    )
+
+    # 1. Exact boundary equality (0.5 >= 0.5) passes with exit 0
+    rc_pass = main([
+        str(step_a),
+        str(step_b),
+        "--responses-file",
+        str(resp_path),
+        "--min-pass-rate",
+        "0.5",
+        "--json",
+    ])
+    assert rc_pass == 0
+    out_pass = capsys.readouterr()
+    assert out_pass.err == ""
+    assert out_pass.out.isascii()
+    pass_payload = json.loads(out_pass.out)
+    assert pass_payload["ok"] is True
+    assert pass_payload["gate_failures"] == []
+
+    # 2. Above actual pass_rate (0.5 < 0.75) fails with exit 2, GATE_REJECTED, AND still writes artifacts
+    out_json = tmp_path / "failed_pilot.json"
+    out_md = tmp_path / "failed_pilot.md"
+    rc_fail = main([
+        str(step_a),
+        str(step_b),
+        "--responses-file",
+        str(resp_path),
+        "--min-pass-rate",
+        "0.75",
+        "--output",
+        str(out_json),
+        "--markdown-output",
+        str(out_md),
+        "--json",
+    ])
+    assert rc_fail == 2
+    out_fail = capsys.readouterr()
+    assert out_fail.err == ""
+    assert out_fail.out.isascii()
+    fail_payload = json.loads(out_fail.out)
+    assert fail_payload["ok"] is False
+    assert fail_payload["error_code"] == "GATE_REJECTED"
+    assert fail_payload["retryable"] is False
+    assert len(fail_payload["gate_failures"]) == 1
+    assert fail_payload["gate_failures"][0]["gate"] == "min_pass_rate"
+    assert fail_payload["gate_failures"][0]["threshold"] == pytest.approx(0.75)
+    assert fail_payload["gate_failures"][0]["actual"] == pytest.approx(0.5)
+    assert out_json.is_file()
+    assert json.loads(out_json.read_text(encoding="utf-8")) == fail_payload
+    assert out_md.is_file()
+    assert "## Gate Failures" in out_md.read_text(encoding="utf-8")
+
+    # 3. Zero trials fails closed even when --min-pass-rate is 0.0
+    zero_rep = run_pilot([], model="oracle/core-solver", oracle=True, min_pass_rate=0.0)
+    assert zero_rep["ok"] is False
+    assert zero_rep["error_code"] == "GATE_REJECTED"
+    assert zero_rep["gate_failures"][0]["gate"] == "min_pass_rate"
+    assert zero_rep["gate_failures"][0]["actual"] is None
+
+
+def test_eval_pilot_fail_on_incomplete_oracle_and_non_mutation(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    step_a = tmp_path / "step_a.json"
+    step_a.write_text(json.dumps(_SINGLE_THEORY_CASES[1][1]), encoding="utf-8")
+
+    # 1. --fail-on-incomplete-oracle WITHOUT --oracle fails closed with exit 1 (INVALID_ARGS)
+    with pytest.raises(ValueError, match="requires --oracle"):
+        run_pilot([], model="mock/m", oracle=False, fail_on_incomplete_oracle=True)
+
+    rc_no_oracle = main([
+        str(step_a),
+        "--model",
+        "mock/m",
+        "--fail-on-incomplete-oracle",
+        "--json",
+    ])
+    assert rc_no_oracle == 1
+    err_cap = capsys.readouterr()
+    err_payload = json.loads(err_cap.out)
+    assert err_payload["ok"] is False
+    assert err_payload["error_code"] == "INVALID_ARGS"
+
+    # 2. Complete oracle run passes (exit 0)
+    rc_ok = main([
+        str(step_a),
+        "--oracle",
+        "--fail-on-incomplete-oracle",
+        "--json",
+    ])
+    assert rc_ok == 0
+    ok_payload = json.loads(capsys.readouterr().out)
+    assert ok_payload["ok"] is True
+    assert ok_payload["gate_failures"] == []
+
+    # 3. Incomplete oracle run fails (exit 2) and preserves --output artifact
+    out_json = tmp_path / "incomplete_oracle.json"
+    with patch(
+        "scripts.eval.run_receiver_pilot.grade_response",
+        return_value=GradeResult(passed=False, reason="witness_rejected", predicted_sat=True),
+    ):
+        rc_incomplete = main([
+            str(step_a),
+            "--oracle",
+            "--fail-on-incomplete-oracle",
+            "--output",
+            str(out_json),
+            "--json",
+        ])
+    assert rc_incomplete == 2
+    inc_payload = json.loads(capsys.readouterr().out)
+    assert inc_payload["ok"] is False
+    assert inc_payload["error_code"] == "GATE_REJECTED"
+    assert inc_payload["gate_failures"][0]["gate"] == "fail_on_incomplete_oracle"
+    assert inc_payload["gate_failures"][0]["actual"] == pytest.approx(0.0)
+    assert out_json.is_file()
+    assert json.loads(out_json.read_text(encoding="utf-8")) == inc_payload
+
+    # 4. Zero-trial oracle run fails closed
+    zero_oracle = run_pilot([], model="oracle/core-solver", oracle=True, fail_on_incomplete_oracle=True)
+    assert zero_oracle["ok"] is False
+    assert zero_oracle["gate_failures"][0]["gate"] == "fail_on_incomplete_oracle"
+    assert zero_oracle["gate_failures"][0]["actual"] is None
+
+    # 5. evaluate_pilot_gates does not mutate input report (R11)
+    snapshot = json.loads(json.dumps(zero_oracle))
+    failures = evaluate_pilot_gates(zero_oracle, min_pass_rate=0.5, fail_on_incomplete_oracle=True)
+    assert len(failures) == 2
+    assert zero_oracle == snapshot
+
+
+@pytest.mark.parametrize(
+    "bad_rate",
+    [True, False, float("nan"), float("inf"), float("-inf"), -0.01, 1.01],
+)
+def test_eval_pilot_r7_invalid_min_pass_rate_and_flag_combinations(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    bad_rate: Any,
+) -> None:
+    step_a = tmp_path / "step_a.json"
+    step_a.write_text(json.dumps(_SINGLE_THEORY_CASES[1][1]), encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        run_pilot([], model="oracle/core-solver", oracle=True, min_pass_rate=bad_rate)
+
+    if not isinstance(bad_rate, bool):
+        rc = main([str(step_a), "--oracle", "--min-pass-rate", str(bad_rate), "--json"])
+        assert rc == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["ok"] is False
+        assert payload["error_code"] == "INVALID_ARGS"
+
+
+def test_eval_pilot_dump_prompts_rejects_gate_flags_and_missing_model_envelope(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step_a = tmp_path / "step_a.json"
+    step_a.write_text(json.dumps(_SINGLE_THEORY_CASES[1][1]), encoding="utf-8")
+
+    rc_dump = main([
+        str(step_a),
+        "--dump-prompts",
+        str(tmp_path / "p.json"),
+        "--min-pass-rate",
+        "0.5",
+        "--json",
+    ])
+    assert rc_dump == 1
+    assert json.loads(capsys.readouterr().out)["error_code"] == "INVALID_ARGS"
+
+    monkeypatch.delenv("RECEIVER_MODEL", raising=False)
+    monkeypatch.delenv("PROSE_MODEL", raising=False)
+    rc_model = main([str(step_a), "--json"])
+    assert rc_model == 1
+    model_payload = json.loads(capsys.readouterr().out)
+    assert model_payload["ok"] is False
+    assert model_payload["error_code"] == "MISSING_MODEL_CONFIG"
+
+
+def test_eval_pilot_entity_set_explicit_mode_warnings(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1. --eval-suite advanced_motifs + --bridge-mode explicit -> stderr warning + JSON warnings[] (clean stdout!)
+    out_adv = tmp_path / "adv_explicit.json"
+    out_adv_md = tmp_path / "adv_explicit.md"
+    rc_adv = main([
+        "--canonical-suite",
+        "--eval-suite",
+        "advanced_motifs",
+        "--level",
+        "0",
+        "--bridge-mode",
+        "explicit",
+        "--oracle",
+        "--output",
+        str(out_adv),
+        "--markdown-output",
+        str(out_adv_md),
+        "--json",
+    ])
+    assert rc_adv == 0
+    cap_adv = capsys.readouterr()
+    assert "ENTITY_SET" in cap_adv.err
+    assert "supergraph_unit_specs" in cap_adv.err
+    assert cap_adv.out.isascii()
+    adv_payload = json.loads(cap_adv.out)
+    assert adv_payload["ok"] is True
+    assert len(adv_payload["warnings"]) == 1
+    assert adv_payload["warnings"][0]["code"] == "ENTITY_SET_EXPLICIT_MODE"
+    assert len(adv_payload["warnings"][0]["affected_items"]) > 0
+    assert json.loads(out_adv.read_text(encoding="utf-8")) == adv_payload
+    assert "## Warnings" in out_adv_md.read_text(encoding="utf-8")
+
+    # 2. --eval-suite all + --bridge-mode explicit -> emits warning (verified via detect_pilot_warnings & CLI)
+    rc_all = main([
+        "--canonical-suite",
+        "--eval-suite",
+        "all",
+        "--no-macro-dag",
+        "--level",
+        "0",
+        "--bridge-mode",
+        "explicit",
+        "--oracle",
+        "--json",
+    ])
+    assert rc_all == 0
+    cap_all = capsys.readouterr()
+    assert "ENTITY_SET" in cap_all.err
+    all_payload = json.loads(cap_all.out)
+    assert len(all_payload["warnings"]) == 1
+    assert all_payload["warnings"][0]["code"] == "ENTITY_SET_EXPLICIT_MODE"
+    assert all_payload["warnings"][0]["eval_suite"] == "all"
+
+    # 3. Custom positional MacroDAG spec containing supergraph_unit_specs + --bridge-mode explicit -> warns
+    fan_in_path = _MACRO_DAG_DIR / "fan_in_t11_t21_t22a_sat.json"
+    rc_custom = main([
+        str(fan_in_path),
+        "--level",
+        "0",
+        "--bridge-mode",
+        "explicit",
+        "--oracle",
+        "--json",
+    ])
+    assert rc_custom == 0
+    cap_custom = capsys.readouterr()
+    assert "ENTITY_SET" in cap_custom.err
+    custom_payload = json.loads(cap_custom.out)
+    assert len(custom_payload["warnings"]) == 1
+    assert custom_payload["warnings"][0]["affected_items"] == ["fan_in_t11_t21_t22a_sat"]
+
+    # 4. Negative check: --bridge-mode latent with supergraph_unit_specs -> NO warning
+    rc_latent = main([
+        str(fan_in_path),
+        "--level",
+        "0",
+        "--bridge-mode",
+        "latent",
+        "--oracle",
+        "--json",
+    ])
+    assert rc_latent == 0
+    cap_latent = capsys.readouterr()
+    assert cap_latent.err == ""
+    assert json.loads(cap_latent.out)["warnings"] == []
+
+    # 5. Negative check: --bridge-mode explicit with non-ENTITY_SET MacroDAG -> NO warning
+    linear_path = _MACRO_DAG_DIR / "linear_min_t12_t22a_sat.json"
+    rc_linear = main([
+        str(linear_path),
+        "--level",
+        "0",
+        "--bridge-mode",
+        "explicit",
+        "--oracle",
+        "--json",
+    ])
+    assert rc_linear == 0
+    cap_linear = capsys.readouterr()
+    assert cap_linear.err == ""
+    assert json.loads(cap_linear.out)["warnings"] == []
+
+    # 6. Direct helper check for latent mode with advanced_motifs -> empty warnings
+    assert detect_pilot_warnings([], bridge_mode="latent", eval_suite="advanced_motifs") == []
+
+
+def test_eval_pilot_non_json_argparse_exits_1_and_help_exits_0(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # M1: non-JSON argparse errors must return 1 (never colliding with CI gate exit 2)
+    assert main(["--bogus"]) == 1
+    assert main(["--min-pass-rate", "-inf"]) == 1
+    assert main(["--min-pass-rate", "not-a-float"]) == 1
+    assert main(["--help"]) == 0
+    _ = capsys.readouterr()
+
+
+def test_eval_pilot_r7_api_validation_corrupt_summary_neg_zero_and_markdown_precision() -> None:
+    import math
+
+    # M4: non-bool oracle rejected in run_pilot and evaluate_pilot_gates
+    with pytest.raises(ValueError, match="oracle"):
+        run_pilot([], model="m", oracle="false")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="oracle"):
+        run_pilot([], model="m", oracle=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="oracle"):
+        evaluate_pilot_gates({"oracle": "false"}, fail_on_incomplete_oracle=True)
+
+    # M4: non-Mapping report rejected in evaluate_pilot_gates
+    for bad_report in (None, [], "bad", 123):
+        with pytest.raises(ValueError, match="mapping"):
+            evaluate_pilot_gates(bad_report, min_pass_rate=0.5)  # type: ignore[arg-type]
+
+    # M4: corrupt summary (passed_trials > total_trials or pass_rate outside [0, 1]) fails closed
+    corrupt_report: dict[str, Any] = {
+        "oracle": True,
+        "summary": {
+            "overall": {
+                "total_trials": 2,
+                "passed_trials": 5,
+                "pass_rate": 2.5,
+            }
+        },
+    }
+    corrupt_fails = evaluate_pilot_gates(
+        corrupt_report, min_pass_rate=0.5, fail_on_incomplete_oracle=True
+    )
+    assert {f["gate"] for f in corrupt_fails} == {"min_pass_rate", "fail_on_incomplete_oracle"}
+    assert all(f["actual"] is None for f in corrupt_fails)
+
+    # M4: invalid bridge_mode or eval_suite rejected in detect_pilot_warnings and run_pilot
+    with pytest.raises(ValueError, match="bridge_mode"):
+        detect_pilot_warnings([], bridge_mode="unknown")
+    with pytest.raises(ValueError, match="eval_suite"):
+        detect_pilot_warnings([], bridge_mode="explicit", eval_suite="bogus_suite")
+    with pytest.raises(ValueError, match="bridge_mode"):
+        run_pilot([], model="m", bridge_mode="unknown")
+    with pytest.raises(ValueError, match="eval_suite"):
+        run_pilot([], model="m", eval_suite="bogus_suite")
+
+    # m1: -0.0 canonicalizes to +0.0 (positive sign bit)
+    neg_zero_fails = evaluate_pilot_gates(
+        {"oracle": False, "summary": {"overall": {"total_trials": 0, "passed_trials": 0, "pass_rate": 0.0}}},
+        min_pass_rate=-0.0,
+    )
+    assert len(neg_zero_fails) == 1
+    assert neg_zero_fails[0]["threshold"] == 0.0
+    assert math.copysign(1.0, neg_zero_fails[0]["threshold"]) == 1.0
+
+    # m3: Markdown Gate Failures table formats threshold and actual to 6 decimal places
+    md = render_markdown_report({
+        "model": "m",
+        "oracle": False,
+        "generated_at": "2026-12-29T00:00:00Z",
+        "summary": compute_pilot_summary([]),
+        "gate_failures": [
+            {
+                "gate": "min_pass_rate",
+                "threshold": 0.75,
+                "actual": 0.5,
+                "message": "Overall pass_rate 0.500000 is below --min-pass-rate 0.750000.",
+            }
+        ],
+    })
+    assert "| `min_pass_rate` | 0.750000 | 0.500000 |" in md
+
+

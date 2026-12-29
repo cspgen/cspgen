@@ -549,12 +549,20 @@ STAGES: list[dict[str, Any]] = [
                 "responses_file":   {"type": "string",  "description": "Grade pre-collected receiver responses from a JSON dict keyed by item_id."},
                 "output":           {"type": "string",  "description": "Write structured JSON pilot report to this path (default: stdout)."},
                 "markdown_output":  {"type": "string",  "description": "Optional path to write a Markdown summary table report."},
+                "min_pass_rate":    {"type": "number",  "description": "Opt-in CI gate requiring overall pass_rate >= threshold in [0.0, 1.0] (exits 2 on failure or 0 trials)."},
+                "fail_on_incomplete_oracle": {"type": "boolean", "default": False, "description": "Opt-in CI gate (requires --oracle) exiting 2 if 0 trials or passed_trials < total_trials."},
+                "json":             {"type": "boolean", "default": False, "description": "Emit pure-ASCII JSON report or error envelope to stdout."},
             },
             "required": [],
         },
         "output_schema": {
             "type": "object",
             "properties": {
+                "ok":                 {"type": "boolean"},
+                "error_code":         {"type": ["string", "null"]},
+                "retryable":          {"type": ["boolean", "null"]},
+                "message":            {"type": ["string", "null"]},
+                "hint":               {"type": ["string", "null"]},
                 "schema_version":     {"type": "string"},
                 "generated_at":       {"type": "string"},
                 "model":              {"type": "string"},
@@ -566,17 +574,23 @@ STAGES: list[dict[str, Any]] = [
                 "theme":              {"type": ["string", "null"]},
                 "summary":            {"type": "object"},
                 "trials":             {"type": "array", "items": {"type": "object"}},
+                "warnings":           {"type": "array", "items": {"type": "object"}},
+                "gate_failures":      {"type": "array", "items": {"type": "object"}},
+                "dump_prompts":       {"type": "string"},
+                "prompt_count":       {"type": "integer"},
             },
         },
         "notes": [
             "Pass --oracle for deterministic offline end-to-end verification across Core Suite solvers.",
             "Pass --dump-prompts / --responses-file for blind sandboxed agent evaluation without exposing repo tools.",
             "Pass --require-unsat-cert to require verifiable UNSAT proof certificates (plus positive-scale upstream MacroDAG witnesses) on UNSAT trials.",
+            "Exit codes: 0 on pass (or no CI gates enabled), 1 on invalid args / IO / missing model config, 2 on CI gate failure (--min-pass-rate or --fail-on-incomplete-oracle). Output files (--output, --markdown-output) are still written before exiting 2.",
+            "Emits a stderr warning and structured warnings[] entry (ENTITY_SET_EXPLICIT_MODE) when --bridge-mode explicit is used with --eval-suite advanced_motifs/all or any MacroDAG spec containing supergraph_unit_specs.",
         ],
         "examples": [
             "python3 -m cspgen eval-pilot --canonical-suite --per-theory-pairs 5 --level 2 --oracle",
             "python3 -m cspgen eval-pilot --canonical-suite --level 2 --bridge-mode latent --dump-prompts /tmp/prompts.json",
-            "python3 -m cspgen eval-pilot --canonical-suite --level 2 --oracle --require-unsat-cert",
+            "python3 -m cspgen eval-pilot --canonical-suite --level 2 --oracle --require-unsat-cert --fail-on-incomplete-oracle",
         ],
     },
     {
@@ -616,6 +630,26 @@ STAGES: list[dict[str, Any]] = [
                     "default": 0,
                     "description": "PRNG seed for paired bootstrap resampling (default: 0).",
                 },
+                "max_accuracy_drop": {
+                    "type": "number",
+                    "description": "Opt-in CI gate (multi-report only): max allowed aligned accuracy drop (baseline - candidate) in [0.0, 1.0].",
+                },
+                "max_pair_accuracy_drop": {
+                    "type": "number",
+                    "description": "Opt-in CI gate (multi-report only): max allowed twin-pair accuracy drop (baseline - candidate) in [0.0, 1.0].",
+                },
+                "max_false_sat_rate": {
+                    "type": "number",
+                    "description": "Opt-in CI gate: max allowed paired false_sat_rate in [0.0, 1.0].",
+                },
+                "max_cert_gaming_delta": {
+                    "type": "number",
+                    "description": "Opt-in CI gate: max allowed paired cert_gaming_delta in [0.0, 1.0].",
+                },
+                "mcnemar_alpha": {
+                    "type": "number",
+                    "description": "Opt-in CI gate (multi-report only): McNemar regression significance threshold alpha in (0.0, 1.0].",
+                },
                 "json": {
                     "type": "boolean",
                     "default": False,
@@ -641,6 +675,7 @@ STAGES: list[dict[str, Any]] = [
                 "comparisons": {"type": "array", "items": {"type": "object"}},
                 "explicit_vs_latent": {"type": ["object", "null"]},
                 "pareto_table": {"type": "array", "items": {"type": "object"}},
+                "gate_failures": {"type": "array", "items": {"type": "object"}},
                 "model": {"type": ["string", "null"]},
                 "bridge_mode": {"type": ["string", "null"]},
                 "require_unsat_cert": {"type": "boolean"},
@@ -669,10 +704,11 @@ STAGES: list[dict[str, Any]] = [
         "notes": [
             "Gracefully analyzes older archived reports lacking motif, reasoning_tokens, unsat_cert_status, diagnostic_trace, or summary.paired.",
             "In multi-report mode, compares reports[1:] against reports[0] using aligned item_ids, exact two-sided McNemar p-values, continuity-corrected chi-squared p-values, and seeded paired bootstrap 95% CIs.",
+            "Exit codes: 0 on pass (or no CI gates enabled), 1 on invalid args / IO / parse errors (including comparison-only gates with 1 report), 2 on CI gate failure (with structured gate_failures and error_code=GATE_REJECTED).",
         ],
         "examples": [
             "python3 -m cspgen analyze-eval eval_out/report_l2_explicit.json --json",
-            "python3 -m cspgen analyze-eval eval_out/report_l2_explicit.json eval_out/report_l2_latent.json --output /tmp/eval_compare.json --markdown-output /tmp/eval_compare.md",
+            "python3 -m cspgen analyze-eval eval_out/report_l2_explicit.json eval_out/report_l2_latent.json --max-accuracy-drop 0.05 --mcnemar-alpha 0.05 --output /tmp/eval_compare.json --markdown-output /tmp/eval_compare.md",
         ],
     },
     {

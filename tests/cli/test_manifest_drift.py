@@ -1068,3 +1068,85 @@ def test_analyze_eval_json_conforms_to_output_schema(tmp_path: Path) -> None:
     missing_payload = json.loads(missing_proc.stdout)
     _assert_error_envelope(missing_payload, "AUDIT_FAILED")
     _assert_stage_output_conforms("analyze-eval", missing_payload)
+
+    gate_proc = _run_cli(
+        "analyze-eval",
+        str(latent_report),
+        str(explicit_report),
+        "--bootstrap-samples",
+        "20",
+        "--max-accuracy-drop",
+        "0.05",
+        "--json",
+    )
+    assert gate_proc.returncode == 2
+    assert gate_proc.stderr == ""
+    gate_payload = json.loads(gate_proc.stdout)
+    _assert_error_envelope(gate_payload, "GATE_REJECTED")
+    _assert_stage_output_conforms("analyze-eval", gate_payload)
+    assert len(gate_payload["gate_failures"]) == 1
+
+
+def test_eval_pilot_json_conforms_to_output_schema(tmp_path: Path) -> None:
+    spec_path = tmp_path / "step_precedence.json"
+    spec_path.write_text(
+        json.dumps(
+            {
+                "theory": "step_precedence",
+                "entities": ["A", "B", "C"],
+                "dependencies": [["A", "B"], ["B", "C"]],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    ok_proc = _run_cli(
+        "eval-pilot",
+        str(spec_path),
+        "--oracle",
+        "--fail-on-incomplete-oracle",
+        "--min-pass-rate",
+        "1.0",
+        "--json",
+    )
+    assert ok_proc.returncode == 0, ok_proc.stderr
+    assert ok_proc.stderr == ""
+    ok_payload = json.loads(ok_proc.stdout)
+    _assert_stage_output_conforms("eval-pilot", ok_payload)
+    assert ok_payload["ok"] is True
+    assert ok_payload["gate_failures"] == []
+    assert ok_payload["warnings"] == []
+
+    bad_resp = tmp_path / "bad_responses.json"
+    bad_resp.write_text(
+        json.dumps({"step_precedence": '{"sat": false, "witness": null}'}),
+        encoding="utf-8",
+    )
+    gate_proc = _run_cli(
+        "eval-pilot",
+        str(spec_path),
+        "--responses-file",
+        str(bad_resp),
+        "--min-pass-rate",
+        "0.5",
+        "--json",
+    )
+    assert gate_proc.returncode == 2
+    assert gate_proc.stderr == ""
+    gate_payload = json.loads(gate_proc.stdout)
+    _assert_error_envelope(gate_payload, "GATE_REJECTED")
+    _assert_stage_output_conforms("eval-pilot", gate_payload)
+    assert len(gate_payload["gate_failures"]) == 1
+
+    invalid_proc = _run_cli(
+        "eval-pilot",
+        str(spec_path),
+        "--fail-on-incomplete-oracle",
+        "--json",
+    )
+    assert invalid_proc.returncode == 1
+    assert invalid_proc.stderr == ""
+    invalid_payload = json.loads(invalid_proc.stdout)
+    _assert_error_envelope(invalid_payload, "INVALID_ARGS")
+    _assert_stage_output_conforms("eval-pilot", invalid_payload)
+
