@@ -8,6 +8,7 @@ Concise guide for contributors and coding agents working in `cspgen`.
 
 ## Authoritative CLI & Health Commands
 - `python3 -m cspgen --help` -- list live CLI subcommands.
+- `python3 -m cspgen --version` (`-V`) -- print package version.
 - `python3 -m cspgen --schema` (or `<subcommand> --schema`) -- authoritative JSON stage contracts.
 - `python3 -m cspgen doctor` -- fast offline health and inventory check (packages, registries, MacroDAG skeletons, catalogs).
 
@@ -23,7 +24,7 @@ Concise guide for contributors and coding agents working in `cspgen`.
 - **Source of truth:** Live code, `python3 -m cspgen --schema`, and `tests/` take precedence over older prose docs under `docs/`.
 
 ## Directory Layout
-- `cspgen/` -- CLI dispatcher (`__main__.py`), manifest (`_manifest.py`), and JSON envelope helpers.
+- `cspgen/` -- package version (`__init__.py`), CLI dispatcher (`__main__.py`), manifest (`_manifest.py`), and JSON envelope helpers.
 - `theories/` -- 8 Core Suite CSP theories, interlock contracts, `MacroDAG`, and UNSAT grading.
 - `verifiers/` -- verification gates and RLVR reward evaluators.
 - `generators/` -- backward synthesizers and catalog builders.

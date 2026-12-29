@@ -1,5 +1,6 @@
 """
 python3 -m cspgen <subcommand> [args...]
+python3 -m cspgen --version | -V                              # print installed/source version
 python3 -m cspgen --schema                                    # full manifest (JSON Schema format)
 python3 -m cspgen --schema --format function-calling          # full manifest (function-calling format)
 python3 -m cspgen <subcommand> --schema                       # one stage contract
@@ -12,6 +13,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+from cspgen import __version__
 
 ROOT = Path(__file__).parent.parent
 
@@ -28,6 +31,7 @@ _DISPATCH: dict[str, str | None] = {
     "build-training-batch": "scripts.training.build_curriculum_dataset",
     "audit-dataset":        "scripts.training.audit_dataset",
     "doctor":               "scripts.doctor",
+    "fetch-catalogs":       "tools.fetch_catalogs",
 }
 
 
@@ -77,7 +81,16 @@ def _print_schema(name=None, fmt="anthropic"):
         if fmt == "function-calling":
             print(json.dumps({"tools": [_to_function_calling_tool(s) for s in STAGES]}, indent=2))
         else:
-            print(json.dumps({"stages": STAGES, "pipeline_notes": PIPELINE_NOTES}, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "version": __version__,
+                        "stages": STAGES,
+                        "pipeline_notes": PIPELINE_NOTES,
+                    },
+                    indent=2,
+                )
+            )
 
 
 def _run_stage(module: str, args: list[str]) -> int:
@@ -173,19 +186,54 @@ def _extract_theory(args: list[str]) -> tuple[str, list[str]]:
     sys.exit(1)
 
 
+def _print_help() -> None:
+    from cspgen._manifest import STAGES
+
+    print("Usage: python3 -m cspgen <subcommand> [args...] [--schema]")
+    print("       python3 -m cspgen --schema")
+    print("       python3 -m cspgen --version | -V")
+    print()
+    print("Subcommands:")
+    for s in STAGES:
+        print(f"  {s['name']:<20} {s['description'].split('. ')[0]}")
+    print()
+    print("Pass --schema after any subcommand to print its stage contract as JSON.")
+
+
+def _run_synthesize(rest: list[str]) -> int:
+    has_help = "-h" in rest or "--help" in rest
+    has_theory = any(a == "--theory" or a.startswith("--theory=") for a in rest)
+    if has_help and not has_theory:
+        _print_schema("synthesize")
+        return 0
+
+    theory, remaining = _extract_theory(rest)
+    module = f"generators.{theory}.backward_synthesizer"
+    try:
+        spec = importlib.util.find_spec(module)
+    except (ImportError, ValueError):
+        spec = None
+    if spec is None:
+        print(f"Error: No synthesizer found for theory {theory!r}", file=sys.stderr)
+        return 1
+    return _run_stage(module, remaining)
+
+
 def main():
     args = sys.argv[1:]
 
     if not args or args[0] in ("-h", "--help"):
-        from cspgen._manifest import STAGES
-        print("Usage: python3 -m cspgen <subcommand> [args...] [--schema]")
-        print("       python3 -m cspgen --schema")
-        print()
-        print("Subcommands:")
-        for s in STAGES:
-            print(f"  {s['name']:<20} {s['description'].split('. ')[0]}")
-        print()
-        print("Pass --schema after any subcommand to print its stage contract as JSON.")
+        _print_help()
+        return
+
+    if args[0] in ("-V", "--version"):
+        if len(args) > 1:
+            print(
+                f"Error: {args[0]} does not accept extra arguments: {args[1:]!r}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(f"cspgen {__version__}")
         return
 
     if args[0] == "--schema":
@@ -207,22 +255,7 @@ def main():
         sys.exit(1)
 
     if subcommand == "synthesize":
-        has_help = "-h" in rest or "--help" in rest
-        has_theory = any(a == "--theory" or a.startswith("--theory=") for a in rest)
-        if has_help and not has_theory:
-            _print_schema("synthesize")
-            sys.exit(0)
-
-        theory, rest = _extract_theory(rest)
-        module = f"generators.{theory}.backward_synthesizer"
-        try:
-            spec = importlib.util.find_spec(module)
-        except (ImportError, ValueError):
-            spec = None
-        if spec is None:
-            print(f"Error: No synthesizer found for theory {theory!r}", file=sys.stderr)
-            sys.exit(1)
-        sys.exit(_run_stage(module, rest))
+        sys.exit(_run_synthesize(rest))
 
     if subcommand == "certify-prose":
         sys.exit(_run_prose(rest))

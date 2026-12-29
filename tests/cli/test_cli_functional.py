@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+import cspgen
 from cspgen._manifest import STAGES
 
 ROOT = Path(__file__).parent.parent.parent
@@ -236,3 +237,64 @@ def test_batch_prose_dry_run_smoke(tmp_path):
     assert r.returncode == 0, f"batch-prose --dry-run failed:\n{r.stderr}"
     assert "DRY RUN" in r.stdout
     assert "wolf_goat_cabbage.json" in r.stdout
+
+
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_root_version_flag_outputs_version(flag):
+    r = _run(flag)
+    assert r.returncode == 0, r.stderr
+    assert r.stderr == ""
+    assert r.stdout == f"cspgen {cspgen.__version__}\n"
+
+
+def test_root_help_mentions_version_and_fetch_catalogs():
+    r = _run("--help")
+    assert r.returncode == 0, r.stderr
+    assert "--version" in r.stdout
+    assert "fetch-catalogs" in r.stdout
+
+
+def test_fetch_catalogs_schema_and_underscore_normalization():
+    r_kebab = _run("fetch-catalogs", "--schema")
+    assert r_kebab.returncode == 0, r_kebab.stderr
+    data_kebab = json.loads(r_kebab.stdout)
+    assert data_kebab["name"] == "fetch-catalogs"
+
+    r_under = _run("fetch_catalogs", "--schema")
+    assert r_under.returncode == 0, r_under.stderr
+    data_under = json.loads(r_under.stdout)
+    assert data_under == data_kebab
+
+    r_help_under = _run("fetch_catalogs", "--help")
+    assert r_help_under.returncode == 0, r_help_under.stderr
+    assert "--json" in r_help_under.stdout
+
+
+def test_subcommand_version_flag_is_not_hijacked_by_root():
+    r = _run("fetch-catalogs", "--version")
+    assert r.returncode != 0
+    assert f"cspgen {cspgen.__version__}" not in r.stdout
+    assert "unrecognized arguments: --version" in r.stderr
+
+
+def test_fetch_catalogs_end_to_end_offline_json(tmp_path):
+    empty_src = tmp_path / "empty_src"
+    empty_src.mkdir()
+    dest = tmp_path / "dest"
+    r = _run(
+        "fetch-catalogs",
+        "--source-dir",
+        str(empty_src),
+        "--dest",
+        str(dest),
+        "annotated_n9.json",
+        "--json",
+    )
+    assert r.returncode == 1
+    assert r.stderr == ""
+    payload = json.loads(r.stdout)
+    assert payload["ok"] is False
+    assert payload["error_code"] == "INVALID_ARGS"
+    assert payload["retryable"] is False
+    assert "annotated_n9.json" in payload["message"]
+

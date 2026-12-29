@@ -3,7 +3,8 @@
 The manifest is the primary contract. For stage flags, schemas, and examples:
 
 ```bash
-python3 -m cspgen --schema                                    # full manifest as JSON
+python3 -m cspgen --version                                   # package version (-V)
+python3 -m cspgen --schema                                    # full manifest as JSON (includes version)
 python3 -m cspgen <stage> --schema                            # one stage contract
 python3 -m cspgen --schema --format function-calling          # OpenAI-compatible function tools
 ```
@@ -35,9 +36,9 @@ python3 -m cspgen certify-prose specs/pair_exclusion/n6_tau2_lmin7.json --level 
 
 ## Design Invariants
 
-**Manifest is hand-written, validated against argparse.** argparse cannot express `reads`, `writes`, `notes`, or pipeline ordering. `cspgen/_manifest.py` is the source of truth; [`tests/cli/test_manifest_drift.py`](../tests/cli/test_manifest_drift.py), [`tests/meta/test_canonical_doc_sync.py`](../tests/meta/test_canonical_doc_sync.py), and [`tests/cli/test_manifest.py`](../tests/cli/test_manifest.py) enforce 1-to-1 `build_parser()` parity, theory registry parity, and complete non-null `output_schema` contracts across all `12` subcommands.
+**Manifest is hand-written, validated against argparse.** argparse cannot express `reads`, `writes`, `notes`, or pipeline ordering. `cspgen/_manifest.py` is the source of truth; [`tests/cli/test_manifest_drift.py`](../tests/cli/test_manifest_drift.py), [`tests/meta/test_canonical_doc_sync.py`](../tests/meta/test_canonical_doc_sync.py), and [`tests/cli/test_manifest.py`](../tests/cli/test_manifest.py) enforce 1-to-1 `build_parser()` parity, theory registry parity, and complete non-null `output_schema` contracts across all `13` subcommands.
 
-**Opt-in `--json` unified result & error envelopes.** Stages supporting `--json` (`doctor`, `explore`, `synthesize`, `synthesize-dag`, `verify`, `analyze-eval`, `batch-prose`, `audit-dataset`) emit pure-ASCII, NaN-safe JSON (`cspgen/_cli_envelope.py`) to stdout (zero split stderr path scraping). Failures under `--json` return a unified error envelope (`{"ok": false, "error_code": ..., "retryable": ..., "message": ..., "hint": ...}`) over the closed `ERROR_CODES` set (`BUDGET_EXHAUSTED`, `GATE_REJECTED`, `INVALID_ARGS`, `MISSING_MODEL_CONFIG`, `AUDIT_FAILED`) and exit `1`. See [Agent Operator Cookbook](guides/agent_operator_cookbook.md).
+**Opt-in `--json` unified result & error envelopes.** Stages supporting `--json` (`doctor`, `explore`, `synthesize`, `synthesize-dag`, `verify`, `eval-pilot`, `analyze-eval`, `batch-prose`, `audit-dataset`, `fetch-catalogs`) emit pure-ASCII, NaN-safe JSON (`cspgen/_cli_envelope.py`) to stdout (zero split stderr path scraping). Failures under `--json` return a unified error envelope (`{"ok": false, "error_code": ..., "retryable": ..., "message": ..., "hint": ...}`) over the closed `ERROR_CODES` set (`BUDGET_EXHAUSTED`, `GATE_REJECTED`, `INVALID_ARGS`, `MISSING_MODEL_CONFIG`, `AUDIT_FAILED`) and exit `1`. See [Agent Operator Cookbook](guides/agent_operator_cookbook.md).
 
 **Theory-scoped output directories.** `generated/<theory>/`, `catalogs/<theory>/`, `configs/<theory>/`. Prevents cross-theory file collisions; each theory corpus is queryable directly via `ls generated/<theory>/`.
 
@@ -82,6 +83,7 @@ All **8 Core Suite theories** (`bipartite_vertex_cover`, `pair_exclusion`, `weig
 | `batch-prose` | Yes (wraps `certify-prose` over directory) | `n/a` |
 | `build-training-batch` | Yes (stratified `L0`–`L2` shards + dedup; `--export-format {raw,rlvr,sft_chat}`, `--include-rlvr-fields`, `--twin-split {paired,shuffled,separate_shards}`, `--require-unsat-cert`; [Training Dataset Guide](guides/training_dataset_guide.md)) | Yes (all `9` topology motifs + `negative_scale` across `22` skeletons + legacy `linear`, `converging`) |
 | `audit-dataset` | Yes (manifest/shard SHA-256 & schema integrity, held-out & intra-batch dedup, Gate 4 cliffs, `--verify-oracles`, `--strict`, `--json`; [Training Dataset Guide](guides/training_dataset_guide.md)) | Yes (validates MacroDAG specs, unit Gate 4 cliffs, and oracle completions) |
+| `fetch-catalogs` | `pair_exclusion` only (fetch and SHA-256-verify external `annotated_n9.json` / `annotated_n10.json` from `cspgen/cspgen-datasets` or `--source-dir`, `--verify-only`, `--json`) | `n/a` |
 
 Only `pair_exclusion` also includes an optional extractor script (`python3 -m generators.pair_exclusion.extract_graded_puzzles`) to generate a local graded-puzzle array (`puzzles/pair_exclusion/graded_puzzles.json`, not checked into the repo). Exhaustive catalogs are rebuilt via `make catalog`.
 
@@ -127,8 +129,8 @@ For solver, verifier, and `spec_models` scaffolding, see [Theory Implementation 
 
 ## Stage Surface
 
-All `12` core stages are exposed directly via `python3 -m cspgen <subcommand>` (`cspgen/_manifest.py`):
-`doctor`, `explore`, `synthesize`, `certify-prose`, `synthesize-dag`, `certify-prose-dag`, `verify`, `eval-pilot`, `analyze-eval`, `batch-prose`, `build-training-batch`, and `audit-dataset` (see [Agent Operator Cookbook](guides/agent_operator_cookbook.md), [Receiver Evaluation Guide](guides/receiver_eval_guide.md), and [Training Dataset Guide](guides/training_dataset_guide.md)).
+All `13` core stages are exposed directly via `python3 -m cspgen <subcommand>` (`cspgen/_manifest.py`):
+`doctor`, `explore`, `synthesize`, `certify-prose`, `synthesize-dag`, `certify-prose-dag`, `verify`, `eval-pilot`, `analyze-eval`, `batch-prose`, `build-training-batch`, `audit-dataset`, and `fetch-catalogs` (see [Agent Operator Cookbook](guides/agent_operator_cookbook.md), [Receiver Evaluation Guide](guides/receiver_eval_guide.md), and [Training Dataset Guide](guides/training_dataset_guide.md)).
 
 For `pair_exclusion` corpus maintenance (not CLI pipeline stages), use `make catalog` and `python3 -m generators.pair_exclusion.extract_graded_puzzles`.
 
@@ -179,7 +181,7 @@ python3 -m cspgen verify --check-nontriviality --allow-unpaired /tmp/macro_train
 
 **Pair-exclusion corpus build (data maintenance):**
 ```bash
-make fetch-catalogs                              # fetch pinned annotated_n9/n10 from cspgen/cspgen-datasets
+python3 -m cspgen fetch-catalogs --json          # fetch pinned annotated_n9/n10 from cspgen/cspgen-datasets (or: make fetch-catalogs)
 make catalog ARGS="8 --cross-check"
 python3 -m generators.pair_exclusion.extract_graded_puzzles --min-tier S --split
 ```

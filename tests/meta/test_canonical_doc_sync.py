@@ -70,6 +70,7 @@ _ACTIVE_SUITE_LABEL_FILES = (
 
 _ARGPARSE_PARITY_STAGES = (
     "doctor",
+    "fetch-catalogs",
     "synthesize-dag",
     "verify",
     "certify-prose",
