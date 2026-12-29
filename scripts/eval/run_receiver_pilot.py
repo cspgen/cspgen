@@ -25,9 +25,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from cspgen._cli_envelope import emit_json, make_error_envelope, parse_args_json_aware
 from cspgen._paths import data_root
 from prose._optional_llm import LazyLiteLLM, load_dotenv_if_available
-from prose.certify_prose import _atomic_write_json, load_theme_data
+from prose.certify_prose import load_theme_data
 from prose.llm_endpoint import endpoint_kwargs
 from prose.macro_dag_render import (
     build_macro_dag_unit_themes,
@@ -1167,11 +1168,55 @@ def render_markdown_report(report: dict[str, Any]) -> str:
             )
         lines.append("")
     _append_paired_markdown(lines, summary.get("paired"))
+    _append_warnings_markdown(lines, report.get("warnings"))
+    _append_gate_failures_markdown(lines, report.get("gate_failures"))
     return "\n".join(lines)
 
 
-def _fmt_opt_rate(val: Any) -> str:
-    return f"{val:.3f}" if isinstance(val, (int, float)) and not isinstance(val, bool) else "n/a"
+def _append_warnings_markdown(lines: list[str], warning_entries: Any) -> None:
+    if not isinstance(warning_entries, Sequence) or isinstance(warning_entries, (str, bytes)):
+        return
+    if not warning_entries:
+        return
+    lines.extend(["## Warnings", ""])
+    for entry in warning_entries:
+        if isinstance(entry, Mapping):
+            code = str(entry.get("code") or "WARNING")
+            msg = str(entry.get("message") or "")
+            lines.append(f"- **`{code}`:** {msg}")
+        else:
+            lines.append(f"- {entry}")
+    lines.append("")
+
+
+def _append_gate_failures_markdown(lines: list[str], gate_failures: Any) -> None:
+    if not isinstance(gate_failures, Sequence) or isinstance(gate_failures, (str, bytes)):
+        return
+    if not gate_failures:
+        return
+    lines.extend([
+        "## Gate Failures",
+        "",
+        "| Gate | Threshold | Actual | Details |",
+        "|---|---:|---:|---|",
+    ])
+    for item in gate_failures:
+        if not isinstance(item, Mapping):
+            continue
+        gate = str(item.get("gate") or "unknown")
+        lines.append(
+            f"| `{gate}` | {_fmt_opt_rate(item.get('threshold'), 6)} | "
+            f"{_fmt_opt_rate(item.get('actual'), 6)} | {item.get('message', '')} |"
+        )
+    lines.append("")
+
+
+def _fmt_opt_rate(val: Any, digits: int = 3) -> str:
+    return (
+        f"{val:.{digits}f}"
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+        else "n/a"
+    )
 
 
 def _append_paired_markdown(lines: list[str], paired: Any) -> None:
@@ -1428,6 +1473,219 @@ def _evaluate_item(
     )
 
 
+_VALID_BRIDGE_MODES: frozenset[str] = frozenset({"explicit", "latent"})
+_VALID_EVAL_SUITES: frozenset[str] = frozenset({"canonical", "advanced_motifs", "all"})
+
+
+def _as_finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    return fval if math.isfinite(fval) else None
+
+
+def _validate_unit_interval(name: str, value: Any) -> float | None:
+    """Validate an optional rate in [0.0, 1.0], rejecting bool/NaN/Inf."""
+    if value is None:
+        return None
+    fval = _as_finite_float(value)
+    if fval is None:
+        raise ValueError(f"{name} must be a finite number in [0.0, 1.0], got {value!r}")
+    if fval < 0.0 or fval > 1.0:
+        raise ValueError(f"{name} must be in [0.0, 1.0], got {value!r}")
+    return 0.0 if fval == 0.0 else fval
+
+
+def _validate_bridge_and_suite(
+    *,
+    bridge_mode: Any,
+    eval_suite: Any,
+) -> tuple[str, str | None]:
+    if not isinstance(bridge_mode, str) or bridge_mode not in _VALID_BRIDGE_MODES:
+        raise ValueError(
+            f"bridge_mode must be one of {sorted(_VALID_BRIDGE_MODES)}, got {bridge_mode!r}"
+        )
+    if eval_suite is not None and (
+        not isinstance(eval_suite, str) or eval_suite not in _VALID_EVAL_SUITES
+    ):
+        raise ValueError(
+            f"eval_suite must be None or one of {sorted(_VALID_EVAL_SUITES)}, got {eval_suite!r}"
+        )
+    return bridge_mode, eval_suite
+
+
+def _validate_pilot_gate_args(
+    *,
+    oracle: Any,
+    min_pass_rate: Any = None,
+    fail_on_incomplete_oracle: Any = False,
+) -> tuple[float | None, bool]:
+    if not isinstance(oracle, bool):
+        raise ValueError(f"oracle must be a bool, got {oracle!r}")
+    min_rate = _validate_unit_interval("--min-pass-rate", min_pass_rate)
+    if not isinstance(fail_on_incomplete_oracle, bool):
+        raise ValueError(
+            f"fail_on_incomplete_oracle must be a bool, got {fail_on_incomplete_oracle!r}"
+        )
+    if fail_on_incomplete_oracle and not oracle:
+        raise ValueError("--fail-on-incomplete-oracle requires --oracle.")
+    return min_rate, fail_on_incomplete_oracle
+
+
+def _item_has_supergraph_unit_specs(item: EvalItem) -> bool:
+    if item.kind != "macro_dag" or not isinstance(item.spec, Mapping):
+        return False
+    super_specs = item.spec.get("supergraph_unit_specs")
+    return isinstance(super_specs, Mapping) and len(super_specs) > 0
+
+
+def detect_pilot_warnings(
+    items: Sequence[EvalItem],
+    *,
+    bridge_mode: str,
+    eval_suite: str | None = None,
+) -> list[dict[str, Any]]:
+    """Detect non-fatal evaluation caveats such as ENTITY_SET specs in explicit mode."""
+    validated_bridge, validated_suite = _validate_bridge_and_suite(
+        bridge_mode=bridge_mode,
+        eval_suite=eval_suite,
+    )
+    if validated_bridge != "explicit":
+        return []
+    affected = sorted(
+        item.item_id for item in items if _item_has_supergraph_unit_specs(item)
+    )
+    advanced_suite = validated_suite in ("advanced_motifs", "all")
+    if not advanced_suite and not affected:
+        return []
+
+    reasons: list[str] = []
+    if advanced_suite:
+        reasons.append(f"--eval-suite {validated_suite}")
+    if affected:
+        preview = ", ".join(affected[:5])
+        suffix = f" (+{len(affected) - 5} more)" if len(affected) > 5 else ""
+        reasons.append(f"{len(affected)} item(s) with supergraph_unit_specs ({preview}{suffix})")
+    detail = " and ".join(reasons)
+    msg = (
+        f"Warning: --bridge-mode explicit used with {detail}. "
+        "ENTITY_SET supergraph_unit_specs and inactive distractor traps are only rendered "
+        "under --bridge-mode latent (explicit mode renders pre-projected active entities). "
+        "Pass --bridge-mode latent for full ENTITY_SET evaluation."
+    )
+    return [
+        {
+            "code": "ENTITY_SET_EXPLICIT_MODE",
+            "bridge_mode": "explicit",
+            "eval_suite": validated_suite,
+            "affected_items": affected,
+            "message": msg,
+        }
+    ]
+
+
+def _extract_overall_counts(
+    report: Mapping[str, Any],
+) -> tuple[int | None, int | None, float | None]:
+    summary = report.get("summary")
+    overall = summary.get("overall") if isinstance(summary, Mapping) else None
+    raw_total = overall.get("total_trials") if isinstance(overall, Mapping) else None
+    raw_passed = overall.get("passed_trials") if isinstance(overall, Mapping) else None
+    raw_rate = overall.get("pass_rate") if isinstance(overall, Mapping) else None
+
+    total_trials = (
+        raw_total
+        if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total >= 0
+        else None
+    )
+    passed_trials = (
+        raw_passed
+        if isinstance(raw_passed, int) and not isinstance(raw_passed, bool) and raw_passed >= 0
+        else None
+    )
+    pass_rate = _as_finite_float(raw_rate)
+    return total_trials, passed_trials, pass_rate
+
+
+def evaluate_pilot_gates(
+    report: Mapping[str, Any],
+    *,
+    min_pass_rate: float | None = None,
+    fail_on_incomplete_oracle: bool = False,
+) -> list[dict[str, Any]]:
+    """Evaluate opt-in eval-pilot CI gates without mutating `report`."""
+    if not isinstance(report, Mapping):
+        raise ValueError(f"report must be a mapping, got {type(report).__name__}")
+    raw_oracle = report.get("oracle", False)
+    if not isinstance(raw_oracle, bool):
+        raise ValueError(f"report['oracle'] must be a bool, got {raw_oracle!r}")
+    min_rate, require_full_oracle = _validate_pilot_gate_args(
+        oracle=raw_oracle,
+        min_pass_rate=min_pass_rate,
+        fail_on_incomplete_oracle=fail_on_incomplete_oracle,
+    )
+    if min_rate is None and not require_full_oracle:
+        return []
+
+    total_trials, passed_trials, pass_rate = _extract_overall_counts(report)
+    counts_valid = (
+        total_trials is not None
+        and total_trials > 0
+        and passed_trials is not None
+        and passed_trials <= total_trials
+    )
+    rate_valid = pass_rate is not None and 0.0 <= pass_rate <= 1.0
+
+    failures: list[dict[str, Any]] = []
+    if min_rate is not None:
+        if not counts_valid or not rate_valid or pass_rate is None:
+            failures.append({
+                "gate": "min_pass_rate",
+                "threshold": min_rate,
+                "actual": None,
+                "message": (
+                    f"Cannot satisfy --min-pass-rate {min_rate:.6f}: invalid or empty summary "
+                    f"(total_trials={total_trials!r}, passed_trials={passed_trials!r}, "
+                    f"pass_rate={pass_rate!r})."
+                ),
+            })
+        elif pass_rate < min_rate:
+            actual = round(pass_rate, 12)
+            failures.append({
+                "gate": "min_pass_rate",
+                "threshold": min_rate,
+                "actual": actual,
+                "message": (
+                    f"Overall pass_rate {actual:.6f} ({passed_trials}/{total_trials}) "
+                    f"is below --min-pass-rate {min_rate:.6f}."
+                ),
+            })
+
+    if require_full_oracle:
+        if not counts_valid or total_trials is None or passed_trials is None:
+            failures.append({
+                "gate": "fail_on_incomplete_oracle",
+                "threshold": 1.0,
+                "actual": None,
+                "message": (
+                    f"Oracle evaluation produced an empty or invalid trial summary "
+                    f"(total_trials={total_trials!r}, passed_trials={passed_trials!r})."
+                ),
+            })
+        elif passed_trials < total_trials:
+            actual_rate = round(passed_trials / total_trials, 12)
+            failures.append({
+                "gate": "fail_on_incomplete_oracle",
+                "threshold": 1.0,
+                "actual": actual_rate,
+                "message": (
+                    f"Incomplete oracle run: passed {passed_trials}/{total_trials} trials "
+                    f"(pass_rate={actual_rate:.6f}, expected 100%)."
+                ),
+            })
+    return failures
+
+
 def run_pilot(
     items: Sequence[EvalItem],
     model: str,
@@ -1443,6 +1701,9 @@ def run_pilot(
     concurrency: int = 1,
     responses: dict[str, Any] | None = None,
     prompt_style: str = "json_only",
+    eval_suite: str | None = None,
+    min_pass_rate: float | None = None,
+    fail_on_incomplete_oracle: bool = False,
 ) -> dict[str, Any]:
     """Evaluate every EvalItem and return the full structured JSON report."""
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
@@ -1451,6 +1712,17 @@ def run_pilot(
         raise ValueError(
             f"prompt_style must be one of {sorted(PROMPT_STYLE_SYSTEM_PROMPTS)}, got {prompt_style!r}"
         )
+    validated_bridge, validated_suite = _validate_bridge_and_suite(
+        bridge_mode=bridge_mode,
+        eval_suite=eval_suite,
+    )
+    min_rate, require_full_oracle = _validate_pilot_gate_args(
+        oracle=oracle,
+        min_pass_rate=min_pass_rate,
+        fail_on_incomplete_oracle=fail_on_incomplete_oracle,
+    )
+    bridge_mode = validated_bridge
+    eval_suite = validated_suite
 
     if concurrency > 1 and not oracle and responses is None and items:
         with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -1488,7 +1760,13 @@ def run_pilot(
             for item in items
         ]
 
-    return {
+    pilot_warnings = detect_pilot_warnings(
+        items,
+        bridge_mode=bridge_mode,
+        eval_suite=eval_suite,
+    )
+    report: dict[str, Any] = {
+        "ok": True,
         "schema_version": "1",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "model": model,
@@ -1500,7 +1778,21 @@ def run_pilot(
         "theme": theme,
         "summary": compute_pilot_summary(trials),
         "trials": [asdict(t) for t in trials],
+        "warnings": pilot_warnings,
     }
+    gate_failures = evaluate_pilot_gates(
+        report,
+        min_pass_rate=min_rate,
+        fail_on_incomplete_oracle=require_full_oracle,
+    )
+    report["gate_failures"] = gate_failures
+    if gate_failures:
+        report["ok"] = False
+        report["error_code"] = "GATE_REJECTED"
+        report["retryable"] = False
+        report["message"] = f"{len(gate_failures)} pilot CI gate(s) failed."
+        report["hint"] = "Inspect 'gate_failures' and 'summary' for failing metrics."
+    return report
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -1634,6 +1926,24 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to write a Markdown summary table report.",
     )
+    parser.add_argument(
+        "--min-pass-rate",
+        type=float,
+        default=None,
+        help="Opt-in CI gate requiring overall pass_rate >= threshold in [0.0, 1.0] (exits 2 on failure or 0 trials).",
+    )
+    parser.add_argument(
+        "--fail-on-incomplete-oracle",
+        action="store_true",
+        default=False,
+        help="Opt-in CI gate (requires --oracle) exiting 2 if 0 trials or passed_trials < total_trials.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        help="Emit pure-ASCII JSON report or error envelope to stdout.",
+    )
     return parser
 
 
@@ -1678,62 +1988,184 @@ def _load_items_from_args(args: argparse.Namespace) -> list[EvalItem]:
     return items
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point for run_receiver_pilot."""
-    load_dotenv_if_available()
-    args = _build_arg_parser().parse_args(argv)
-
-    if isinstance(args.concurrency, bool) or args.concurrency < 1:
-        print(
-            f"Error: --concurrency must be >= 1, got {args.concurrency}",
-            file=sys.stderr,
+def _emit_cli_error(
+    json_mode: bool,
+    error_code: str,
+    message: str,
+    hint: str,
+) -> int:
+    if json_mode:
+        emit_json(
+            make_error_envelope(
+                error_code,
+                message,
+                retryable=False,
+                hint=hint,
+            )
         )
-        return 1
+    else:
+        print(f"Error: {message}", file=sys.stderr)
+    return 1
+
+
+def _validate_cli_options(
+    args: argparse.Namespace,
+    json_mode: bool,
+) -> tuple[str | None, float | None, bool, int]:
+    if isinstance(args.concurrency, bool) or args.concurrency < 1:
+        rc = _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            f"--concurrency must be >= 1, got {args.concurrency}",
+            "Pass an integer >= 1 to --concurrency.",
+        )
+        return None, None, False, rc
+
+    try:
+        min_rate, require_full_oracle = _validate_pilot_gate_args(
+            oracle=args.oracle,
+            min_pass_rate=args.min_pass_rate,
+            fail_on_incomplete_oracle=args.fail_on_incomplete_oracle,
+        )
+    except ValueError as err:
+        rc = _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            str(err),
+            "Check --min-pass-rate bounds ([0.0, 1.0]) and pass --oracle with --fail-on-incomplete-oracle.",
+        )
+        return None, None, False, rc
+
+    if args.dump_prompts and (min_rate is not None or require_full_oracle):
+        rc = _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            "CI gate flags (--min-pass-rate, --fail-on-incomplete-oracle) cannot be combined with --dump-prompts.",
+            "Remove --dump-prompts to evaluate trials and enforce CI gates.",
+        )
+        return None, None, False, rc
 
     resolved_model = _resolve_model(args)
     if resolved_model is None:
-        print(
-            "Error: set --model, RECEIVER_MODEL, or PROSE_MODEL (or pass --oracle / --responses-file).",
-            file=sys.stderr,
+        rc = _emit_cli_error(
+            json_mode,
+            "MISSING_MODEL_CONFIG",
+            "set --model, RECEIVER_MODEL, or PROSE_MODEL (or pass --oracle / --responses-file).",
+            "Configure a receiver model or pass --oracle / --responses-file.",
         )
-        return 1
+        return None, None, False, rc
+
     if not args.canonical_suite and not args.inputs:
-        print(
-            "Error: provide one or more input paths or pass --canonical-suite.",
-            file=sys.stderr,
+        rc = _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            "provide one or more input paths or pass --canonical-suite.",
+            "Pass input spec paths/directories or --canonical-suite.",
         )
-        return 1
+        return None, None, False, rc
+
+    return resolved_model, min_rate, require_full_oracle, 0
+
+
+def _load_responses_file(
+    path_str: str | None,
+    json_mode: bool,
+) -> tuple[dict[str, Any] | None, int]:
+    if not path_str:
+        return None, 0
+    try:
+        loaded = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as err:
+        rc = _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            f"Error loading responses file '{path_str}': {err}",
+            "Ensure --responses-file exists and contains valid JSON.",
+        )
+        return None, rc
+    if not isinstance(loaded, dict):
+        rc = _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            "--responses-file must contain a JSON object keyed by item_id.",
+            "Provide a top-level JSON object mapping item_id to response strings or dicts.",
+        )
+        return None, rc
+    return loaded, 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for run_receiver_pilot."""
+    load_dotenv_if_available()
+    try:
+        args, json_mode, code = parse_args_json_aware(
+            _build_arg_parser(),
+            list(argv) if argv is not None else None,
+        )
+    except SystemExit as exc:
+        # Reserve exit code 2 exclusively for CI gate failures (non-JSON argparse errors exit 1).
+        return 0 if exc.code in (0, None) else 1
+    if args is None:
+        return code
+
+    resolved_model, min_rate, require_full_oracle, opt_rc = _validate_cli_options(
+        args, json_mode
+    )
+    if opt_rc != 0 or resolved_model is None:
+        return opt_rc
 
     try:
         items = _load_items_from_args(args)
     except (OSError, json.JSONDecodeError, ValueError) as err:
-        print(f"Error loading evaluation inputs: {err}", file=sys.stderr)
-        return 1
+        return _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            f"Error loading evaluation inputs: {err}",
+            "Check input paths, JSON syntax, --level, --theme, and --per-theory-pairs.",
+        )
+
+    effective_eval_suite = (
+        args.eval_suite
+        if args.canonical_suite or args.eval_suite != "canonical"
+        else None
+    )
+    pilot_warnings = detect_pilot_warnings(
+        items,
+        bridge_mode=args.bridge_mode,
+        eval_suite=effective_eval_suite,
+    )
+    for warn in pilot_warnings:
+        print(warn["message"], file=sys.stderr)
 
     if args.dump_prompts:
-        _write_json_payload(
-            args.dump_prompts,
-            dump_eval_prompts(
-                items,
-                diagnostic_trace=args.diagnostic_trace,
-                require_unsat_cert=args.require_unsat_cert,
-                prompt_style=args.prompt_style,
-                alcuin_deadlock_cert=args.alcuin_deadlock_cert,
-            ),
+        dumped = dump_eval_prompts(
+            items,
+            diagnostic_trace=args.diagnostic_trace,
+            require_unsat_cert=args.require_unsat_cert,
+            prompt_style=args.prompt_style,
+            alcuin_deadlock_cert=args.alcuin_deadlock_cert,
         )
+        try:
+            _write_json_payload(args.dump_prompts, dumped)
+        except OSError as err:
+            return _emit_cli_error(
+                json_mode,
+                "INVALID_ARGS",
+                f"Error writing prompts to '{args.dump_prompts}': {err}",
+                "Check output path permissions and parent directories.",
+            )
+        if json_mode:
+            emit_json({
+                "ok": True,
+                "dump_prompts": args.dump_prompts,
+                "prompt_count": len(dumped),
+                "warnings": pilot_warnings,
+            })
         return 0
 
-    responses_data: dict[str, Any] | None = None
-    if args.responses_file:
-        try:
-            loaded = json.loads(Path(args.responses_file).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as err:
-            print(f"Error loading responses file '{args.responses_file}': {err}", file=sys.stderr)
-            return 1
-        if not isinstance(loaded, dict):
-            print("Error: --responses-file must contain a JSON object keyed by item_id.", file=sys.stderr)
-            return 1
-        responses_data = loaded
+    responses_data, resp_rc = _load_responses_file(args.responses_file, json_mode)
+    if resp_rc != 0:
+        return resp_rc
 
     report = run_pilot(
         items,
@@ -1749,18 +2181,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         concurrency=args.concurrency,
         responses=responses_data,
         prompt_style=args.prompt_style,
+        eval_suite=effective_eval_suite,
+        min_pass_rate=min_rate,
+        fail_on_incomplete_oracle=require_full_oracle,
     )
 
-    if args.markdown_output:
-        md_dest = Path(args.markdown_output)
-        md_dest.parent.mkdir(parents=True, exist_ok=True)
-        md_dest.write_text(render_markdown_report(report), encoding="utf-8")
+    try:
+        if args.markdown_output:
+            md_dest = Path(args.markdown_output)
+            md_dest.parent.mkdir(parents=True, exist_ok=True)
+            md_dest.write_text(render_markdown_report(report), encoding="utf-8")
+        if args.output:
+            _write_json_payload(args.output, report)
+            if not json_mode:
+                print(f"Pilot report written to {args.output}", file=sys.stderr)
+    except OSError as err:
+        return _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            f"Error writing pilot report: {err}",
+            "Check output path permissions and parent directories.",
+        )
 
-    if args.output:
-        _atomic_write_json(args.output, report)
-        print(f"Pilot report written to {args.output}", file=sys.stderr)
-    else:
-        print(json.dumps(report, indent=2, ensure_ascii=True, allow_nan=False))
+    if json_mode or not args.output:
+        emit_json(report)
+    if report["gate_failures"]:
+        if not json_mode and args.output:
+            for fail in report["gate_failures"]:
+                print(f"Gate failed ({fail['gate']}): {fail['message']}", file=sys.stderr)
+        return 2
     return 0
 
 

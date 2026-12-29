@@ -17,6 +17,7 @@ from scripts.eval.analyze_eval import (
     _mcnemar_exact_p,
     analyze_eval_reports,
     build_parser,
+    evaluate_eval_gates,
     render_markdown_analysis,
 )
 from scripts.eval.analyze_eval import main as analyze_main
@@ -718,3 +719,590 @@ def test_analyze_eval_edge_cases_disjoint_large_n_empty_pareto_and_errors(tmp_pa
         text=True,
     )
     assert proc_missing.returncode == 1
+
+
+def _write_paired_regression_reports(
+    tmp_path: Path,
+) -> tuple[Path, Path, Path]:
+    """Write baseline, regressed candidate, and improved candidate reports (10 pairs = 20 items)."""
+    # Baseline: 16/20 pass (0.80), 6/10 pairs both_pass (0.60), false_sat=2/10 (0.20), cert_gaming=1/10 (0.10)
+    # Pairs 0..5: both pass (12 pass)
+    # Pair 6: sat pass, unsat fail (false_sat)
+    # Pair 7: sat pass, unsat fail (false_sat)
+    # Pair 8: sat pass, unsat fail (cert_gaming)
+    # Pair 9: sat pass, unsat fail (parse_error)
+    base_trials: list[dict[str, Any]] = []
+    for idx in range(10):
+        base_trials.append(
+            _make_trial_dict(
+                f"pair{idx}_sat",
+                pair_id=f"pair{idx}",
+                expected_sat=True,
+                predicted_sat=True,
+                passed=True,
+            )
+        )
+        if idx < 6:
+            base_trials.append(
+                _make_trial_dict(
+                    f"pair{idx}_unsat",
+                    pair_id=f"pair{idx}",
+                    expected_sat=False,
+                    predicted_sat=False,
+                    passed=True,
+                )
+            )
+        elif idx in (6, 7):
+            base_trials.append(
+                _make_trial_dict(
+                    f"pair{idx}_unsat",
+                    pair_id=f"pair{idx}",
+                    expected_sat=False,
+                    predicted_sat=True,
+                    passed=False,
+                    reason="sat_mismatch",
+                )
+            )
+        elif idx == 8:
+            base_trials.append(
+                _make_trial_dict(
+                    f"pair{idx}_unsat",
+                    pair_id=f"pair{idx}",
+                    expected_sat=False,
+                    predicted_sat=False,
+                    passed=False,
+                    reason="missing_unsat_certificate",
+                    unsat_cert_status="failed",
+                )
+            )
+        else:
+            base_trials.append(
+                _make_trial_dict(
+                    f"pair{idx}_unsat",
+                    pair_id=f"pair{idx}",
+                    expected_sat=False,
+                    predicted_sat=None,
+                    passed=False,
+                    reason="parse_error",
+                )
+            )
+
+    # Regressed candidate: flips pairs 0..5 UNSAT (6 items) from pass -> fail (sat_mismatch on 0..2, cert_gaming on 3..5)
+    # Passes 10/20 (0.50 -> aligned delta = -0.30), pair_acc = 0/10 (0.0 -> delta = -0.60)
+    # baseline_only = 6, candidate_only = 0 -> exact_p = 2 / 64 = 0.03125
+    # false_sat = 5/10 (0.50), cert_gaming = 4/10 (0.40)
+    reg_trials = [dict(t) for t in base_trials]
+    for idx in range(6):
+        pos = 2 * idx + 1
+        if idx < 3:
+            reg_trials[pos] = {
+                **reg_trials[pos],
+                "predicted_sat": True,
+                "passed": False,
+                "reason": "sat_mismatch",
+            }
+        else:
+            reg_trials[pos] = {
+                **reg_trials[pos],
+                "predicted_sat": False,
+                "passed": False,
+                "reason": "missing_unsat_certificate",
+                "unsat_cert_status": "failed",
+            }
+
+    # Improved candidate: passes all 20/20 (1.00 -> aligned delta = +0.20), pair_acc = 1.0 (+0.40)
+    # baseline_only = 0, candidate_only = 4 -> exact_p = 2 / 16 = 0.125
+    # Also construct a 6-flip improvement by using reg_trials as baseline when testing significant improvement
+    imp_trials = [
+        {
+            **t,
+            "predicted_sat": t["expected_sat"],
+            "passed": True,
+            "reason": None,
+            "unsat_cert_status": None,
+        }
+        for t in base_trials
+    ]
+
+    p_base = _write_report(tmp_path / "base.json", base_trials)
+    p_reg = _write_report(tmp_path / "regressed.json", reg_trials)
+    p_imp = _write_report(tmp_path / "improved.json", imp_trials)
+    return p_base, p_reg, p_imp
+
+
+def test_analyze_eval_ci_gates_pass_fail_boundaries_and_direction(tmp_path: Path) -> None:
+    p_base, p_reg, p_imp = _write_paired_regression_reports(tmp_path)
+
+    # 1. Default unchanged behavior with no gate flags -> exit 0, gate_failures == []
+    default_res = analyze_eval_reports([p_base, p_reg], bootstrap_samples=50, seed=0)
+    assert default_res["ok"] is True
+    assert default_res["gate_failures"] == []
+    assert "## Gate Failures" not in render_markdown_analysis(default_res)
+
+    # 2. Exact boundary equality passes for drop/rate/cert_gaming gates
+    exact_pass = analyze_eval_reports(
+        [p_base, p_reg],
+        bootstrap_samples=50,
+        seed=0,
+        max_accuracy_drop=0.30,
+        max_pair_accuracy_drop=0.60,
+        max_false_sat_rate=0.50,
+        max_cert_gaming_delta=0.40,
+        mcnemar_alpha=0.01,  # exact_p=0.03125 > 0.01 -> passes
+    )
+    assert exact_pass["ok"] is True
+    assert exact_pass["gate_failures"] == []
+
+    # 3. Tightening every threshold trips all 5 gates with structured gate_failures & GATE_REJECTED
+    # Also verify exact boundary equality on mcnemar_alpha (exact_p == 0.03125 <= 0.03125 fails)
+    fail_res = analyze_eval_reports(
+        [p_base, p_reg],
+        bootstrap_samples=50,
+        seed=0,
+        max_accuracy_drop=0.29,
+        max_pair_accuracy_drop=0.59,
+        max_false_sat_rate=0.49,
+        max_cert_gaming_delta=0.39,
+        mcnemar_alpha=0.03125,
+    )
+    assert fail_res["ok"] is False
+    assert fail_res["error_code"] == "GATE_REJECTED"
+    assert fail_res["retryable"] is False
+    failed_gates = {f["gate"]: f for f in fail_res["gate_failures"]}
+    assert set(failed_gates) == {
+        "max_accuracy_drop",
+        "max_pair_accuracy_drop",
+        "max_false_sat_rate",
+        "max_cert_gaming_delta",
+        "mcnemar_alpha",
+    }
+    assert failed_gates["max_accuracy_drop"]["actual"] == pytest.approx(0.30)
+    assert failed_gates["max_pair_accuracy_drop"]["actual"] == pytest.approx(0.60)
+    assert failed_gates["max_false_sat_rate"]["actual"] == pytest.approx(0.50)
+    assert failed_gates["max_cert_gaming_delta"]["actual"] == pytest.approx(0.40)
+    assert failed_gates["mcnemar_alpha"]["actual"] == pytest.approx(0.03125)
+
+    md_fail = render_markdown_analysis(fail_res)
+    assert "## Gate Failures" in md_fail
+    assert "`max_accuracy_drop`" in md_fail
+    assert "`mcnemar_alpha`" in md_fail
+
+    # 4. Statistically significant IMPROVEMENT (reg -> base: 6 flips in candidate's favor, exact_p=0.03125 <= 0.05)
+    # MUST NEVER fail --max-accuracy-drop 0.0, --max-pair-accuracy-drop 0.0, or --mcnemar-alpha 0.05!
+    imp_res = analyze_eval_reports(
+        [p_reg, p_base],
+        bootstrap_samples=50,
+        seed=0,
+        max_accuracy_drop=0.0,
+        max_pair_accuracy_drop=0.0,
+        max_false_sat_rate=0.20,
+        max_cert_gaming_delta=0.10,
+        mcnemar_alpha=0.05,
+    )
+    assert imp_res["ok"] is True
+    assert imp_res["gate_failures"] == []
+    assert imp_res["comparisons"][0]["mcnemar"]["exact_p_value"] == pytest.approx(0.03125)
+    assert imp_res["comparisons"][0]["mcnemar"]["candidate_only"] == 6
+    assert imp_res["comparisons"][0]["mcnemar"]["baseline_only"] == 0
+
+    # Also test tie (base vs base) passes strict 0.0 drop and alpha=1.0
+    tie_res = analyze_eval_reports(
+        [p_base, p_base],
+        bootstrap_samples=50,
+        seed=0,
+        max_accuracy_drop=0.0,
+        max_pair_accuracy_drop=0.0,
+        mcnemar_alpha=1.0,
+    )
+    assert tie_res["ok"] is True
+    assert tie_res["gate_failures"] == []
+
+    # 5. Single-report mode supports --max-false-sat-rate and --max-cert-gaming-delta
+    single_pass = analyze_eval_reports(
+        [p_base],
+        bootstrap_samples=50,
+        max_false_sat_rate=0.20,
+        max_cert_gaming_delta=0.10,
+    )
+    assert single_pass["ok"] is True
+    assert single_pass["gate_failures"] == []
+
+    single_fail = analyze_eval_reports(
+        [p_base],
+        bootstrap_samples=50,
+        max_false_sat_rate=0.15,
+        max_cert_gaming_delta=0.05,
+    )
+    assert single_fail["ok"] is False
+    assert single_fail["error_code"] == "GATE_REJECTED"
+    assert {f["gate"] for f in single_fail["gate_failures"]} == {
+        "max_false_sat_rate",
+        "max_cert_gaming_delta",
+    }
+
+    # 6. Multi-report checks CANDIDATE paired metrics, not baseline
+    # p_reg has false_sat=0.50, p_imp has false_sat=0.00 -> must pass max_false_sat_rate=0.05
+    cand_only_pass = analyze_eval_reports(
+        [p_reg, p_imp],
+        bootstrap_samples=50,
+        max_false_sat_rate=0.05,
+        max_cert_gaming_delta=0.05,
+    )
+    assert cand_only_pass["ok"] is True
+    assert cand_only_pass["gate_failures"] == []
+
+
+def test_analyze_eval_ci_gates_cli_exit_codes_and_artifacts(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    p_base, p_reg, p_imp = _write_paired_regression_reports(tmp_path)
+    out_json = tmp_path / "gate_fail.json"
+    out_md = tmp_path / "gate_fail.md"
+
+    # Gate failure returns exit code 2, writes artifacts, and emits pure-ASCII GATE_REJECTED JSON
+    rc_fail = analyze_main([
+        str(p_base),
+        str(p_reg),
+        "--bootstrap-samples",
+        "50",
+        "--max-accuracy-drop",
+        "0.05",
+        "--mcnemar-alpha",
+        "0.05",
+        "--output",
+        str(out_json),
+        "--markdown-output",
+        str(out_md),
+        "--json",
+    ])
+    assert rc_fail == 2
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.isascii()
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["error_code"] == "GATE_REJECTED"
+    assert len(payload["gate_failures"]) == 2
+    assert out_json.is_file()
+    assert json.loads(out_json.read_text(encoding="utf-8")) == payload
+    assert out_md.is_file()
+    assert "## Gate Failures" in out_md.read_text(encoding="utf-8")
+
+    # Passing gate returns exit code 0 via subprocess CLI
+    proc_pass = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "cspgen",
+            "analyze-eval",
+            str(p_reg),
+            str(p_imp),
+            "--bootstrap-samples",
+            "50",
+            "--max-accuracy-drop",
+            "0.0",
+            "--max-pair-accuracy-drop",
+            "0.0",
+            "--max-false-sat-rate",
+            "0.0",
+            "--max-cert-gaming-delta",
+            "0.0",
+            "--mcnemar-alpha",
+            "0.05",
+            "--json",
+        ],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc_pass.returncode == 0, proc_pass.stderr
+    assert proc_pass.stdout.isascii()
+    pass_payload = json.loads(proc_pass.stdout)
+    assert pass_payload["ok"] is True
+    assert pass_payload["gate_failures"] == []
+
+
+@pytest.mark.parametrize(
+    ("kwarg", "bad_value"),
+    [
+        ("max_accuracy_drop", True),
+        ("max_accuracy_drop", False),
+        ("max_accuracy_drop", float("nan")),
+        ("max_accuracy_drop", float("inf")),
+        ("max_accuracy_drop", float("-inf")),
+        ("max_accuracy_drop", -0.01),
+        ("max_accuracy_drop", 1.01),
+        ("max_pair_accuracy_drop", True),
+        ("max_pair_accuracy_drop", -0.1),
+        ("max_pair_accuracy_drop", 1.5),
+        ("max_false_sat_rate", float("nan")),
+        ("max_false_sat_rate", -0.001),
+        ("max_false_sat_rate", 1.2),
+        ("max_cert_gaming_delta", False),
+        ("max_cert_gaming_delta", float("inf")),
+        ("max_cert_gaming_delta", -1.0),
+        ("mcnemar_alpha", True),
+        ("mcnemar_alpha", False),
+        ("mcnemar_alpha", 0.0),
+        ("mcnemar_alpha", -0.05),
+        ("mcnemar_alpha", 1.01),
+        ("mcnemar_alpha", float("nan")),
+        ("mcnemar_alpha", float("inf")),
+        ("mcnemar_alpha", float("-inf")),
+    ],
+)
+def test_analyze_eval_gates_r7_invalid_thresholds_rejected(
+    tmp_path: Path,
+    kwarg: str,
+    bad_value: Any,
+) -> None:
+    p_base, p_reg, _ = _write_paired_regression_reports(tmp_path)
+    with pytest.raises(ValueError):
+        analyze_eval_reports([p_base, p_reg], bootstrap_samples=20, **{kwarg: bad_value})
+
+    # Also verify CLI rejects numeric strings for non-bool invalid values with exit 1 & INVALID_ARGS
+    if not isinstance(bad_value, bool):
+        flag = "--" + kwarg.replace("_", "-")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "cspgen",
+                "analyze-eval",
+                str(p_base),
+                str(p_reg),
+                flag,
+                str(bad_value),
+                "--json",
+            ],
+            cwd=_REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 1
+        err_payload = json.loads(proc.stdout)
+        assert err_payload["ok"] is False
+        assert err_payload["error_code"] == "INVALID_ARGS"
+
+
+@pytest.mark.parametrize(
+    ("flag", "kwarg"),
+    [
+        ("--max-accuracy-drop", "max_accuracy_drop"),
+        ("--max-pair-accuracy-drop", "max_pair_accuracy_drop"),
+        ("--mcnemar-alpha", "mcnemar_alpha"),
+    ],
+)
+def test_analyze_eval_comparison_only_gates_fail_closed_on_single_report(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+    kwarg: str,
+) -> None:
+    p_base, _, _ = _write_paired_regression_reports(tmp_path)
+    gate_kwargs: dict[str, Any] = {kwarg: 0.05}
+    with pytest.raises(ValueError, match="require at least 2 reports"):
+        analyze_eval_reports([p_base], bootstrap_samples=20, **gate_kwargs)
+
+    rc = analyze_main([str(p_base), flag, "0.05", "--json"])
+    assert rc == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["error_code"] == "INVALID_ARGS"
+
+
+def test_analyze_eval_gates_fail_closed_on_missing_metrics_and_no_mutation(
+    tmp_path: Path,
+) -> None:
+    # Disjoint single-SAT reports: aligned_item_count=0, pair_count=0, unsat_total=0
+    r1 = _write_report(
+        tmp_path / "sat_only_a.json",
+        [_make_trial_dict("only_a_sat", expected_sat=True, predicted_sat=True, passed=True)],
+    )
+    r2 = _write_report(
+        tmp_path / "sat_only_b.json",
+        [_make_trial_dict("only_b_sat", expected_sat=True, predicted_sat=True, passed=True)],
+    )
+
+    res = analyze_eval_reports(
+        [r1, r2],
+        bootstrap_samples=20,
+        max_accuracy_drop=0.5,
+        max_pair_accuracy_drop=0.5,
+        max_false_sat_rate=0.5,
+        max_cert_gaming_delta=0.5,
+        mcnemar_alpha=0.05,
+    )
+    assert res["ok"] is False
+    assert res["error_code"] == "GATE_REJECTED"
+    failed_by_gate = {f["gate"]: f for f in res["gate_failures"]}
+    assert set(failed_by_gate) == {
+        "max_accuracy_drop",
+        "max_pair_accuracy_drop",
+        "max_false_sat_rate",
+        "max_cert_gaming_delta",
+        "mcnemar_alpha",
+    }
+    assert all(f["actual"] is None for f in failed_by_gate.values())
+
+    # Regression with exact_p_value=None must fail closed; input dict must not be mutated (R11)
+    synthetic_analysis: dict[str, Any] = {
+        "reports": [
+            {"label": "b", "paired": {"false_sat_rate": 0.0, "cert_gaming_delta": 0.0}},
+            {"label": "c", "paired": {"false_sat_rate": 0.0, "cert_gaming_delta": 0.0}},
+        ],
+        "comparisons": [
+            {
+                "baseline_label": "b",
+                "candidate_label": "c",
+                "aligned_item_count": 10,
+                "aligned_accuracy_delta": -0.2,
+                "pair_accuracy_delta": 0.0,
+                "mcnemar": {
+                    "baseline_only": 2,
+                    "candidate_only": 0,
+                    "exact_p_value": None,
+                },
+            }
+        ],
+    }
+    snapshot = json.loads(json.dumps(synthetic_analysis))
+    failures = evaluate_eval_gates(synthetic_analysis, mcnemar_alpha=0.05)
+    assert len(failures) == 1
+    assert failures[0]["gate"] == "mcnemar_alpha"
+    assert failures[0]["actual"] is None
+    assert synthetic_analysis == snapshot
+
+
+def test_analyze_eval_non_json_argparse_exits_1_and_help_exits_0(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # M1: non-JSON argparse errors must return 1 (never colliding with CI gate exit 2)
+    r = _write_report(
+        tmp_path / "r.json",
+        [_make_trial_dict("x1", expected_sat=True, predicted_sat=True, passed=True)],
+    )
+    assert analyze_main(["--bogus"]) == 1
+    assert analyze_main([str(r), "--max-accuracy-drop", "abc"]) == 1
+    assert analyze_main([str(r), "--max-accuracy-drop", "-inf"]) == 1
+    assert analyze_main(["--help"]) == 0
+    _ = capsys.readouterr()
+
+
+def test_analyze_eval_unrounded_drop_precision_and_neg_zero_and_mcnemar_bounds(
+    tmp_path: Path,
+) -> None:
+    # M2 repro 1: n=3, baseline 3/3 (1.0), candidate 2/3 -> true drop 1/3 = 0.3333333333... > 0.333333 -> FAIL
+    base_3 = _write_report(
+        tmp_path / "base3.json",
+        [_make_trial_dict(f"i{i}", passed=True) for i in range(3)],
+    )
+    cand_2 = _write_report(
+        tmp_path / "cand2.json",
+        [_make_trial_dict(f"i{i}", passed=(i < 2)) for i in range(3)],
+    )
+    cand_0 = _write_report(
+        tmp_path / "cand0.json",
+        [_make_trial_dict(f"i{i}", passed=False, reason="sat_mismatch") for i in range(3)],
+    )
+
+    fail_third = analyze_eval_reports([base_3, cand_2], bootstrap_samples=20, max_accuracy_drop=0.333333)
+    assert fail_third["ok"] is False
+    assert fail_third["gate_failures"][0]["gate"] == "max_accuracy_drop"
+    assert fail_third["gate_failures"][0]["actual"] > 0.333333
+    assert analyze_main([str(base_3), str(cand_2), "--max-accuracy-drop", "0.333333"]) == 2
+
+    # M2 repro 2: n=3, baseline 2/3, candidate 0/3 -> true drop 2/3 = 0.6666666666... < 0.6666667 -> PASS
+    pass_twothird = analyze_eval_reports(
+        [cand_2, cand_0], bootstrap_samples=20, max_accuracy_drop=0.6666667
+    )
+    assert pass_twothird["ok"] is True
+    assert pass_twothird["gate_failures"] == []
+    assert analyze_main([str(cand_2), str(cand_0), "--max-accuracy-drop", "0.6666667"]) == 0
+
+    # M2 repro 3: delta-only fallback without 6-decimal rounding (-0.0500004 vs 0.05 -> FAIL)
+    delta_only: dict[str, Any] = {
+        "reports": [{"label": "b"}, {"label": "c"}],
+        "comparisons": [
+            {
+                "baseline_label": "b",
+                "candidate_label": "c",
+                "aligned_item_count": 100,
+                "aligned_accuracy_delta": -0.0500004,
+            }
+        ],
+    }
+    delta_fails = evaluate_eval_gates(delta_only, max_accuracy_drop=0.05)
+    assert len(delta_fails) == 1
+    assert delta_fails[0]["actual"] == pytest.approx(0.0500004)
+
+    # M2 repro 4: exact decimal 0.8 - 0.7 = 0.10000000000000009 passes threshold 0.1 via 1e-12 eps
+    exact_dec: dict[str, Any] = {
+        "reports": [{"label": "b"}, {"label": "c"}],
+        "comparisons": [
+            {
+                "baseline_label": "b",
+                "candidate_label": "c",
+                "aligned_item_count": 10,
+                "aligned_accuracy_baseline": 0.8,
+                "aligned_accuracy_candidate": 0.7,
+                "aligned_accuracy_delta": -0.1,
+            }
+        ],
+    }
+    assert evaluate_eval_gates(exact_dec, max_accuracy_drop=0.1) == []
+
+    # m1: -0.0 canonicalizes to +0.0 (positive sign bit)
+    neg_zero_fails = evaluate_eval_gates(delta_only, max_accuracy_drop=-0.0)
+    assert len(neg_zero_fails) == 1
+    assert neg_zero_fails[0]["threshold"] == 0.0
+    assert math.copysign(1.0, neg_zero_fails[0]["threshold"]) == 1.0
+
+    # m2: out-of-range exact_p_value (2.0 or -0.5) on regression fails closed with actual=None
+    for bad_p in (2.0, -0.5):
+        bad_mc: dict[str, Any] = {
+            "reports": [{"label": "b"}, {"label": "c"}],
+            "comparisons": [
+                {
+                    "baseline_label": "b",
+                    "candidate_label": "c",
+                    "aligned_item_count": 10,
+                    "mcnemar": {
+                        "baseline_only": 3,
+                        "candidate_only": 0,
+                        "exact_p_value": bad_p,
+                    },
+                }
+            ],
+        }
+        mc_fails = evaluate_eval_gates(bad_mc, mcnemar_alpha=0.05)
+        assert len(mc_fails) == 1
+        assert mc_fails[0]["gate"] == "mcnemar_alpha"
+        assert mc_fails[0]["actual"] is None
+
+
+def test_evaluate_eval_gates_r7_malformed_analysis_and_comparisons() -> None:
+    # M3: non-Mapping analysis raises ValueError (never AttributeError)
+    for bad_analysis in (None, [], "bad", 123):
+        with pytest.raises(ValueError, match="mapping"):
+            evaluate_eval_gates(bad_analysis)  # type: ignore[arg-type]
+
+    # M3: malformed or length-mismatched comparisons raises ValueError when comparison gates enabled
+    bad_comp_entry: dict[str, Any] = {
+        "reports": [{"label": "b"}, {"label": "c"}],
+        "comparisons": ["not-a-dict"],
+    }
+    with pytest.raises(ValueError, match="mappings"):
+        evaluate_eval_gates(bad_comp_entry, max_accuracy_drop=0.1)
+
+    missing_comp: dict[str, Any] = {
+        "reports": [{"label": "b"}, {"label": "c1"}, {"label": "c2"}],
+        "comparisons": [{"baseline_label": "b", "candidate_label": "c1"}],
+    }
+    with pytest.raises(ValueError, match="length mismatch"):
+        evaluate_eval_gates(missing_comp, max_accuracy_drop=0.1)
+
+

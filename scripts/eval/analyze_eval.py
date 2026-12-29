@@ -811,19 +811,423 @@ def _build_explicit_vs_latent(
     }
 
 
+_GATE_FLOAT_EPS = 1e-12
+
+
+def _as_finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    return fval if math.isfinite(fval) else None
+
+
+def _validate_unit_interval(name: str, value: Any) -> float | None:
+    """Validate an optional threshold in [0.0, 1.0], rejecting bool/NaN/Inf."""
+    if value is None:
+        return None
+    fval = _as_finite_float(value)
+    if fval is None:
+        raise ValueError(f"{name} must be a finite number in [0.0, 1.0], got {value!r}")
+    if fval < 0.0 or fval > 1.0:
+        raise ValueError(f"{name} must be in [0.0, 1.0], got {value!r}")
+    return 0.0 if fval == 0.0 else fval
+
+
+def _validate_mcnemar_alpha(value: Any) -> float | None:
+    """Validate optional McNemar alpha in (0.0, 1.0], rejecting bool/NaN/Inf/<=0."""
+    if value is None:
+        return None
+    fval = _as_finite_float(value)
+    if fval is None:
+        raise ValueError(f"--mcnemar-alpha must be a finite number in (0.0, 1.0], got {value!r}")
+    if fval <= 0.0 or fval > 1.0:
+        raise ValueError(f"--mcnemar-alpha must be in (0.0, 1.0], got {value!r}")
+    return fval
+
+
+def _validate_gate_args(
+    report_count: int,
+    *,
+    max_accuracy_drop: Any = None,
+    max_pair_accuracy_drop: Any = None,
+    max_false_sat_rate: Any = None,
+    max_cert_gaming_delta: Any = None,
+    mcnemar_alpha: Any = None,
+) -> tuple[float | None, float | None, float | None, float | None, float | None]:
+    acc_drop = _validate_unit_interval("--max-accuracy-drop", max_accuracy_drop)
+    pair_drop = _validate_unit_interval("--max-pair-accuracy-drop", max_pair_accuracy_drop)
+    false_sat = _validate_unit_interval("--max-false-sat-rate", max_false_sat_rate)
+    cert_gaming = _validate_unit_interval("--max-cert-gaming-delta", max_cert_gaming_delta)
+    alpha = _validate_mcnemar_alpha(mcnemar_alpha)
+
+    if report_count < 2:
+        comparison_flags: list[str] = []
+        if acc_drop is not None:
+            comparison_flags.append("--max-accuracy-drop")
+        if pair_drop is not None:
+            comparison_flags.append("--max-pair-accuracy-drop")
+        if alpha is not None:
+            comparison_flags.append("--mcnemar-alpha")
+        if comparison_flags:
+            joined = ", ".join(comparison_flags)
+            raise ValueError(
+                f"Comparison-only gate flag(s) {joined} require at least 2 reports "
+                f"(baseline and candidate); got {report_count}."
+            )
+    return acc_drop, pair_drop, false_sat, cert_gaming, alpha
+
+
+def _extract_unrounded_drop(
+    comp: Mapping[str, Any],
+    *,
+    base_key: str,
+    cand_key: str,
+    delta_key: str,
+) -> tuple[float, float] | None:
+    """Return (drop, delta) using unrounded rates when available, else -delta."""
+    base_rate = _as_finite_float(comp.get(base_key))
+    cand_rate = _as_finite_float(comp.get(cand_key))
+    if base_rate is not None and cand_rate is not None:
+        if 0.0 <= base_rate <= 1.0 and 0.0 <= cand_rate <= 1.0:
+            return base_rate - cand_rate, cand_rate - base_rate
+        return None
+    delta = _as_finite_float(comp.get(delta_key))
+    if delta is None or delta < -1.0 or delta > 1.0:
+        return None
+    return -delta, delta
+
+
+def _check_accuracy_drop_gate(
+    comp: Mapping[str, Any],
+    threshold: float,
+) -> dict[str, Any] | None:
+    base_label = str(comp.get("baseline_label") or "baseline")
+    cand_label = str(comp.get("candidate_label") or "candidate")
+    aligned = comp.get("aligned_item_count")
+    has_aligned = isinstance(aligned, int) and not isinstance(aligned, bool) and aligned > 0
+    extracted = _extract_unrounded_drop(
+        comp,
+        base_key="aligned_accuracy_baseline",
+        cand_key="aligned_accuracy_candidate",
+        delta_key="aligned_accuracy_delta",
+    )
+    if not has_aligned or extracted is None:
+        return {
+            "gate": "max_accuracy_drop",
+            "baseline": base_label,
+            "candidate": cand_label,
+            "threshold": threshold,
+            "actual": None,
+            "message": (
+                f"Candidate '{cand_label}' vs '{base_label}': aligned_accuracy_delta is "
+                f"unavailable (aligned_item_count={aligned!r})."
+            ),
+        }
+    drop, delta = extracted
+    if drop > threshold + _GATE_FLOAT_EPS:
+        actual = round(drop, 12)
+        return {
+            "gate": "max_accuracy_drop",
+            "baseline": base_label,
+            "candidate": cand_label,
+            "threshold": threshold,
+            "actual": actual,
+            "message": (
+                f"Candidate '{cand_label}' vs '{base_label}': aligned accuracy dropped by "
+                f"{actual:.6f} (delta={delta:+.6f}), exceeding --max-accuracy-drop {threshold:.6f}."
+            ),
+        }
+    return None
+
+
+def _check_pair_accuracy_drop_gate(
+    comp: Mapping[str, Any],
+    threshold: float,
+) -> dict[str, Any] | None:
+    base_label = str(comp.get("baseline_label") or "baseline")
+    cand_label = str(comp.get("candidate_label") or "candidate")
+    extracted = _extract_unrounded_drop(
+        comp,
+        base_key="pair_accuracy_baseline",
+        cand_key="pair_accuracy_candidate",
+        delta_key="pair_accuracy_delta",
+    )
+    if extracted is None:
+        return {
+            "gate": "max_pair_accuracy_drop",
+            "baseline": base_label,
+            "candidate": cand_label,
+            "threshold": threshold,
+            "actual": None,
+            "message": (
+                f"Candidate '{cand_label}' vs '{base_label}': pair_accuracy_delta is unavailable."
+            ),
+        }
+    drop, delta = extracted
+    if drop > threshold + _GATE_FLOAT_EPS:
+        actual = round(drop, 12)
+        return {
+            "gate": "max_pair_accuracy_drop",
+            "baseline": base_label,
+            "candidate": cand_label,
+            "threshold": threshold,
+            "actual": actual,
+            "message": (
+                f"Candidate '{cand_label}' vs '{base_label}': pair accuracy dropped by "
+                f"{actual:.6f} (delta={delta:+.6f}), exceeding --max-pair-accuracy-drop {threshold:.6f}."
+            ),
+        }
+    return None
+
+
+def _check_mcnemar_gate(
+    comp: Mapping[str, Any],
+    alpha: float,
+) -> dict[str, Any] | None:
+    base_label = str(comp.get("baseline_label") or "baseline")
+    cand_label = str(comp.get("candidate_label") or "candidate")
+    aligned = comp.get("aligned_item_count")
+    has_aligned = isinstance(aligned, int) and not isinstance(aligned, bool) and aligned > 0
+    mc = comp.get("mcnemar")
+    if not has_aligned or not isinstance(mc, Mapping):
+        return {
+            "gate": "mcnemar_alpha",
+            "baseline": base_label,
+            "candidate": cand_label,
+            "threshold": alpha,
+            "actual": None,
+            "message": (
+                f"Candidate '{cand_label}' vs '{base_label}': McNemar test unavailable "
+                f"(aligned_item_count={aligned!r})."
+            ),
+        }
+
+    base_only = mc.get("baseline_only")
+    cand_only = mc.get("candidate_only")
+    if (
+        not isinstance(base_only, int)
+        or isinstance(base_only, bool)
+        or base_only < 0
+        or not isinstance(cand_only, int)
+        or isinstance(cand_only, bool)
+        or cand_only < 0
+    ):
+        return {
+            "gate": "mcnemar_alpha",
+            "baseline": base_label,
+            "candidate": cand_label,
+            "threshold": alpha,
+            "actual": None,
+            "message": (
+                f"Candidate '{cand_label}' vs '{base_label}': McNemar discordant counts "
+                f"are unavailable."
+            ),
+        }
+
+    # Only regressions (baseline_only > candidate_only) can fail --mcnemar-alpha.
+    # Ties and statistically significant improvements must always pass.
+    if base_only <= cand_only:
+        return None
+
+    p_val = _as_finite_float(mc.get("exact_p_value"))
+    if p_val is None or p_val < 0.0 or p_val > 1.0:
+        return {
+            "gate": "mcnemar_alpha",
+            "baseline": base_label,
+            "candidate": cand_label,
+            "threshold": alpha,
+            "actual": None,
+            "message": (
+                f"Candidate '{cand_label}' vs '{base_label}': McNemar exact_p_value is "
+                f"unavailable or out of [0.0, 1.0] despite regression "
+                f"(baseline_only={base_only}, candidate_only={cand_only})."
+            ),
+        }
+
+    if p_val <= alpha:
+        return {
+            "gate": "mcnemar_alpha",
+            "baseline": base_label,
+            "candidate": cand_label,
+            "threshold": alpha,
+            "actual": p_val,
+            "message": (
+                f"Candidate '{cand_label}' vs '{base_label}': statistically significant "
+                f"regression (baseline_only={base_only} > candidate_only={cand_only}, "
+                f"exact_p={p_val:.8f} <= --mcnemar-alpha {alpha:.8f})."
+            ),
+        }
+    return None
+
+
+def _check_paired_upper_bound_gate(
+    rep: Mapping[str, Any],
+    *,
+    gate: str,
+    field: str,
+    flag: str,
+    threshold: float,
+) -> dict[str, Any] | None:
+    label = str(rep.get("label") or "report")
+    paired = rep.get("paired")
+    val = _as_finite_float(paired.get(field)) if isinstance(paired, Mapping) else None
+    if val is None or val < 0.0 or val > 1.0:
+        return {
+            "gate": gate,
+            "target": label,
+            "threshold": threshold,
+            "actual": None,
+            "message": f"Report '{label}': paired.{field} is unavailable (missing, invalid, or 0 UNSAT trials).",
+        }
+    if val > threshold + _GATE_FLOAT_EPS:
+        actual = round(val, 12)
+        return {
+            "gate": gate,
+            "target": label,
+            "threshold": threshold,
+            "actual": actual,
+            "message": (
+                f"Report '{label}': paired.{field} is {actual:.6f}, "
+                f"exceeding {flag} {threshold:.6f}."
+            ),
+        }
+    return None
+
+
+def _extract_validated_comparisons(
+    analysis: Mapping[str, Any],
+    expected_count: int,
+) -> list[Mapping[str, Any]]:
+    raw_comps = analysis.get("comparisons")
+    if not isinstance(raw_comps, Sequence) or isinstance(raw_comps, (str, bytes)):
+        raise ValueError("analysis['comparisons'] must be a sequence of comparison mappings")
+    comps = [c for c in raw_comps if isinstance(c, Mapping)]
+    if len(comps) != len(raw_comps):
+        raise ValueError("analysis['comparisons'] entries must be mappings")
+    if len(comps) != expected_count:
+        raise ValueError(
+            f"analysis['comparisons'] length mismatch: expected {expected_count} "
+            f"for {expected_count + 1} reports, got {len(comps)}."
+        )
+    return comps
+
+
+def _evaluate_comparison_gates(
+    comparisons: Sequence[Mapping[str, Any]],
+    *,
+    acc_drop: float | None,
+    pair_drop: float | None,
+    alpha: float | None,
+) -> list[dict[str, Any]]:
+    failures: list[dict[str, Any]] = []
+    for comp in comparisons:
+        if acc_drop is not None:
+            fail = _check_accuracy_drop_gate(comp, acc_drop)
+            if fail is not None:
+                failures.append(fail)
+        if pair_drop is not None:
+            fail = _check_pair_accuracy_drop_gate(comp, pair_drop)
+            if fail is not None:
+                failures.append(fail)
+        if alpha is not None:
+            fail = _check_mcnemar_gate(comp, alpha)
+            if fail is not None:
+                failures.append(fail)
+    return failures
+
+
+def evaluate_eval_gates(
+    analysis: Mapping[str, Any],
+    *,
+    max_accuracy_drop: float | None = None,
+    max_pair_accuracy_drop: float | None = None,
+    max_false_sat_rate: float | None = None,
+    max_cert_gaming_delta: float | None = None,
+    mcnemar_alpha: float | None = None,
+) -> list[dict[str, Any]]:
+    """Evaluate opt-in reasoning-regression CI gates without mutating `analysis`."""
+    if not isinstance(analysis, Mapping):
+        raise ValueError(f"analysis must be a mapping, got {type(analysis).__name__}")
+    reports_raw = analysis.get("reports")
+    if not isinstance(reports_raw, Sequence) or isinstance(reports_raw, (str, bytes)) or not reports_raw:
+        raise ValueError("analysis must contain a non-empty 'reports' list")
+    reports = [r for r in reports_raw if isinstance(r, Mapping)]
+    if len(reports) != len(reports_raw):
+        raise ValueError("analysis['reports'] entries must be mappings")
+
+    acc_drop, pair_drop, false_sat, cert_gaming, alpha = _validate_gate_args(
+        len(reports),
+        max_accuracy_drop=max_accuracy_drop,
+        max_pair_accuracy_drop=max_pair_accuracy_drop,
+        max_false_sat_rate=max_false_sat_rate,
+        max_cert_gaming_delta=max_cert_gaming_delta,
+        mcnemar_alpha=mcnemar_alpha,
+    )
+
+    failures: list[dict[str, Any]] = []
+    if acc_drop is not None or pair_drop is not None or alpha is not None:
+        comps = _extract_validated_comparisons(analysis, len(reports) - 1)
+        failures.extend(
+            _evaluate_comparison_gates(
+                comps,
+                acc_drop=acc_drop,
+                pair_drop=pair_drop,
+                alpha=alpha,
+            )
+        )
+
+    target_reports = reports[:1] if len(reports) == 1 else reports[1:]
+    for rep in target_reports:
+        if false_sat is not None:
+            fail = _check_paired_upper_bound_gate(
+                rep,
+                gate="max_false_sat_rate",
+                field="false_sat_rate",
+                flag="--max-false-sat-rate",
+                threshold=false_sat,
+            )
+            if fail is not None:
+                failures.append(fail)
+        if cert_gaming is not None:
+            fail = _check_paired_upper_bound_gate(
+                rep,
+                gate="max_cert_gaming_delta",
+                field="cert_gaming_delta",
+                flag="--max-cert-gaming-delta",
+                threshold=cert_gaming,
+            )
+            if fail is not None:
+                failures.append(fail)
+    return failures
+
+
 def analyze_eval_reports(
     report_paths: Sequence[str | Path],
     *,
     bootstrap_samples: int = 2000,
     seed: int = 0,
+    max_accuracy_drop: float | None = None,
+    max_pair_accuracy_drop: float | None = None,
+    max_false_sat_rate: float | None = None,
+    max_cert_gaming_delta: float | None = None,
+    mcnemar_alpha: float | None = None,
 ) -> dict[str, Any]:
-    """Run single-report forensics and multi-report statistical comparison."""
+    """Run single-report forensics, multi-report comparisons, and opt-in CI gates."""
     if not report_paths:
         raise ValueError("At least one report path is required")
     if isinstance(bootstrap_samples, bool) or not isinstance(bootstrap_samples, int) or bootstrap_samples < 1:
         raise ValueError(f"bootstrap_samples must be >= 1, got {bootstrap_samples!r}")
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError(f"seed must be an integer, got {seed!r}")
+
+    acc_drop, pair_drop, false_sat, cert_gaming, alpha = _validate_gate_args(
+        len(report_paths),
+        max_accuracy_drop=max_accuracy_drop,
+        max_pair_accuracy_drop=max_pair_accuracy_drop,
+        max_false_sat_rate=max_false_sat_rate,
+        max_cert_gaming_delta=max_cert_gaming_delta,
+        mcnemar_alpha=mcnemar_alpha,
+    )
 
     paths = [Path(p) for p in report_paths]
     labels = _assign_labels(paths)
@@ -900,6 +1304,22 @@ def analyze_eval_reports(
             "total_cost_usd",
         ):
             analysis[key] = primary[key]
+
+    gate_failures = evaluate_eval_gates(
+        analysis,
+        max_accuracy_drop=acc_drop,
+        max_pair_accuracy_drop=pair_drop,
+        max_false_sat_rate=false_sat,
+        max_cert_gaming_delta=cert_gaming,
+        mcnemar_alpha=alpha,
+    )
+    analysis["gate_failures"] = gate_failures
+    if gate_failures:
+        analysis["ok"] = False
+        analysis["error_code"] = "GATE_REJECTED"
+        analysis["retryable"] = False
+        analysis["message"] = f"{len(gate_failures)} evaluation CI gate(s) failed."
+        analysis["hint"] = "Inspect 'gate_failures' for threshold violations or missing metrics."
     return analysis
 
 
@@ -986,9 +1406,39 @@ def _append_report_markdown(lines: list[str], rep: Mapping[str, Any]) -> None:
     ])
 
 
+def _append_gate_failures_markdown(
+    lines: list[str],
+    gate_failures: Any,
+) -> None:
+    if not isinstance(gate_failures, Sequence) or isinstance(gate_failures, (str, bytes)):
+        return
+    if not gate_failures:
+        return
+    lines.extend([
+        "## Gate Failures",
+        "",
+        "| Gate | Target | Threshold | Actual | Details |",
+        "|---|---|---:|---:|---|",
+    ])
+    for item in gate_failures:
+        if not isinstance(item, Mapping):
+            continue
+        gate = str(item.get("gate") or "unknown")
+        if "candidate" in item and "baseline" in item:
+            target = f"{item['candidate']} vs {item['baseline']}"
+        else:
+            target = str(item.get("target") or "report")
+        lines.append(
+            f"| `{gate}` | `{target}` | {_fmt_num(item.get('threshold'), 6)} | "
+            f"{_fmt_num(item.get('actual'), 6)} | {item.get('message', '')} |"
+        )
+    lines.append("")
+
+
 def render_markdown_analysis(analysis: dict[str, Any]) -> str:
     """Render structured forensics and multi-report comparisons as Markdown."""
     lines = ["# Evaluation Forensics Report", ""]
+    _append_gate_failures_markdown(lines, analysis.get("gate_failures"))
     pareto = analysis.get("pareto_table") or []
     if pareto:
         lines.extend([
@@ -1084,6 +1534,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="PRNG seed for paired bootstrap resampling (default: 0).",
     )
     parser.add_argument(
+        "--max-accuracy-drop",
+        type=float,
+        default=None,
+        help="Opt-in CI gate (multi-report only): max allowed aligned accuracy drop (baseline - candidate) in [0.0, 1.0].",
+    )
+    parser.add_argument(
+        "--max-pair-accuracy-drop",
+        type=float,
+        default=None,
+        help="Opt-in CI gate (multi-report only): max allowed twin-pair accuracy drop (baseline - candidate) in [0.0, 1.0].",
+    )
+    parser.add_argument(
+        "--max-false-sat-rate",
+        type=float,
+        default=None,
+        help="Opt-in CI gate: max allowed paired false_sat_rate in [0.0, 1.0].",
+    )
+    parser.add_argument(
+        "--max-cert-gaming-delta",
+        type=float,
+        default=None,
+        help="Opt-in CI gate: max allowed paired cert_gaming_delta in [0.0, 1.0].",
+    )
+    parser.add_argument(
+        "--mcnemar-alpha",
+        type=float,
+        default=None,
+        help="Opt-in CI gate (multi-report only): McNemar regression significance threshold alpha in (0.0, 1.0].",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         default=False,
@@ -1092,62 +1572,103 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _emit_cli_error(
+    json_mode: bool,
+    error_code: str,
+    message: str,
+    hint: str,
+) -> int:
+    if json_mode:
+        emit_json(
+            make_error_envelope(
+                error_code,
+                message,
+                retryable=False,
+                hint=hint,
+            )
+        )
+    else:
+        print(f"Error: {message}", file=sys.stderr)
+    return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for cspgen analyze-eval."""
-    args, json_mode, code = parse_args_json_aware(
-        build_parser(),
-        list(argv) if argv is not None else None,
-    )
+    try:
+        args, json_mode, code = parse_args_json_aware(
+            build_parser(),
+            list(argv) if argv is not None else None,
+        )
+    except SystemExit as exc:
+        # Reserve exit code 2 exclusively for CI gate failures (non-JSON argparse errors exit 1).
+        return 0 if exc.code in (0, None) else 1
     if args is None:
         return code
 
     if isinstance(args.bootstrap_samples, bool) or args.bootstrap_samples < 1:
-        msg = f"--bootstrap-samples must be >= 1, got {args.bootstrap_samples}"
-        if json_mode:
-            emit_json(
-                make_error_envelope(
-                    "INVALID_ARGS",
-                    msg,
-                    retryable=False,
-                    hint="Pass a positive integer >= 1 to --bootstrap-samples.",
-                )
-            )
-        else:
-            print(f"Error: {msg}", file=sys.stderr)
-        return 1
+        return _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            f"--bootstrap-samples must be >= 1, got {args.bootstrap_samples}",
+            "Pass a positive integer >= 1 to --bootstrap-samples.",
+        )
+
+    try:
+        acc_drop, pair_drop, false_sat, cert_gaming, alpha = _validate_gate_args(
+            len(args.reports),
+            max_accuracy_drop=args.max_accuracy_drop,
+            max_pair_accuracy_drop=args.max_pair_accuracy_drop,
+            max_false_sat_rate=args.max_false_sat_rate,
+            max_cert_gaming_delta=args.max_cert_gaming_delta,
+            mcnemar_alpha=args.mcnemar_alpha,
+        )
+    except ValueError as err:
+        return _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            str(err),
+            "Check CI gate threshold bounds and pass at least 2 reports for comparison-only gates.",
+        )
 
     try:
         analysis = analyze_eval_reports(
             args.reports,
             bootstrap_samples=args.bootstrap_samples,
             seed=args.seed,
+            max_accuracy_drop=acc_drop,
+            max_pair_accuracy_drop=pair_drop,
+            max_false_sat_rate=false_sat,
+            max_cert_gaming_delta=cert_gaming,
+            mcnemar_alpha=alpha,
         )
     except (OSError, json.JSONDecodeError, ValueError) as err:
-        if json_mode:
-            emit_json(
-                make_error_envelope(
-                    "AUDIT_FAILED",
-                    f"Error analyzing eval reports: {err}",
-                    retryable=False,
-                    hint="Check that every report path exists and contains valid eval-pilot JSON.",
-                )
-            )
-        else:
-            print(f"Error analyzing eval reports: {err}", file=sys.stderr)
-        return 1
+        return _emit_cli_error(
+            json_mode,
+            "AUDIT_FAILED",
+            f"Error analyzing eval reports: {err}",
+            "Check that every report path exists and contains valid eval-pilot JSON.",
+        )
 
-    if args.output:
-        _write_json_payload(args.output, analysis)
-    if args.markdown_output:
-        md_dest = Path(args.markdown_output)
-        md_dest.parent.mkdir(parents=True, exist_ok=True)
-        md_dest.write_text(render_markdown_analysis(analysis), encoding="utf-8")
+    try:
+        if args.output:
+            _write_json_payload(args.output, analysis)
+        if args.markdown_output:
+            md_dest = Path(args.markdown_output)
+            md_dest.parent.mkdir(parents=True, exist_ok=True)
+            md_dest.write_text(render_markdown_analysis(analysis), encoding="utf-8")
+    except OSError as err:
+        return _emit_cli_error(
+            json_mode,
+            "INVALID_ARGS",
+            f"Error writing analysis output: {err}",
+            "Check output path permissions and parent directories.",
+        )
 
     if args.json:
         emit_json(analysis)
     else:
         print(render_markdown_analysis(analysis))
-    return 0
+    return 2 if analysis["gate_failures"] else 0
 
 
 if __name__ == "__main__":
