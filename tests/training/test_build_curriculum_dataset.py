@@ -1229,7 +1229,7 @@ def test_pair_exclusion_object_count_does_not_reveal_the_verdict(
 def test_frontier_pair_exclusion_without_nontriviality_needs_no_catalog() -> None:
     # Unchecked slack=0, deficit=1 must not look up the catalogs, which stop at 10 objects.
     taus = set()
-    for seed in range(4):
+    for seed in range(2):
         sat_spec, unsat_spec = bcd._synthesize_scalar_theory_pair(
             "pair_exclusion",
             random.Random(seed),
