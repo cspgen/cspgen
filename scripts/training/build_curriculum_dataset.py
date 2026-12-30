@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import itertools
 import json
 import random
 import tempfile
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +24,7 @@ from generators.pair_exclusion.backward_synthesizer import (
     synthesize_pair as synthesize_pair_exclusion_pair,
 )
 from generators.parallel_workflow_cover.backward_synthesizer import (
-    _feasible_trap_alphas as _feasible_pwc_trap_alphas,
+    _min_trap_nodes as _min_pwc_trap_nodes,
 )
 from generators.parallel_workflow_cover.backward_synthesizer import (
     synthesize_pair as synthesize_parallel_workflow_cover_pair,
@@ -159,11 +157,14 @@ _WEIGHTED_ENTITIES = {"eval_matched": (7, 9), "default": (8, 10), "frontier": (1
 # the cover needs 3 edges into it, so the limit also bounds how small tau can be for a
 # given vertex count: with 46 edges, one cut-off on k / len(vertices) decides 88% of twins.
 _FRONTIER_MAX_EDGES = {"bipartite_vertex_cover": 58, "weighted_exclusion": 41}
-# Planted parallel_workflow_cover traps wider than this are mostly interchangeable
-# parallel tasks: easy to solve, and exponential for DedupIndex's exact isomorphism check.
-_FRONTIER_MAX_TRAP_WIDTH = 8
-_FRONTIER_CAP_DRAWS = 32
-_FRONTIER_RANDOM_DAG_RETRIES = 3000
+# parallel_workflow_cover: fewest tasks, tasks beyond the smallest trap, spread of the
+# task count, and largest worker budget. A wider range of budgets hides the verdict better
+# (a cut-off on the budget alone still scores about 0.69, 0.68 and 0.64) but needs more tasks.
+_PWC_SIZES: dict[str, tuple[int, int, int, int]] = {
+    "eval_matched": (14, 2, 3, 8),
+    "default": (16, 2, 5, 10),
+    "frontier": (22, 3, 6, 12),
+}
 PROMPT_STYLE_SYSTEM_PROMPTS: dict[str, str] = {
     "json_only": DEFAULT_SYSTEM_PROMPT,
     "reasoning_json": (
@@ -172,28 +173,6 @@ PROMPT_STYLE_SYSTEM_PROMPTS: dict[str, str] = {
         "code block with no trailing text after the block."
     ),
 }
-
-
-def _capped_frontier_pair(
-    synthesize: Callable[[int], tuple[dict[str, Any], dict[str, Any]]],
-    measure: Callable[[dict[str, Any]], int],
-    cap: int,
-    seed_val: int,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return the first pair with measure(sat_spec) <= cap, else the smallest one drawn.
-
-    Large user-supplied slack or deficit can put every instance above the cap, so the
-    cap is a preference: it never makes synthesis fail.
-    """
-    seed_rng = random.Random(seed_val)
-    best = synthesize(seed_val)
-    for _ in range(_FRONTIER_CAP_DRAWS - 1):
-        if measure(best[0]) <= cap:
-            break
-        pair = synthesize(seed_rng.randint(0, 2**31 - 1))
-        if measure(pair[0]) < measure(best[0]):
-            best = pair
-    return best
 
 
 def _draw_optimum(rng: random.Random, low: int, high: int, top: int) -> int:
@@ -320,45 +299,6 @@ def _synthesize_frontier_scalar_theory_pair(
             deficit=deficit,
             check_nontriviality=check_nontriviality,
         )
-    if theory_name == "parallel_workflow_cover":
-        if slack <= 2 and deficit <= 2:
-            # Random DAGs: a widest-level count certifies every trap's UNSAT twin, but
-            # only about half of these. At slack 2 roughly 1 sample in 1,000 has the
-            # greedy gap that Gate 4 needs, so a pair takes about 2 s, and traps stay as
-            # the fallback.
-            try:
-                return synthesize_parallel_workflow_cover_pair(
-                    n=rng.randint(24, 28) if slack == 2 else rng.randint(16 + 2 * slack, 24),
-                    max_retries=_FRONTIER_RANDOM_DAG_RETRIES,
-                    seed=seed_val,
-                    slack=slack,
-                    deficit=deficit,
-                    check_nontriviality=check_nontriviality,
-                    varied_ends=True,
-                )
-            except RuntimeError:
-                pass
-        # Trap size grows by 6 nodes per slack unit, so scan without an upper bound:
-        # width max(2 * (slack + 1), deficit + 2) always becomes feasible.
-        min_n = next(
-            cand
-            for cand in itertools.count(9)
-            if _feasible_pwc_trap_alphas(cand, slack, deficit, check_nontriviality)
-        )
-        n = max(16, min_n + 4) + rng.randint(0, 8)
-        return _capped_frontier_pair(
-            lambda seed: synthesize_parallel_workflow_cover_pair(
-                n=n,
-                max_retries=100,
-                seed=seed,
-                slack=slack,
-                deficit=deficit,
-                check_nontriviality=check_nontriviality,
-            ),
-            lambda sat_spec: int(sat_spec["Antichain_size"]),
-            _FRONTIER_MAX_TRAP_WIDTH,
-            seed_val,
-        )
     if theory_name == "pair_exclusion":
         min_tau = max(3, 2 * deficit)
         max_tau = max(
@@ -379,6 +319,39 @@ def _synthesize_frontier_scalar_theory_pair(
             check_nontriviality=True,
         )
     raise ValueError(f"Unknown scalar theory: {theory_name!r}")
+
+
+def _staggered_optima(min_bound: int, max_bound: int, slack: int, deficit: int) -> list[int]:
+    """Return optima whose UNSAT and SAT bounds hide the verdict within [min_bound, max_bound].
+
+    A pair's two bounds lie step = slack + deficit apart. Optima that are whole steps apart
+    make one pair's SAT bound another pair's UNSAT bound, so only the lowest and highest
+    bounds hint at the verdict. max_bound is raised if not even one step fits.
+    """
+    step = slack + deficit
+    steps, offsets = divmod(max(max_bound - min_bound, step), step)
+    return [
+        min_bound + offset + step * i + deficit
+        for offset in range(offsets + 1)
+        for i in range(steps)
+    ]
+
+
+def _parallel_workflow_cover_size(
+    rng: random.Random, slack: int, deficit: int, size_profile: str
+) -> tuple[int, int]:
+    """Draw a task count and, independently of it, a width."""
+    min_tasks, spare_tasks, spread, max_workers = _PWC_SIZES[size_profile]
+    # Gate 4b needs an UNSAT budget of 2. Gate 4a needs a greedy gap of slack + 1, and a
+    # trap of width w reaches at most 2 * (w // 2).
+    min_workers = max(2, 2 * ((slack + 2) // 2) - deficit)
+    max_workers = max(max_workers, min_workers + 2 * (slack + deficit))
+    widths = _staggered_optima(min_workers, max_workers, slack, deficit)
+    trap_tasks = max(
+        _min_pwc_trap_nodes(width, slack + 1, add_bottleneck=False) or 0 for width in widths
+    )
+    n = max(min_tasks, trap_tasks + spare_tasks) + rng.randint(0, spread)
+    return n, rng.choice(widths)
 
 
 def _synthesize_scalar_theory_pair(
@@ -406,6 +379,17 @@ def _synthesize_scalar_theory_pair(
             seed_val=seed_val,
             size_profile=size_profile,
         )
+    if theory_name == "parallel_workflow_cover":
+        n, width = _parallel_workflow_cover_size(rng, slack, deficit, size_profile)
+        return synthesize_parallel_workflow_cover_pair(
+            n=n,
+            target_antichain_size=width,
+            seed=seed_val,
+            slack=slack,
+            deficit=deficit,
+            check_nontriviality=check_nontriviality,
+            randomize_trap_shape=True,
+        )
     if size_profile == "frontier":
         return _synthesize_frontier_scalar_theory_pair(
             theory_name,
@@ -418,65 +402,21 @@ def _synthesize_scalar_theory_pair(
     eval_matched = size_profile == "eval_matched"
     if theory_name == "critical_path_scheduling":
         if eval_matched:
-            target_n = rng.randint(5, 7)
-            critical_path_min = max(3 + deficit, 4)
-            critical_path_max = critical_path_min + 5
+            target_n, max_deadline = rng.randint(5, 7), 14
         else:
-            target_n = rng.randint(6, 9)
-            critical_path_min = max(4 + deficit, 6)
-            critical_path_max = critical_path_min + 6
+            target_n, max_deadline = rng.randint(6, 9), 18
+        # 4 is the longest duration, which Gate 4 requires as the shortest deadline.
+        critical_path = rng.choice(_staggered_optima(4, max_deadline, slack, deficit))
         return synthesize_critical_path_scheduling_pair(
             target_n=target_n,
-            target_critical_path_min=critical_path_min,
-            target_critical_path_max=critical_path_max,
+            target_critical_path_min=critical_path,
+            target_critical_path_max=critical_path,
             duration_range=(1, 4),
             budget=500,
             seed=seed_val,
             slack=slack,
             deficit=deficit,
             check_nontriviality=check_nontriviality,
-        )
-    if theory_name == "parallel_workflow_cover":
-        prefer_general_small = False
-        pwc_max_retries = 100
-        if eval_matched:
-            if slack == 0 and not check_nontriviality:
-                n = rng.randint(5, 8)
-            elif slack == 0 and check_nontriviality:
-                n = rng.randint(6, 9)
-                prefer_general_small = True
-                pwc_max_retries = 150
-            else:
-                min_n = next(
-                    (
-                        cand
-                        for cand in range(6, 28)
-                        if _feasible_pwc_trap_alphas(cand, slack, deficit, check_nontriviality)
-                    ),
-                    8,
-                )
-                n = rng.randint(min_n, min_n + 7)
-        elif slack == 0 and not check_nontriviality:
-            n = rng.randint(7, 13)
-        else:
-            min_n = next(
-                (
-                    cand
-                    for cand in range(9, 28)
-                    if _feasible_pwc_trap_alphas(cand, slack, deficit, check_nontriviality)
-                ),
-                12,
-            )
-            n = rng.randint(min_n, max(min_n + 6, 18))
-        return synthesize_parallel_workflow_cover_pair(
-            n=n,
-            max_retries=pwc_max_retries,
-            target_antichain_size=None,
-            seed=seed_val,
-            slack=slack,
-            deficit=deficit,
-            check_nontriviality=check_nontriviality,
-            prefer_general_small=prefer_general_small,
         )
     if theory_name == "pair_exclusion":
         target_tau = max(2, 2 * deficit) + (rng.randint(0, 1) if deficit == 1 else 0)

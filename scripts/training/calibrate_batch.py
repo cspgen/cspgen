@@ -224,9 +224,6 @@ def _size_rung_differs(name: str, profile: str, settings: Mapping[str, Any]) -> 
         return name != "pair_exclusion" or not (deficit >= 3 or (deficit == 2 and slack >= 2))
     if name in ("pair_exclusion", "binary_clause_logic", "temporal_clause_logic"):
         return False
-    if name == "parallel_workflow_cover":
-        # With slack >= 1, Gate 4 headroom sets the size under both profiles.
-        return settings["slack_range"] == (0, 0)
     return True
 
 
