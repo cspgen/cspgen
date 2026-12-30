@@ -11,15 +11,20 @@
 
 ## 1. `ProseParameters` & Canonical Presets (`prose/prose_params.py`)
 
-`render_deterministic()` accepts only the five canonical `ProseParameters` presets (and raises `NotImplementedError` for `L3_PRESET`, which is reserved for `adapt()`):
+`render_deterministic()` accepts the five canonical `ProseParameters` base presets paired with any layout in `VALID_LAYOUTS` (`"flat"`, `"grouped"`, or `"manifest"`, default `"flat"`), and raises `NotImplementedError` for `L3_PRESET` (which is reserved for `adapt()`):
 
-| Preset | `distribution_level` | `lexical_mask` | `thematic_naming` | `embedding` | Role |
-|---|---|---|---|---|---|
-| `L0_PRESET` | 0 | `"explicit"` | `False` | `"isolated"` | Floor template & L0 baseline |
-| `L0_THEMED_PRESET` | 0 | `"explicit"` | `True` | `"isolated"` | Input draft for `adapt()` at L3 |
-| `L1_PRESET` | 1 | `"explicit"` | `True` | `"naturalised"` | Behavioral-verb template |
-| `L2_PRESET` | 2 | `"masked"` | `True` | `"naturalised"` | Local double-negation template |
-| `L3_PRESET` | 3 | `"masked"` | `True` | `"naturalised"` | `adapt()` target only |
+| Preset | `distribution_level` | `lexical_mask` | `thematic_naming` | `embedding` | Default `layout` | Role |
+|---|---|---|---|---|---|---|
+| `L0_PRESET` | 0 | `"explicit"` | `False` | `"isolated"` | `"flat"` | Floor template & L0 baseline |
+| `L0_THEMED_PRESET` | 0 | `"explicit"` | `True` | `"isolated"` | `"flat"` | Input draft for `adapt()` at L3 |
+| `L1_PRESET` | 1 | `"explicit"` | `True` | `"naturalised"` | `"flat"` | Behavioral-verb template |
+| `L2_PRESET` | 2 | `"masked"` | `True` | `"naturalised"` | `"flat"` | Local double-negation template |
+| `L3_PRESET` | 3 | `"masked"` | `True` | `"naturalised"` | `"flat"` | `adapt()` target only |
+
+Orthogonal `layout` modes (selected via `preset.with_layout(layout)` or `dataclasses.replace(preset, layout=layout)`):
+- `"flat"` (default): one sentence per constraint/attribute; preserves historical rendering byte-for-byte.
+- `"grouped"`: pure continuous prose using contiguous neutral range compression (plus explicit isolated-entity sentences) and partition-blind anchor grouping.
+- `"manifest"`: short natural-language rule header followed by a compact Markdown table (single-newline delimited so `render_macro_dag()` preserves `"\n\n"` phase boundaries).
 
 ---
 

@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from prose.prose_params import ProseParameters, UnsupportedParameterCombinationError
+from prose.renderers._layout import (
+    format_entity_count_phrase,
+    format_list_prose,
+    format_markdown_table,
+    group_directed_edges,
+    group_undirected_edges,
+)
 from prose.renderers._ordering import canonical_seed, crc32_index, crc32_permute
 
 POOLS: dict[str, dict[int, list[str]]] = {
@@ -197,6 +204,398 @@ def _validate_render_spec(spec: dict) -> tuple[list[str], set[str], list]:
     return propositions, prop_set, clauses
 
 
+def _lit_key(var: str, negated: bool) -> str:
+    return f"{var}:{int(negated)}"
+
+
+def _parse_lit_key(key: str) -> tuple[str, bool]:
+    var, neg_flag = key.rsplit(":", 1)
+    return var, neg_flag == "1"
+
+
+def _canonical_grouped_clause_key(clause: dict) -> str:
+    """Return orientation-invariant canonical clause key for grouped/manifest seeding."""
+    ctype = clause["type"]
+    if ctype == "assertion":
+        lit = clause["lit"]
+        return f"assertion:{_lit_key(lit['var'], lit['negated'])}"
+    if ctype == "implication":
+        ante, cons = clause["ante"], clause["cons"]
+        return (
+            f"implication:{_lit_key(ante['var'], ante['negated'])}:"
+            f"{_lit_key(cons['var'], cons['negated'])}"
+        )
+    l0, l1 = clause["literals"]
+    k0 = _lit_key(l0["var"], l0["negated"])
+    k1 = _lit_key(l1["var"], l1["negated"])
+    lo, hi = (k0, k1) if k0 <= k1 else (k1, k0)
+    return f"disjunction:{lo}:{hi}"
+
+
+def _format_literal_compact(
+    var: str,
+    negated: bool,
+    name_map: dict[str, str],
+    level: int,
+) -> str:
+    """Format a literal unambiguously for manifest table cells."""
+    disp = name_map.get(var, var)
+    val = (("true", "false"), ("active", "inactive"), ("holds", "absent"))[level][
+        int(negated)
+    ]
+    return f"{disp}={val}"
+
+
+def _format_polarity_fragment(
+    vars_disp: list[str],
+    negated: bool,
+    level: int,
+) -> str:
+    """Format one or more same-polarity propositions without a leading noun."""
+    if len(vars_disp) == 1:
+        name = vars_disp[0]
+        if level == 0:
+            pred = "is false" if negated else "is true"
+        elif level == 1:
+            pred = "is inactive" if negated else "is active"
+        else:
+            pred = "is absent" if negated else "holds"
+        return f"{name} {pred}"
+    names_prose = format_list_prose(vars_disp)
+    if level == 0:
+        pred = "are false" if negated else "are true"
+    elif level == 1:
+        pred = "are inactive" if negated else "are active"
+    else:
+        pred = "are absent" if negated else "hold"
+    return f"{names_prose} {pred}"
+
+
+def _format_assertion_sentence(
+    vars_disp: list[str],
+    negated: bool,
+    level: int,
+) -> str:
+    """Format a grouped assertion sentence with proper singular/plural agreement."""
+    noun = "Proposition" if len(vars_disp) == 1 else "Propositions"
+    return f"{noun} {_format_polarity_fragment(vars_disp, negated, level)}."
+
+
+def _format_literal_group_prose(
+    lit_keys: list[str],
+    name_map: dict[str, str],
+    level: int,
+) -> str:
+    """Format a list of literals compactly by factoring shared polarity."""
+    pos_disp: list[str] = []
+    neg_disp: list[str] = []
+    for key in lit_keys:
+        var, negated = _parse_lit_key(key)
+        disp = name_map.get(var, var)
+        if negated:
+            neg_disp.append(disp)
+        else:
+            pos_disp.append(disp)
+    parts: list[str] = []
+    if pos_disp:
+        parts.append(_format_polarity_fragment(pos_disp, False, level))
+    if neg_disp:
+        parts.append(_format_polarity_fragment(neg_disp, True, level))
+    return " and ".join(parts)
+
+
+def _render_manifest(
+    *,
+    display_names: list[str],
+    unused_sentence: str,
+    pos_asserts: list[str],
+    neg_asserts: list[str],
+    grouped_imps: list[tuple[str, list[str]]],
+    grouped_disjs: list[tuple[str, list[str]]],
+    grouped_seed: str,
+    level: int,
+    name_map: dict[str, str],
+) -> str:
+    """Render binary_clause_logic in compact 2-column Markdown manifest layout."""
+    tracked_phrase = format_entity_count_phrase(
+        display_names, "tracked proposition", "tracked propositions"
+    )
+    intro = f"{tracked_phrase}."
+    legend = (
+        "Each condition entails all listed requirements "
+        "('always' is unconditional, 'either' requires at least one, "
+        "'unless X' requires X or all listed items)."
+    )
+    line1_parts = [intro, legend]
+    if unused_sentence:
+        line1_parts.append(unused_sentence)
+
+    keyed_rows: list[tuple[str, list[str]]] = []
+    if pos_asserts:
+        ordered_pos = crc32_permute(pos_asserts, f"{grouped_seed}:fixed:pos", str)
+        pos_str = ", ".join(
+            _format_literal_compact(v, False, name_map, level) for v in ordered_pos
+        )
+        keyed_rows.append(("fixed:pos", ["always", pos_str]))
+    if neg_asserts:
+        ordered_neg = crc32_permute(neg_asserts, f"{grouped_seed}:fixed:neg", str)
+        neg_str = ", ".join(
+            _format_literal_compact(v, True, name_map, level) for v in ordered_neg
+        )
+        keyed_rows.append(("fixed:neg", ["always", neg_str]))
+    for ante_key, cons_keys in grouped_imps:
+        cond_str = _format_literal_compact(*_parse_lit_key(ante_key), name_map, level)
+        req_str = ", ".join(
+            _format_literal_compact(*_parse_lit_key(ck), name_map, level)
+            for ck in cons_keys
+        )
+        keyed_rows.append((f"imp:{ante_key}", [cond_str, req_str]))
+    for anchor_key, partner_keys in grouped_disjs:
+        anchor_str = _format_literal_compact(*_parse_lit_key(anchor_key), name_map, level)
+        if len(partner_keys) == 1:
+            partner_str = _format_literal_compact(
+                *_parse_lit_key(partner_keys[0]), name_map, level
+            )
+            keyed_rows.append(
+                (
+                    f"disj:{anchor_key}",
+                    ["either", f"{anchor_str} or {partner_str}"],
+                )
+            )
+        else:
+            req_str = ", ".join(
+                _format_literal_compact(*_parse_lit_key(pk), name_map, level)
+                for pk in partner_keys
+            )
+            keyed_rows.append((f"disj:{anchor_key}", [f"unless {anchor_str}", req_str]))
+
+    ordered_rows = crc32_permute(
+        keyed_rows,
+        f"{grouped_seed}:rows",
+        lambda item: item[0],
+    )
+    table = format_markdown_table(
+        ["Condition", "Requirement"],
+        [row for _, row in ordered_rows],
+    )
+    return f"{' '.join(line1_parts)}\n{table}"
+
+
+def _format_grouped_implication(
+    ante_key: str,
+    cons_keys: list[str],
+    name_map: dict[str, str],
+    level: int,
+) -> str:
+    ante_var, ante_neg = _parse_lit_key(ante_key)
+    ante_phrase = _format_literal(ante_var, ante_neg, name_map, level)
+    cons_text = _format_literal_group_prose(cons_keys, name_map, level)
+    if level == 0:
+        return f"If {ante_phrase}, {cons_text}."
+    if level == 1:
+        return f"When {ante_phrase}, {cons_text}."
+    if len(cons_keys) == 1:
+        cons_var, cons_neg = _parse_lit_key(cons_keys[0])
+        opp_cons = _format_literal(cons_var, not cons_neg, name_map, level)
+        return f"It is never true that {ante_phrase} while {opp_cons}."
+    return f"When {ante_phrase}, valid states require that {cons_text}."
+
+
+def _format_grouped_disjunction(
+    anchor_key: str,
+    partner_keys: list[str],
+    name_map: dict[str, str],
+    level: int,
+) -> str:
+    a_var, a_neg = _parse_lit_key(anchor_key)
+    a_phrase = _format_literal(a_var, a_neg, name_map, level)
+    if len(partner_keys) == 1:
+        b_var, b_neg = _parse_lit_key(partner_keys[0])
+        b_phrase = _format_literal(b_var, b_neg, name_map, level)
+        if level == 0:
+            return f"Either {a_phrase} or {b_phrase}."
+        if level == 1:
+            return f"Valid states ensure {a_phrase} or {b_phrase}."
+        opp_a = _format_literal(a_var, not a_neg, name_map, level)
+        opp_b = _format_literal(b_var, not b_neg, name_map, level)
+        return f"It is never true that {opp_a} and {opp_b}."
+    partner_text = _format_literal_group_prose(partner_keys, name_map, level)
+    if level == 0:
+        return f"Unless {a_phrase}, {partner_text}."
+    if level == 1:
+        return f"Unless {a_phrase}, valid states ensure {partner_text}."
+    opp_a = _format_literal(a_var, not a_neg, name_map, level)
+    return f"If {opp_a}, {partner_text}."
+
+
+def _render_grouped(
+    *,
+    display_names: list[str],
+    count_phrase: str,
+    unused_sentence: str,
+    pos_asserts: list[str],
+    neg_asserts: list[str],
+    grouped_imps: list[tuple[str, list[str]]],
+    grouped_disjs: list[tuple[str, list[str]]],
+    grouped_seed: str,
+    level: int,
+    name_map: dict[str, str],
+) -> str:
+    """Render binary_clause_logic in compact pure-prose grouped layout."""
+    if len(display_names) == 1:
+        suffix = (
+            "which is true or false",
+            "which is active or inactive",
+            "which either holds or is absent",
+        )[level]
+        intro = f"There is {count_phrase}, {suffix}."
+    else:
+        suffix = (
+            "each true or false",
+            "each active or inactive",
+            "each either holding or absent",
+        )[level]
+        intro = f"There are {count_phrase}, {suffix}."
+
+    keyed_groups: list[tuple[str, str]] = []
+    if pos_asserts:
+        ordered_pos = crc32_permute(pos_asserts, f"{grouped_seed}:assert:pos", str)
+        pos_disp = [name_map.get(v, v) for v in ordered_pos]
+        keyed_groups.append(
+            ("assert:pos", _format_assertion_sentence(pos_disp, False, level))
+        )
+    if neg_asserts:
+        ordered_neg = crc32_permute(neg_asserts, f"{grouped_seed}:assert:neg", str)
+        neg_disp = [name_map.get(v, v) for v in ordered_neg]
+        keyed_groups.append(
+            ("assert:neg", _format_assertion_sentence(neg_disp, True, level))
+        )
+    for ante_key, cons_keys in grouped_imps:
+        keyed_groups.append(
+            (
+                f"imp:{ante_key}",
+                _format_grouped_implication(ante_key, cons_keys, name_map, level),
+            )
+        )
+    for anchor_key, partner_keys in grouped_disjs:
+        keyed_groups.append(
+            (
+                f"disj:{anchor_key}",
+                _format_grouped_disjunction(anchor_key, partner_keys, name_map, level),
+            )
+        )
+
+    ordered_groups = crc32_permute(
+        keyed_groups,
+        f"{grouped_seed}:groups",
+        lambda item: item[0],
+    )
+    sentences = [intro]
+    if unused_sentence:
+        sentences.append(unused_sentence)
+    sentences.extend(sent for _, sent in ordered_groups)
+    return " ".join(sentences)
+
+
+def _render_grouped_or_manifest(
+    propositions: list[str],
+    clauses: list[dict],
+    params: ProseParameters,
+    name_map: dict[str, str],
+) -> str:
+    """Render binary_clause_logic in partition-blind 'grouped' or 'manifest' layout."""
+    level = params.distribution_level
+    grouped_seed = canonical_seed(
+        "binary_clause_logic",
+        [
+            *[f"p:{prop}" for prop in propositions],
+            *[f"c:{_canonical_grouped_clause_key(c)}" for c in clauses],
+        ],
+    )
+
+    used_props: set[str] = set()
+    pos_asserts: list[str] = []
+    neg_asserts: list[str] = []
+    imp_edges: list[tuple[str, str]] = []
+    disj_edges: list[tuple[str, str]] = []
+
+    for clause in clauses:
+        ctype = clause["type"]
+        if ctype == "assertion":
+            lit = clause["lit"]
+            var, negated = lit["var"], lit["negated"]
+            used_props.add(var)
+            if negated:
+                neg_asserts.append(var)
+            else:
+                pos_asserts.append(var)
+        elif ctype == "implication":
+            ante, cons = clause["ante"], clause["cons"]
+            used_props.add(ante["var"])
+            used_props.add(cons["var"])
+            imp_edges.append(
+                (
+                    _lit_key(ante["var"], ante["negated"]),
+                    _lit_key(cons["var"], cons["negated"]),
+                )
+            )
+        else:
+            l0, l1 = clause["literals"]
+            used_props.add(l0["var"])
+            used_props.add(l1["var"])
+            disj_edges.append(
+                (
+                    _lit_key(l0["var"], l0["negated"]),
+                    _lit_key(l1["var"], l1["negated"]),
+                )
+            )
+
+    display_names = [name_map.get(prop, prop) for prop in propositions]
+    count_phrase = format_entity_count_phrase(display_names, "proposition", "propositions")
+
+    unused_raw = [p for p in propositions if p not in used_props]
+    unused_ordered = crc32_permute(unused_raw, f"{grouped_seed}:unused", str)
+    unused_disp = [name_map.get(p, p) for p in unused_ordered]
+    unused_sentence = ""
+    if len(unused_disp) == 1:
+        unused_sentence = (
+            f"Proposition {unused_disp[0]} has no direct rules and may take either value."
+        )
+    elif unused_disp:
+        unused_sentence = (
+            f"Propositions {format_list_prose(unused_disp)} have no direct rules "
+            f"and may take either value."
+        )
+
+    grouped_imps = group_directed_edges(imp_edges, f"{grouped_seed}:imp")
+    grouped_disjs = group_undirected_edges(disj_edges, f"{grouped_seed}:disj")
+
+    if params.layout == "manifest":
+        return _render_manifest(
+            display_names=display_names,
+            unused_sentence=unused_sentence,
+            pos_asserts=pos_asserts,
+            neg_asserts=neg_asserts,
+            grouped_imps=grouped_imps,
+            grouped_disjs=grouped_disjs,
+            grouped_seed=grouped_seed,
+            level=level,
+            name_map=name_map,
+        )
+    return _render_grouped(
+        display_names=display_names,
+        count_phrase=count_phrase,
+        unused_sentence=unused_sentence,
+        pos_asserts=pos_asserts,
+        neg_asserts=neg_asserts,
+        grouped_imps=grouped_imps,
+        grouped_disjs=grouped_disjs,
+        grouped_seed=grouped_seed,
+        level=level,
+        name_map=name_map,
+    )
+
+
 def render(
     spec: dict,
     params: ProseParameters,
@@ -215,6 +614,8 @@ def render(
     keyed_clauses = [
         (clause, _validate_and_key_clause(clause, prop_set)) for clause in clauses
     ]
+    if params.layout != "flat":
+        return _render_grouped_or_manifest(propositions, clauses, params, name_map)
     seed = canonical_seed(
         "binary_clause_logic",
         [

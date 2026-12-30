@@ -569,7 +569,10 @@ def render_macro_dag(
         else:
             phase_intro = f"In phase {phase_index[uid]} (unit {uid}), the following rules apply."
         parts.append(phase_intro)
-        parts.append(unit_prose)
-        paragraphs.append(" ".join(parts))
+        if params.layout != "flat" and "\n" in unit_prose:
+            paragraphs.append(f"{' '.join(parts)}\n{unit_prose}")
+        else:
+            parts.append(unit_prose)
+            paragraphs.append(" ".join(parts))
 
     return "\n\n".join(paragraphs)

@@ -18,6 +18,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from prose.prose_params import VALID_LAYOUTS, UnsupportedParameterCombinationError
+
 
 @dataclass
 class CheckResult:
@@ -27,13 +29,21 @@ class CheckResult:
     correction: str
 
 
-_CHEAT_FORMAT_PATTERNS = [
+_STRUCTURED_LAYOUT_PATTERNS = [
     r"\|.*?\|.*?\|",            # markdown table row (>=3 pipes)
     r"^\s*[-*\u2022]\s+\S[^:]*:",    # bullet-label: definition list or character roster
+]
+
+_ALWAYS_CHEAT_PATTERNS = [
     r"\b(name\s*:|alias\s*:)",  # explicit key-value name assignment
     r"^\s*\*{2}[^*]+\*{2}\s*:", # bold character lead-in header (e.g. **The Wolf:**)
     # serialised character roster: "Name, the X; Name, the Y;" x 2+
     r"(?:[A-Z][a-z]+, the [^;]{1,40};\s*){2,}",
+]
+
+_CHEAT_FORMAT_PATTERNS = [
+    *_STRUCTURED_LAYOUT_PATTERNS,
+    *_ALWAYS_CHEAT_PATTERNS,
 ]
 
 _META_FRAMING_PATTERNS = [
@@ -64,34 +74,61 @@ _RESOURCE_DRIFT_PATTERN = (
 def check(
     prose: str,
     constraint_leak_patterns: Sequence[tuple[str, str]] = (),
+    *,
+    layout: str = "flat",
 ) -> list[CheckResult]:
     """
     Run deterministic prose checks on a wrapper output before passing to the extractor.
 
     constraint_leak_patterns: theory-contributed (pattern, label) pairs for the constraint_leak
     check. Pass theory.constraint_leak_patterns() here. Default empty - check does not fire.
+    layout: prose layout ('flat', 'grouped', or 'manifest'). When layout=='manifest',
+    structured Markdown tables and bullet lists are permitted while all other checks remain active.
 
     Returns a list of CheckResult. Each CRITICAL result means the prose violates a
     structural rule that the extractor will either fail on or silently misread.
     Callers should short-circuit the extract step on any CRITICAL finding and feed
     result.correction back as a correction_hint for the next wrap attempt.
     """
+    if not isinstance(layout, str) or layout not in VALID_LAYOUTS:
+        raise UnsupportedParameterCombinationError(
+            f"Unsupported prose layout: {layout!r}. "
+            f"Supported layouts: {sorted(VALID_LAYOUTS)}."
+        )
+
     results = []
 
     # structured-format gate - applies to all theories
+    active_cheat_patterns = (
+        _ALWAYS_CHEAT_PATTERNS if layout == "manifest" else _CHEAT_FORMAT_PATTERNS
+    )
     matched_format = [
-        p for p in _CHEAT_FORMAT_PATTERNS
+        p for p in active_cheat_patterns
         if re.search(p, prose, re.MULTILINE | re.IGNORECASE)
     ]
     if matched_format:
+        if layout == "manifest":
+            cheat_message = (
+                "prose contains an explicit character mapping, bold lead-in header, "
+                "or serialised character roster"
+            )
+            cheat_correction = (
+                "Do not use explicit name/alias assignments, bold lead-in headers, "
+                "or serialised character rosters."
+            )
+        else:
+            cheat_message = (
+                "prose contains a table, bullet roster, or explicit character mapping"
+            )
+            cheat_correction = (
+                "Do not use tables, bullet lists, or explicit name-assignment lines. "
+                "Introduce every character inside continuous prose paragraphs only."
+            )
         results.append(CheckResult(
             rule_id="cheat_format",
             severity="CRITICAL",
-            message="prose contains a table, bullet roster, or explicit character mapping",
-            correction=(
-                "Do not use tables, bullet lists, or explicit name-assignment lines. "
-                "Introduce every character inside continuous prose paragraphs only."
-            ),
+            message=cheat_message,
+            correction=cheat_correction,
         ))
 
     # constraint-language leak gate - only fires when the theory contributes patterns

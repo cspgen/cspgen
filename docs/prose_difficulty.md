@@ -130,7 +130,7 @@ Without round-trip certification, benchmark results cannot distinguish genuine c
 ## Level 4+ Conceptual Design Goal: Parameter Flag Interface
 
 > [!IMPORTANT]
-> **Planned design target - not implemented.** Live `prose/prose_params.py` currently exposes only `ProseParameters(distribution_level, lexical_mask, thematic_naming, embedding)`, `UnsupportedParameterCombinationError`, and the five canonical presets (`L0_PRESET`, `L0_THEMED_PRESET`, `L1_PRESET`, `L2_PRESET`, `L3_PRESET`). Neither the YAML flag schema below nor a `CapabilityError` class exists in live code today.
+> **Planned design target - not implemented.** Live `prose/prose_params.py` currently exposes `ProseParameters(distribution_level, lexical_mask, thematic_naming, embedding, layout="flat")`, `VALID_LAYOUTS` (`"flat"`, `"grouped"`, `"manifest"`), `UnsupportedParameterCombinationError`, and the five canonical presets (`L0_PRESET`, `L0_THEMED_PRESET`, `L1_PRESET`, `L2_PRESET`, `L3_PRESET`). Neither the YAML flag schema below nor a `CapabilityError` class exists in live code today.
 
 Once `L4`+ tooling is built, benchmark suites should not collapse results into a single scalar score (such as *"model fails at Level 5"*). Levels `L4`-`L7` evaluate distinct cognitive faculties:
 
