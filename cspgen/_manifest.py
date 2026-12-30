@@ -981,7 +981,8 @@ STAGES: list[dict[str, Any]] = [
         "description": (
             "Recommend next build-training-batch configs from an eval-pilot report, moving each "
             "theory or motif toward the 30%-70% pass-rate band. Uses problem-side knobs only "
-            "(size profile, slack/deficit tightness, bridge mode) and never changes prose levels."
+            "(size profile for theories, plus slack/deficit for critical_path_scheduling; bridge "
+            "mode for motifs) and never changes prose levels."
         ),
         "reads": "One eval-pilot JSON report; optionally a build-training-batch manifest.json (--build-manifest).",
         "writes": "Optional JSON result (--output); stdout (--json or a text summary with runnable commands).",
@@ -1083,8 +1084,10 @@ STAGES: list[dict[str, Any]] = [
         "notes": [
             "build-training-batch settings are global per run, so slices needing the same settings share one entry in 'batches'. Each 'config' is a build-training-batch input object and 'argv' is the equivalent command.",
             "Trials that failed with receiver_error, missing_response or invalid_response_entry are excluded from pass rates. Reports without 'trials' and --oracle reports are refused.",
+            "Apply one recommendation per re-evaluated checkpoint: eval-pilot --canonical-suite scores a fixed held-out set, so reapplying the same report only climbs the ladder further. Every result carries this warning.",
+            "A slice whose failures are mostly truncated or unparseable is held with a note instead of being eased. MacroDAG trials labelled 'other' or 'unknown' are skipped with a warning.",
             "Prose levels and prompt style are carried through unchanged; collapsed slices may carry an advisory diagnostic note instead.",
-            "Exit codes: 0 on success, 1 on an unusable report or invalid settings.",
+            "Exit codes: 0 on success, 1 on an unusable report, invalid settings, or an --output that is empty or names an input file.",
         ],
         "examples": [
             "python3 -m cspgen calibrate-batch /tmp/eval_l2_latent.json --json",

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -18,7 +20,6 @@ from cspgen._manifest import STAGES
 from scripts.eval import run_receiver_pilot as pilot
 from scripts.training import build_curriculum_dataset as builder
 from scripts.training import calibrate_batch as cal
-from scripts.training._macro_dag_training_adapters import prepare_training_skeleton
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BUILDER_SCHEMA: dict[str, Any] = next(
@@ -129,6 +130,12 @@ def _assert_batches_valid(result: dict[str, Any]) -> None:
             assert (",".join(map(str, got)) if isinstance(got, tuple) else got) == val
 
 
+def _only(report: dict[str, Any], current: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Calibrate a one-slice report and return its slice record."""
+    (record,) = cal.calibrate_batch(report, current)["slices"]
+    return record
+
+
 # ---------------------------------------------------------------------------
 # Bands and ladder moves
 # ---------------------------------------------------------------------------
@@ -141,12 +148,9 @@ def _assert_batches_valid(result: dict[str, Any]) -> None:
         (9, 100, "collapsed"),
         (10, 100, "below_band"),
         (29, 100, "below_band"),
-        (30, 100, "in_band"),
         (3, 10, "in_band"),
         (7, 10, "in_band"),
-        (70, 100, "in_band"),
         (71, 100, "above_band"),
-        (90, 100, "above_band"),
         (9, 10, "above_band"),
         (91, 100, "saturated"),
         (100, 100, "saturated"),
@@ -158,43 +162,66 @@ def test_band_boundaries(passed: int, total: int, band: str) -> None:
     assert cal.classify_band(passed, total, 10) == band
 
 
-def test_saturated_in_band_and_collapsed_theories() -> None:
-    result = cal.calibrate_batch(
-        _report(
-            _trials("critical_path_scheduling", 20, 20),
-            _trials("weighted_exclusion", 10, 20),
-            _trials("bipartite_vertex_cover", 0, 20),
-        )
-    )
-    assert _changes(_slice(result, "critical_path_scheduling")) == {
-        "size_profile": "default",
-        "slack_range": [0, 1],
-    }
-    held = _slice(result, "weighted_exclusion")
-    assert (held["band"], held["action"], held["changes"]) == ("in_band", "hold", [])
-    assert _config(result, "weighted_exclusion")["size_profile"] == "eval_matched"
-    eased = _slice(result, "bipartite_vertex_cover")
-    assert eased["action"] == "ease"
-    # Already at the smallest size, so both rungs come from slack.
-    assert _changes(eased) == {"slack_range": [2, 2]}
-    assert len(result["batches"]) == 3
+_LATENT = {"bridge_modes": ["latent"]}
+_EXPLICIT = {"bridge_modes": ["explicit"]}
+
+
+@pytest.mark.parametrize(
+    ("name", "passed", "current", "changes"),
+    [
+        ("critical_path_scheduling", 20, {}, {"size_profile": "default", "slack_range": [0, 1]}),
+        ("critical_path_scheduling", 16, {}, {"size_profile": "default"}),
+        ("critical_path_scheduling", 10, {}, {}),
+        # Easing raises the tight end of a range; it does not slide the whole range up.
+        ("critical_path_scheduling", 4, {}, {"slack_range": [1, 2]}),
+        ("critical_path_scheduling", 0, {}, {"slack_range": [1, 2], "deficit_range": [2, 2]}),
+        ("critical_path_scheduling", 4, {"slack_range": [1, 1]}, {"slack_range": [2, 2]}),
+        (
+            "critical_path_scheduling",
+            16,
+            {"size_profile": "frontier", "slack_range": [2, 2]},
+            {"slack_range": [1, 1]},
+        ),
+        # Easing stops at the builder's default upper bounds.
+        ("critical_path_scheduling", 0, {"slack_range": [2, 2], "deficit_range": [2, 2]}, {}),
+        ("step_precedence", 20, {}, {"size_profile": "frontier"}),
+        ("step_precedence", 0, {"size_profile": "frontier"}, {"size_profile": "eval_matched"}),
+        ("diamond", 16, _EXPLICIT, {"bridge_modes": ["explicit", "latent"]}),
+        ("diamond", 20, _EXPLICIT, {"bridge_modes": ["latent"]}),
+        ("diamond", 4, _LATENT, {"bridge_modes": ["explicit", "latent"]}),
+        ("diamond", 0, _LATENT, {"bridge_modes": ["explicit"]}),
+        # One pair renders a single bridge mode, so the mixed rung is skipped.
+        ("diamond", 16, {**_EXPLICIT, "pairs_per_motif": 1}, {"bridge_modes": ["latent"]}),
+    ],
+)
+def test_ladder_moves(
+    name: str, passed: int, current: dict[str, Any], changes: dict[str, Any]
+) -> None:
+    result = cal.calibrate_batch(_report(_trials(name, passed, 20)), current)
+    assert _changes(result["slices"][0]) == changes
     _assert_batches_valid(result)
 
 
-@pytest.mark.parametrize("name", [*builder.ALL_SINGLE_THEORIES, *builder.MACRO_DAG_MOTIFS])
-@pytest.mark.parametrize("profile", cal.SIZE_PROFILE_LADDER)
-def test_extreme_bands_move_at_least_as_far(name: str, profile: str) -> None:
-    current = {"size_profile": profile, "bridge_modes": ["explicit"]}
-
-    def applied(passed: int) -> int:
-        result = cal.calibrate_batch(_report(_trials(name, passed, 20)), current)
-        return _slice(result, name)["rungs_applied"]
-
-    assert applied(0) >= applied(4)
-    assert applied(20) >= applied(16)
-    above = cal.climb_ladder("single_theory", "critical_path_scheduling", cal.default_settings(), 1, 1)
-    top = cal.climb_ladder("single_theory", "critical_path_scheduling", cal.default_settings(), 1, 2)
-    assert (above[1], top[1]) == (1, 2)
+def test_only_critical_path_moves_bounds_and_prose_never_moves() -> None:
+    for name in (*builder.ALL_SINGLE_THEORIES, *builder.MACRO_DAG_MOTIFS):
+        if name in builder.MACRO_DAG_MOTIFS:
+            allowed = {"bridge_modes"}
+        elif name == "critical_path_scheduling":
+            allowed = {"size_profile", "slack_range", "deficit_range"}
+        else:
+            allowed = {"size_profile"}
+        for passed in (0, 4, 10, 16, 20):
+            for profile in cal.SIZE_PROFILE_LADDER:
+                current = {
+                    "size_profile": profile,
+                    "levels": [2, 0],
+                    "prompt_style": "reasoning_json",
+                }
+                result = cal.calibrate_batch(_report(_trials(name, passed, 20, level=1)), current)
+                assert set(_changes(result["slices"][0])) <= allowed, name
+                (batch,) = result["batches"]
+                assert batch["config"]["levels"] == "2,0"
+                assert batch["config"]["prompt_style"] == "reasoning_json"
 
 
 def test_mixed_theories_and_motifs_share_only_equal_settings() -> None:
@@ -208,41 +235,36 @@ def test_mixed_theories_and_motifs_share_only_equal_settings() -> None:
         )
     )
     held = _config(result, "hourglass")
-    assert held["theories"] == "weighted_exclusion"
-    assert held["motifs"] == "hourglass"
+    assert (held["theories"], held["motifs"]) == ("weighted_exclusion", "hourglass")
     assert (held["pairs_per_theory"], held["pairs_per_motif"]) == (2, 2)
+    assert held["size_profile"] == "eval_matched"
     assert _config(result, "diamond")["bridge_modes"] == "explicit"
     assert _config(result, "diamond")["pairs_per_theory"] == 0
     assert _config(result, "skip")["bridge_modes"] == "latent"
     assert _config(result, "step_precedence")["pairs_per_motif"] == 0
+    assert len(result["batches"]) == 4
     _assert_batches_valid(result)
 
 
-@pytest.mark.parametrize("theory", builder.STRUCTURAL_THEORIES)
-def test_structural_theories_never_move_slack_or_deficit(theory: str) -> None:
-    for passed in (0, 4, 16, 20):
-        for profile in cal.SIZE_PROFILE_LADDER:
-            result = cal.calibrate_batch(
-                _report(_trials(theory, passed, 20)), {"size_profile": profile}
-            )
-            assert set(_changes(_slice(result, theory))) <= {"size_profile"}
-
-
 @pytest.mark.parametrize(
-    "theory", ["binary_clause_logic", "temporal_clause_logic", "pair_exclusion"]
+    "theory",
+    [
+        "binary_clause_logic",
+        "temporal_clause_logic",
+        "pair_exclusion",
+        "parallel_workflow_cover",
+    ],
 )
-def test_theories_with_equal_small_profiles_skip_the_no_op_rung(theory: str) -> None:
-    report = _report(_trials(theory, 16, 20))
-    record = _slice(cal.calibrate_batch(report), theory)
-    assert _changes(record) == {"size_profile": "frontier"}
-    assert record["ladder_exhausted"] is False
-
+def test_equal_small_profiles_skip_the_no_op_rung(theory: str) -> None:
+    record = _only(_report(_trials(theory, 16, 20)))
+    assert (_changes(record), record["ladder_exhausted"]) == ({"size_profile": "frontier"}, False)
+    record = _only(_report(_trials(theory, 20, 20)))
+    assert (record["action"], record["rungs_requested"], record["rungs_applied"]) == ("harden", 2, 1)
+    assert record["ladder_exhausted"] is True
     # default -> eval_matched would change nothing, so easing is exhausted instead.
-    eased = cal.calibrate_batch(_report(_trials(theory, 0, 20)), {"size_profile": "default"})
-    record = _slice(eased, theory)
+    record = _only(_report(_trials(theory, 0, 20)), {"size_profile": "default"})
     assert (record["action"], record["changes"], record["rungs_applied"]) == ("exhausted", [], 0)
     assert "exhausted at its easiest end" in record["notes"][0]
-    assert _config(eased, theory)["size_profile"] == "default"
 
 
 def test_ladder_top_is_reported_as_exhausted() -> None:
@@ -251,6 +273,7 @@ def test_ladder_top_is_reported_as_exhausted() -> None:
             _trials("step_precedence", 20, 20),
             _trials("critical_path_scheduling", 20, 20),
             _trials("fan_out", 20, 20),
+            bridge_mode="latent",
         ),
         {
             "size_profile": "frontier",
@@ -263,187 +286,145 @@ def test_ladder_top_is_reported_as_exhausted() -> None:
         assert (record["action"], record["changes"]) == ("exhausted", [])
         assert record["ladder_exhausted"] is True
         assert "exhausted at its hardest end" in record["notes"][0]
-    _assert_batches_valid(result)
 
 
-def test_partial_exhaustion_is_reported() -> None:
-    record = _slice(
-        cal.calibrate_batch(_report(_trials("binary_clause_logic", 20, 20))), "binary_clause_logic"
-    )
-    assert (record["action"], record["rungs_requested"], record["rungs_applied"]) == ("harden", 2, 1)
-    assert record["ladder_exhausted"] is True
-
-
-@pytest.mark.parametrize("name", [*builder.ALL_SINGLE_THEORIES, *builder.MACRO_DAG_MOTIFS])
-@pytest.mark.parametrize("passed", [0, 4, 10, 16, 20])
-def test_prose_levels_and_prompt_style_never_change(name: str, passed: int) -> None:
-    for levels in ([0, 1, 2], [2], [0]):
-        current = {"levels": levels, "prompt_style": "reasoning_json"}
-        result = cal.calibrate_batch(_report(_trials(name, passed, 20, level=2)), current)
-        assert result["current_settings"]["levels"] == levels
-        for batch in result["batches"]:
-            assert batch["config"]["levels"] == ",".join(map(str, levels))
-            assert batch["config"]["prompt_style"] == "reasoning_json"
-        changed = {chg["knob"] for rec in result["slices"] for chg in rec["changes"]}
-        assert not changed & {"levels", "prompt_style"}
+def test_unmeasured_bridge_mode_is_not_called_exhausted() -> None:
+    # Measured explicit, already building latent: nothing is known about latent.
+    record = _only(_report(_trials("diamond", 20, 20)), _LATENT)
+    assert (record["action"], record["ladder_exhausted"]) == ("hold", False)
+    assert "latent, which this report did not measure" in record["notes"][0]
+    # The same holds when the last rung leads into the unmeasured mode.
+    record = _only(_report(_trials("diamond", 20, 20)))
+    assert (record["action"], _changes(record)) == ("harden", _LATENT)
+    assert (record["ladder_exhausted"], record["rungs_applied"]) == (False, 1)
+    assert "did not measure" in record["notes"][0]
 
 
 def test_prose_level_diagnostic_is_advisory_only() -> None:
     def notes(*groups: list[pilot.TrialRecord]) -> str:
-        return " ".join(cal.calibrate_batch(_report(*groups))["slices"][0]["notes"])
+        return " ".join(_only(_report(*groups))["notes"])
 
     exhausted = notes(_trials("step_precedence", 0, 20, level=2))
     assert "Rerun eval-pilot at the single level 0" in exhausted
+    assert "Diagnostic" not in notes(_trials("step_precedence", 0, 20, level=0))
     mixed = notes(
         _trials("critical_path_scheduling", 0, 10, level=1),
         _trials("critical_path_scheduling", 0, 10, level=2),
     )
     assert "prose level(s) 1,2" in mixed
-    assert "already used prose level 0" in notes(_trials("step_precedence", 0, 20, level=0))
-    # Eased within the ladder at a single level: no diagnostic needed.
     assert notes(_trials("critical_path_scheduling", 0, 20, level=2)) == ""
 
 
 # ---------------------------------------------------------------------------
-# Ladder assumptions checked against the live builder
+# Ladder assumptions measured on instances from the live builder
 # ---------------------------------------------------------------------------
 
-_SIZE_KEYS = {
-    "bipartite_vertex_cover": "target_tau",
-    "critical_path_scheduling": "target_n",
-    "parallel_workflow_cover": "n",
-    "weighted_exclusion": "target_cut_weight",
-    "pair_exclusion": "n_objects",
-    "step_precedence": "target_n",
-    "binary_clause_logic": "n",
-    "temporal_clause_logic": "n",
-}
+_NODE_KEYS = ("vertices", "entities", "propositions")
 
 
-@pytest.fixture
-def sampled_size(monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str, int, int], float]:
-    """Return a probe for the mean size parameter the builder requests from a synthesizer."""
-    seen: list[float] = []
-
-    def probe(theory: str, profile: str, slack: int, deficit: int) -> float:
-        def record(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-            seen.append(float(kwargs[_SIZE_KEYS[theory]]))
-            return {}, {}
-
-        monkeypatch.setattr(builder, f"synthesize_{theory}_pair", record)
-        seen.clear()
-        rng = builder.random.Random(0)
-        for _ in range(600):
+def _mean_nodes(
+    theory: str,
+    profile: str,
+    slack: tuple[int, int] = (0, 2),
+    deficit: tuple[int, int] = (1, 2),
+    draws: int = 200,
+) -> float:
+    """Synthesize real twin pairs as the builder does and return their mean node count."""
+    rng = builder.random.Random(5)
+    sizes: list[int] = []
+    for _ in range(draws):
+        try:
             if theory in builder.SCALAR_THEORIES:
-                builder._synthesize_scalar_theory_pair(
-                    theory, rng, slack, deficit, check_nontriviality=True, size_profile=profile
+                pair = builder._synthesize_scalar_theory_pair(
+                    theory,
+                    rng,
+                    rng.randint(*slack),
+                    rng.randint(*deficit),
+                    check_nontriviality=True,
+                    size_profile=profile,
                 )
             else:
-                builder._synthesize_structural_theory_pair(theory, rng, size_profile=profile)
-        return mean(seen)
-
-    return probe
-
-
-@pytest.mark.parametrize("theory", builder.ALL_SINGLE_THEORIES)
-@pytest.mark.parametrize(("slack", "deficit"), [(0, 1), (1, 1), (2, 1), (0, 2), (1, 2)])
-def test_size_rungs_match_builder_sampling(
-    theory: str,
-    slack: int,
-    deficit: int,
-    sampled_size: Callable[[str, str, int, int], float],
-) -> None:
-    small = sampled_size(theory, "eval_matched", slack, deficit)
-    large = sampled_size(theory, "default", slack, deficit)
-    settings = cal.resolve_settings(
-        {"slack_range": [slack, slack], "deficit_range": [deficit, deficit]}
-    )
-    is_rung = cal._size_rung_differs(theory, "eval_matched", "default", settings)
-    assert is_rung == (large > small * 1.05), (small, large)
-
-
-@pytest.mark.parametrize("theory", builder.SCALAR_THEORIES)
-def test_range_knobs_do_not_shrink_the_instance(
-    theory: str, sampled_size: Callable[[str, str, int, int], float]
-) -> None:
-    base = sampled_size(theory, "eval_matched", 1, 2)
-    keeps_size = {
-        "slack_range": sampled_size(theory, "eval_matched", 0, 2) > base * 0.95,
-        "deficit_range": sampled_size(theory, "eval_matched", 1, 1) > base * 0.95,
-    }
-    for knob in cal._THEORY_RANGE_KNOBS.get(theory, ()):
-        assert keeps_size[knob], (theory, knob)
-    if theory in ("pair_exclusion", "parallel_workflow_cover"):
-        assert not keeps_size["slack_range"]
-
-
-def test_motif_deficit_caps_match_training_adapters() -> None:
-    probes = [(1, 1), (1, 2), (2, 2), (1, 4), (3, 3)]
-    for motif, caps in cal._MOTIF_DEFICIT_CAPS.items():
-        skeletons = builder._MOTIF_SKELETONS[motif]
-        assert len(caps) == len(skeletons)
-        for idx, rel in enumerate(skeletons):
-            path = _REPO_ROOT / rel
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if caps[idx] != 1:
-                assert "t22a" in rel
-            for value in probes:
-                _, _, live = prepare_training_skeleton(
-                    path, raw, sub_seed=0, slack_range=(0, 2), deficit_range=value
+                pair = builder._synthesize_structural_theory_pair(
+                    theory, rng, size_profile=profile
                 )
-                assert cal._effective_ranges("macro_dag", motif, value, len(caps))[idx] == live
+        except (ValueError, RuntimeError):
+            continue  # The builder retries with fresh draws.
+        sizes.extend(len(next(spec[k] for k in _NODE_KEYS if k in spec)) for spec in pair)
+    assert len(sizes) >= draws // 4
+    return mean(sizes)
 
 
-def test_motif_moves_skip_clamped_deficits() -> None:
-    record = _slice(
-        cal.calibrate_batch(_report(_trials("hourglass", 20, 20)), {"bridge_modes": ["latent"]}),
-        "hourglass",
-    )
-    assert record["action"] == "exhausted"
-    current = {"bridge_modes": ["latent"], "deficit_range": [1, 4]}
-    report = _report(_trials("fan_in", 16, 20))
-    # fan_in clamps deficit to 2, so 1,4 -> 1,3 -> 1,2 would all build the same data.
-    assert _changes(_slice(cal.calibrate_batch(report, current), "fan_in")) == {
-        "deficit_range": [1, 1]
-    }
-    # One pair only reaches the first linear_2 skeleton, which ignores deficit.
-    one_pair = {**current, "pairs_per_motif": 1}
-    report = _report(_trials("linear_2", 16, 20))
-    assert _slice(cal.calibrate_batch(report, one_pair), "linear_2")["action"] == "exhausted"
+@pytest.mark.parametrize("profile", ["eval_matched", "default"])
+def test_critical_path_bounds_do_not_change_instance_size(profile: str) -> None:
+    def size(slack: int, deficit: int) -> float:
+        return _mean_nodes(
+            "critical_path_scheduling", profile, (slack, slack), (deficit, deficit)
+        )
+
+    loosest = size(2, 2)
+    for slack, deficit in ((1, 2), (0, 2), (2, 1), (0, 1)):
+        assert size(slack, deficit) == pytest.approx(loosest, rel=0.05)
 
 
-def test_bridge_ladder_order_and_single_pair() -> None:
-    report = _report(_trials("diamond", 16, 20))
-    explicit = {"bridge_modes": ["explicit"]}
-    result = cal.calibrate_batch(report, explicit)
-    assert _changes(_slice(result, "diamond")) == {"bridge_modes": ["explicit", "latent"]}
-    result = cal.calibrate_batch(report, {**explicit, "pairs_per_motif": 1})
-    assert _changes(_slice(result, "diamond")) == {"bridge_modes": ["latent"]}
+def test_tighter_bounds_shrink_other_scalar_theories() -> None:
+    # Why slack is not a rung here: the "harder" bound builds a much smaller puzzle.
+    for theory, draws in (("bipartite_vertex_cover", 200), ("parallel_workflow_cover", 40)):
+        loose = _mean_nodes(theory, "default", (2, 2), draws=draws)
+        assert _mean_nodes(theory, "default", (0, 0), draws=draws) < 0.85 * loose
+
+
+@pytest.mark.parametrize(
+    ("theory", "slack", "deficit", "draws"),
+    [
+        ("critical_path_scheduling", (0, 2), (1, 2), 200),
+        ("step_precedence", (0, 2), (1, 2), 200),
+        ("bipartite_vertex_cover", (0, 2), (1, 2), 300),
+        ("bipartite_vertex_cover", (0, 2), (2, 2), 300),
+        ("binary_clause_logic", (0, 2), (1, 2), 100),
+        ("temporal_clause_logic", (0, 2), (1, 2), 40),
+        ("parallel_workflow_cover", (1, 1), (1, 2), 60),
+        ("parallel_workflow_cover", (0, 0), (1, 2), 20),
+    ],
+)
+def test_first_size_rung_matches_built_instances(
+    theory: str, slack: tuple[int, int], deficit: tuple[int, int], draws: int
+) -> None:
+    small = _mean_nodes(theory, "eval_matched", slack, deficit, draws)
+    large = _mean_nodes(theory, "default", slack, deficit, draws)
+    settings = {"slack_range": slack, "deficit_range": deficit}
+    assert cal._small_profiles_differ(theory, settings) == (large > 1.03 * small), (small, large)
 
 
 # ---------------------------------------------------------------------------
-# Data sufficiency, confidence, infrastructure errors
+# Data sufficiency, confidence, output problems
 # ---------------------------------------------------------------------------
 
 
-def test_insufficient_data_holds_settings() -> None:
-    report = _report(_trials("step_precedence", 0, 4), _trials("weighted_exclusion", 20, 20))
+def test_insufficient_data_holds_with_advice_per_slice() -> None:
+    report = _report(_trials("step_precedence", 0, 4), _trials("diamond", 2, 2))
     result = cal.calibrate_batch(report)
-    record = _slice(result, "step_precedence")
-    assert (record["band"], record["action"]) == ("insufficient_data", "hold")
-    assert record["changes"] == []
-    _assert_batches_valid(result)
+    for record in result["slices"]:
+        assert (record["band"], record["action"]) == ("insufficient_data", "hold")
+        assert (record["changes"], record["confidence"]) == ([], "low")
+    assert "larger --per-theory-pairs" in _slice(result, "step_precedence")["notes"][0]
+    motif_note = _slice(result, "diamond")["notes"][0]
+    assert "--per-theory-pairs adds no MacroDAG trials" in motif_note
+    assert "extra MacroDAG spec files" in motif_note
+    assert any("No slice has enough valid trials" in msg for msg in result["warnings"])
     lowered = cal.calibrate_batch(report, min_trials=4)
     assert _slice(lowered, "step_precedence")["band"] == "collapsed"
-    only = cal.calibrate_batch(_report(_trials("step_precedence", 0, 4)))
-    assert any("No slice has enough valid trials" in msg for msg in only["warnings"])
 
 
-def test_confidence_uses_the_wilson_interval() -> None:
-    result = cal.calibrate_batch(
-        _report(_trials("step_precedence", 20, 20), _trials("weighted_exclusion", 9, 10))
-    )
+def test_confidence_uses_a_recomputed_wilson_interval() -> None:
+    report = _report(_trials("step_precedence", 20, 20), _trials("weighted_exclusion", 9, 10))
+    report["summary"]["by_theory"]["weighted_exclusion"]["pass_rate_ci95"] = [0.9, 0.9]
+    result = cal.calibrate_batch(report)
     assert _slice(result, "step_precedence")["confidence"] == "ok"
+    # The confidence cut-offs are the band edges: these lower bounds straddle 0.7.
+    for passed, total, low, confidence in ((18, 20, 0.699, "low"), (19, 21, 0.711, "ok")):
+        record = _only(_report(_trials("step_precedence", passed, total)))
+        assert record["pass_rate_ci95"][0] == pytest.approx(low, abs=0.001)
+        assert record["confidence"] == confidence
     record = _slice(result, "weighted_exclusion")
     assert record["confidence"] == "low"
     assert record["pass_rate_ci95"] == pilot._wilson_ci(9, 10)
@@ -454,37 +435,72 @@ def test_api_errors_are_excluded_not_read_as_collapse() -> None:
         _report(
             _trials("critical_path_scheduling", 10, 12, infra=100),
             _trials("weighted_exclusion", 0, 0, infra=20),
+            _trials("skip", 0, 20, reason="missing_response"),
+            _trials("fan_in", 0, 20, reason="invalid_response_entry"),
         )
     )
     record = _slice(result, "critical_path_scheduling")
     assert (record["valid_trials"], record["infra_error_trials"]) == (12, 100)
     assert (record["band"], record["action"]) == ("above_band", "harden")
     assert record["pass_rate_ci95"] == pilot._wilson_ci(10, 12)
-    dead = _slice(result, "weighted_exclusion")
-    assert (dead["band"], dead["pass_rate"], dead["changes"]) == ("insufficient_data", None, [])
-    with pytest.raises(cal.CalibrationError, match="no usable slices"):
-        cal.calibrate_batch(_report(_trials("weighted_exclusion", 0, 0, infra=20)))
+    for name in ("weighted_exclusion", "skip", "fan_in"):
+        dead = _slice(result, name)
+        assert (dead["valid_trials"], dead["pass_rate"], dead["changes"]) == (0, None, [])
 
 
-@pytest.mark.parametrize("reason", ["missing_response", "invalid_response_entry"])
-def test_missing_responses_are_infrastructure_errors(reason: str) -> None:
-    groups = (_trials("step_precedence", 0, 20, reason=reason), _trials("skip", 10, 20))
-    assert _slice(cal.calibrate_batch(_report(*groups)), "step_precedence")["valid_trials"] == 0
+@pytest.mark.parametrize(
+    ("reason", "finish_reason", "bad", "action"),
+    [
+        ("parse_error", None, 20, "hold"),
+        ("sat_mismatch", "length", 20, "hold"),
+        ("invalid_sat_flag", "length", 10, "hold"),
+        ("parse_error", None, 9, "ease"),
+    ],
+)
+def test_output_failures_hold_instead_of_easing(
+    reason: str, finish_reason: str | None, bad: int, action: str
+) -> None:
+    record = _only(
+        _report(
+            _trials("critical_path_scheduling", 0, bad, reason=reason, finish_reason=finish_reason),
+            _trials("critical_path_scheduling", 0, 20 - bad),
+        )
+    )
+    assert (record["band"], record["action"]) == ("collapsed", action)
+    if action == "hold":
+        assert (record["changes"], record["confidence"]) == ([], "low")
+        assert (record["rungs_requested"], record["ladder_exhausted"]) == (0, False)
+        assert f"{bad} of 20 failures are output problems" in record["notes"][0]
+        assert "--max-tokens" in record["notes"][0] and "answer format" in record["notes"][0]
+    else:
+        assert record["notes"] == []
 
 
-def test_format_failures_and_truncation_are_flagged() -> None:
-    trials = _trials("step_precedence", 0, 20, reason="parse_error", finish_reason="length")
-    notes = " ".join(cal.calibrate_batch(_report(trials))["slices"][0]["notes"])
-    assert "20 of 20 failures are unparseable" in notes
-    assert "completion token limit" in notes
+def test_truncation_count_ignores_infrastructure_errors() -> None:
+    record = _only(_report(_trials("step_precedence", 0, 10, infra=10, finish_reason="length")))
+    assert "10 of 10 failures are output problems (10 hit" in record["notes"][1]
+
+
+def test_unclassified_motifs_are_skipped_with_a_warning() -> None:
+    unclassified = _trials("skip", 1, 3)
+    unclassified[0].motif = unclassified[1].motif = "other"
+    unclassified[2].motif = None
+    result = cal.calibrate_batch(_report(_trials("fan_in", 10, 20), unclassified))
+    assert [rec["name"] for rec in result["slices"]] == ["fan_in"]
+    text = " ".join(result["warnings"])
+    assert "Skipped 2 MacroDAG trial(s) that eval-pilot labelled 'other'" in text
+    assert "Skipped 1 MacroDAG trial(s) that eval-pilot labelled 'unknown'" in text
 
 
 def test_measurement_mismatch_warnings() -> None:
     report = _report(_trials("fan_out", 10, 20, level=2))
-    matched = {"levels": [2], "bridge_modes": ["explicit"]}
-    assert cal.calibrate_batch(report, matched)["warnings"] == []
+    # The reuse warning is always present; matched settings add nothing to it.
+    (reuse,) = cal.calibrate_batch(report, {"levels": [2], **_EXPLICIT})["warnings"]
+    assert "one recommendation per re-evaluated checkpoint" in reuse
+    assert "fixed held-out set" in reuse
     report["require_unsat_cert"] = False
     text = " ".join(cal.calibrate_batch(report)["warnings"])
+    assert reuse in text
     assert "prose level(s) 2 but batches use levels 0,1,2" in text
     assert "bridge_mode explicit" in text
     assert "--require-unsat-cert" in text
@@ -510,64 +526,57 @@ _BUCKET = "summary/by_theory/step_precedence"
 
 
 @pytest.mark.parametrize(
-    ("mutate", "match"),
+    ("path", "value", "match"),
     [
-        (_set("summary", None), "missing 'summary'"),
-        (_set("summary/by_theory", []), "by_theory"),
-        (_set("summary/macro_dag_yield", None), "by_motif"),
-        (_set("summary/by_theory/made_up", {}), "made_up"),
-        (_set("summary/macro_dag_yield/by_motif/other", {}), "other"),
-        (_set(_BUCKET, 3), "must be an object"),
-        (_set(f"{_BUCKET}/total_trials", True), "invalid counts"),
-        (_set(f"{_BUCKET}/total_trials", 20.0), "invalid counts"),
-        (_set(f"{_BUCKET}/passed_trials", 21), "invalid counts"),
-        (_set(f"{_BUCKET}/passed_trials", -1), "invalid counts"),
-        (_set(f"{_BUCKET}/pass_rate", float("nan")), "pass_rate"),
-        (_set(f"{_BUCKET}/pass_rate", float("inf")), "pass_rate"),
-        (_set(f"{_BUCKET}/pass_rate", True), "pass_rate"),
-        (_set(f"{_BUCKET}/pass_rate", 1.5), "pass_rate"),
-        (_set(f"{_BUCKET}/pass_rate", 0.9), "does not match"),
-        (_set(f"{_BUCKET}/pass_rate_ci95", [0.9, 1.0]), "ci95"),
-        (_set(f"{_BUCKET}/pass_rate_ci95", [0.2, float("nan")]), "ci95"),
-        (_set("trials", None), "no 'trials' list"),
-        (_set("trials", []), "trials show"),
-        (_set("trials/0", "x"), "must be an object"),
-        (_set("trials/0/kind", "weird"), "kind"),
-        (_set("trials/0/passed", 1), "passed or level"),
-        (_set("trials/0/passed", False), "trials show"),
-        (_set("trials/0/theory", "weighted_exclusion"), "absent from the summary"),
-        (_set("trials/0/reason", "receiver_error: x"), "marked passed"),
-        (_set("oracle", True), "oracle"),
-        (_set("bridge_mode", ["explicit"]), "bridge_mode"),
+        ("summary", None, "missing 'summary'"),
+        ("summary/by_theory", [], "by_theory"),
+        ("summary/macro_dag_yield", None, "by_motif"),
+        ("summary/by_theory/other", {}, "cannot generate: .'other'"),
+        ("summary/macro_dag_yield/by_motif/made_up", {}, "made_up"),
+        (_BUCKET, 3, "must be an object"),
+        (f"{_BUCKET}/total_trials", True, "invalid counts"),
+        (f"{_BUCKET}/passed_trials", 21, "invalid counts"),
+        (f"{_BUCKET}/pass_rate", float("nan"), "pass_rate"),
+        (f"{_BUCKET}/pass_rate", 10**400, "pass_rate"),
+        (f"{_BUCKET}/pass_rate", None, "pass_rate"),
+        (f"{_BUCKET}/pass_rate", 0.9, "does not match"),
+        ("trials", None, "no 'trials' list"),
+        ("trials", [], "trials show"),
+        ("trials/0", "x", "must be an object"),
+        ("trials/0/kind", ["weird"], "kind"),
+        ("trials/0/passed", 1, "passed or level"),
+        ("trials/0/passed", False, "trials show"),
+        ("summary/by_theory", {}, "absent from the summary"),
+        ("trials/0/reason", "receiver_error: x", "marked passed"),
+        ("trials/0/reason", 3, "string or null"),
+        ("oracle", True, "oracle"),
+        ("bridge_mode", ["explicit"], "bridge_mode"),
     ],
 )
-def test_malformed_reports_are_refused(
-    mutate: Callable[[dict[str, Any]], None], match: str
-) -> None:
+def test_malformed_reports_are_refused(path: str, value: Any, match: str) -> None:
     report = _report(_trials("step_precedence", 10, 20))
-    mutate(report)
+    _set(path, value)(report)
     with pytest.raises(cal.CalibrationError, match=match):
         cal.calibrate_batch(report)
 
 
-@pytest.mark.parametrize("report", [None, [], "x", 1, {}, {"ok": False, "message": "boom"}])
-def test_non_reports_are_refused(report: Any) -> None:
-    with pytest.raises(cal.CalibrationError):
-        cal.calibrate_batch(report)
+def test_unusable_reports_are_refused() -> None:
+    for report in (None, [], "x", {}, {"ok": False, "message": "boom"}):
+        with pytest.raises(cal.CalibrationError):
+            cal.calibrate_batch(report)
+    for report in (_report(), _report(_trials("weighted_exclusion", 0, 0, infra=20))):
+        with pytest.raises(cal.CalibrationError, match="no usable slices"):
+            cal.calibrate_batch(report)
 
 
-def test_empty_report_has_no_usable_slices() -> None:
-    with pytest.raises(cal.CalibrationError, match="no usable slices"):
-        cal.calibrate_batch(_report())
-
-
-@pytest.mark.parametrize(
-    "current",
-    [
+def test_invalid_settings_are_refused() -> None:
+    report = _report(_trials("step_precedence", 10, 20))
+    for current in (
         {"nope": 1},
         {"size_profile": "huge"},
         {"slack_range": [2, 0]},
         {"slack_range": [0, True]},
+        {"slack_range": [0, 1, 2]},
         {"deficit_range": [0, 1]},
         {"levels": [3]},
         {"levels": "0,1"},
@@ -576,16 +585,89 @@ def test_empty_report_has_no_usable_slices() -> None:
         {"require_unsat_cert": 1},
         {"max_prompt_chars": 0},
         {"prompt_style": "poem"},
-    ],
-)
-def test_invalid_settings_are_refused(current: dict[str, Any]) -> None:
-    with pytest.raises(cal.CalibrationError):
-        cal.calibrate_batch(_report(_trials("step_precedence", 10, 20)), current)
+    ):
+        with pytest.raises(cal.CalibrationError):
+            cal.calibrate_batch(report, current)
 
 
 # ---------------------------------------------------------------------------
-# Round trips through the real eval-pilot and builder
+# Build manifests, and round trips through the real eval-pilot and builder
 # ---------------------------------------------------------------------------
+
+
+def _manifest(**changes: Any) -> dict[str, Any]:
+    """Return a manifest-shaped payload that records what the builder records."""
+    settings = cal.default_settings()
+    for key in ("max_attempts_per_pair", "pairs_per_theory", "pairs_per_motif"):
+        del settings[key]
+    counts = {"single_theory:step_precedence": 4}
+    payload = {**settings, "mode": "training", "counts_by_slice": counts, **changes}
+    return json.loads(json.dumps(payload))
+
+
+# (manifest key, recorded value, value expected in the emitted config)
+_MANIFEST_CASES: list[tuple[str, Any, Any]] = [
+    ("seed", 7, 7),
+    ("slack_range", [1, 2], "1,2"),
+    ("deficit_range", [2, 2], "2,2"),
+    ("levels", [1], "1"),
+    ("themes", ["logistics", "server_ops"], "logistics,server_ops"),
+    ("bridge_modes", ["latent"], "latent"),
+    ("shard_size", 9, 9),
+    ("format", "json", "json"),
+    ("check_nontriviality", False, False),
+    ("include_rlvr_fields", True, True),
+    ("export_format", "sft_chat", "sft_chat"),
+    ("twin_split", "separate_shards", "separate_shards"),
+    ("require_unsat_cert", False, False),
+    ("prompt_style", "reasoning_json", "reasoning_json"),
+    ("size_profile", "default", "default"),
+    ("max_prompt_chars", 9000, 9000),
+    ("counts_by_slice", {"single_theory:step_precedence": 6}, None),
+]
+
+
+@pytest.mark.parametrize(("key", "value", "emitted"), _MANIFEST_CASES)
+def test_each_manifest_setting_reaches_the_command(key: str, value: Any, emitted: Any) -> None:
+    current = cal.settings_from_manifest(_manifest(**{key: value}))
+    result = cal.calibrate_batch(_report(_trials("step_precedence", 10, 20)), current)
+    if key == "counts_by_slice":
+        key, emitted = "pairs_per_theory", 3
+    assert result["batches"][0]["config"][key] == emitted
+    _assert_batches_valid(result)
+
+
+def test_every_manifest_setting_is_covered() -> None:
+    assert {key for key, _, _ in _MANIFEST_CASES} | {"mode"} == set(_manifest())
+
+
+def test_malformed_build_manifests_are_refused() -> None:
+    no_profile = _manifest()
+    del no_profile["size_profile"]
+    for manifest in (
+        [],
+        no_profile,
+        _manifest(mode="benchmark"),
+        _manifest(counts_by_slice=None),
+        _manifest(counts_by_slice={"single_theory:a": 4, "single_theory:b": 6}),
+        _manifest(counts_by_slice={"macro_dag:a": 3}),
+        _manifest(counts_by_slice={"macro_dag:a": 0}),
+        _manifest(counts_by_slice={"macro_dag:a": [4]}),
+        _manifest(counts_by_slice={"macro_dag:a": 4, "macro_dag:b": {}}),
+    ):
+        with pytest.raises(cal.CalibrationError, match="build manifest"):
+            cal.settings_from_manifest(manifest)
+
+
+def test_max_prompt_chars_is_dropped_only_for_motif_batches() -> None:
+    result = cal.calibrate_batch(
+        _report(_trials("weighted_exclusion", 10, 20), _trials("skip", 10, 20)),
+        {"max_prompt_chars": 9000},
+    )
+    assert _config(result, "weighted_exclusion")["max_prompt_chars"] == 9000
+    assert "max_prompt_chars" not in _config(result, "skip")
+    assert any("max_prompt_chars" in msg for msg in result["warnings"])
+    _assert_batches_valid(result)
 
 
 def test_real_pilot_report_round_trip() -> None:
@@ -605,12 +687,11 @@ def test_real_pilot_report_round_trip() -> None:
             responses[item.item_id] = pilot.build_oracle_response(item)
     report = pilot.run_pilot(items, "test/model", responses=responses)
     result = cal.calibrate_batch(report, min_trials=2)
-    bands = {rec["name"]: rec["band"] for rec in result["slices"]}
-    assert bands == {
-        "step_precedence": "insufficient_data",
-        "weighted_exclusion": "saturated",
-        "fan_out": "collapsed",
-        "linear_2": "saturated",
+    assert {rec["name"]: (rec["band"], rec["action"]) for rec in result["slices"]} == {
+        "step_precedence": ("insufficient_data", "hold"),
+        "weighted_exclusion": ("saturated", "harden"),
+        "fan_out": ("collapsed", "hold"),
+        "linear_2": ("saturated", "harden"),
     }
     assert _slice(result, "step_precedence")["infra_error_trials"] == 2
     _assert_batches_valid(result)
@@ -618,67 +699,40 @@ def test_real_pilot_report_round_trip() -> None:
         cal.calibrate_batch(pilot.run_pilot(items[:2], "oracle", oracle=True))
 
 
-def test_emitted_batches_build_and_manifest_feeds_back(tmp_path: Path) -> None:
+def test_documented_loop_evaluates_built_specs(tmp_path: Path) -> None:
+    """Build, extract record["spec"], evaluate those files, calibrate from the manifest."""
     result = cal.calibrate_batch(
-        _report(
-            _trials("bipartite_vertex_cover", 20, 20),
-            _trials("critical_path_scheduling", 0, 20),
-            _trials("linear_2", 0, 20),
-        ),
-        {"pairs_per_theory": 3, "seed": 7, "export_format": "rlvr", "require_unsat_cert": False},
-        output_root=str(tmp_path),
+        _report(_trials("critical_path_scheduling", 4, 20), _trials("diamond", 0, 20)),
+        {"pairs_per_theory": 5, "pairs_per_motif": 5, "seed": 7},
+        output_root=str(tmp_path / "next"),
     )
-    _assert_batches_valid(result)
+    assert len(result["batches"]) == 2
     for batch in result["batches"]:
         assert builder.main(batch["argv"][4:]) == 0
-        config = batch["config"]
-        path = Path(config["output_dir"]) / "manifest.json"
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-        assert sorted(manifest["counts_by_slice"]) == sorted(
-            batch["slices"]
+        out = Path(batch["config"]["output_dir"])
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        assert list(manifest["counts_by_slice"]) == batch["slices"]
+        specs = tmp_path / batch["batch_id"]
+        specs.mkdir()
+        for line in (out / "shard_0000.jsonl").read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            path = specs / f"{record['record_id']}.json"
+            path.write_text(json.dumps(record["spec"]), encoding="utf-8")
+        responses = tmp_path / "responses.json"
+        responses.write_text(
+            json.dumps({path.stem: '{"sat": true}' for path in specs.iterdir()}), encoding="utf-8"
         )
-        recovered = cal.resolve_settings(cal.settings_from_manifest(manifest))
-        for key in ("size_profile", "slack_range", "deficit_range", "bridge_modes", "levels"):
-            val = recovered[key]
-            assert (val if isinstance(val, str) else ",".join(map(str, val))) == config[key]
-        assert (recovered["seed"], recovered["export_format"]) == (7, "rlvr")
-        assert recovered["require_unsat_cert"] is False
-        if "theories" in config:
-            assert recovered["pairs_per_theory"] == 3
-
-
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda m: m.pop("size_profile"),
-        lambda m: m.update(mode="benchmark"),
-        lambda m: m.update(counts_by_slice=None),
-        lambda m: m.update(counts_by_slice={"single_theory:a": 4, "single_theory:b": 6}),
-        lambda m: m.update(counts_by_slice={"macro_dag:a": 3}),
-    ],
-)
-def test_malformed_build_manifest_is_refused(mutate: Callable[[dict[str, Any]], Any]) -> None:
-    manifest = {
-        **{key: val for key, val in cal.default_settings().items()},
-        "mode": "training",
-        "counts_by_slice": {"single_theory:step_precedence": 4},
-    }
-    assert cal.settings_from_manifest(manifest)["pairs_per_theory"] == 2
-    broken = copy.deepcopy(manifest)
-    mutate(broken)
-    with pytest.raises(cal.CalibrationError):
-        cal.settings_from_manifest(broken)
-
-
-def test_max_prompt_chars_is_dropped_only_for_motif_batches() -> None:
-    result = cal.calibrate_batch(
-        _report(_trials("weighted_exclusion", 10, 20), _trials("skip", 10, 20)),
-        {"max_prompt_chars": 9000},
-    )
-    assert _config(result, "weighted_exclusion")["max_prompt_chars"] == 9000
-    assert "max_prompt_chars" not in _config(result, "skip")
-    assert any("max_prompt_chars" in msg for msg in result["warnings"])
-    _assert_batches_valid(result)
+        report_path = tmp_path / f"{batch['batch_id']}.json"
+        args = [str(specs), "--responses-file", str(responses), "-o", str(report_path)]
+        assert pilot.main(args) == 0
+        current = cal.settings_from_manifest(manifest)
+        again = cal.calibrate_batch(json.loads(report_path.read_text(encoding="utf-8")), current)
+        assert [rec["slice"] for rec in again["slices"]] == batch["slices"]
+        assert again["slices"][0]["valid_trials"] == 10
+        for key in ("size_profile", "slack_range", "deficit_range", "bridge_modes", "seed"):
+            val = again["current_settings"][key]
+            text = ",".join(map(str, val)) if isinstance(val, list) else val
+            assert text == batch["config"][key]
 
 
 # ---------------------------------------------------------------------------
@@ -687,32 +741,45 @@ def test_max_prompt_chars_is_dropped_only_for_motif_batches() -> None:
 
 
 def test_output_is_deterministic_and_order_independent() -> None:
-    groups = [
+    report = _report(
         _trials("skip", 20, 20),
         _trials("weighted_exclusion", 0, 20),
         _trials("pair_exclusion", 16, 20),
-    ]
-    report = _report(*groups)
+    )
     first = cal.calibrate_batch(copy.deepcopy(report))
     report["summary"]["by_theory"] = dict(reversed(report["summary"]["by_theory"].items()))
     report["trials"].reverse()
     report["generated_at"] = "2030-01-01T00:00:00+00:00"
     assert json.dumps(cal.calibrate_batch(report)) == json.dumps(first)
-    assert [rec["name"] for rec in first["slices"]] == [
-        "weighted_exclusion",
-        "pair_exclusion",
-        "skip",
-    ]
+    names = [rec["name"] for rec in first["slices"]]
+    assert names == ["weighted_exclusion", "pair_exclusion", "skip"]
 
 
-def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+def test_printed_commands_survive_the_shell() -> None:
+    root = "out/b $(id) `id` ;'q\" caf\u00e9 *"
+    result = cal.calibrate_batch(_report(_trials("skip", 10, 20)), output_root=root)
+    (command,) = [line for line in cal.render_text(result).splitlines() if "--output-dir" in line]
+    (batch,) = result["batches"]
+    assert f"--output-dir={root}/batch_01" in batch["argv"]
+    assert shlex.split(command) == batch["argv"]
+
+
+def _run_cli(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "cspgen", "calibrate-batch", *args],
         cwd=_REPO_ROOT,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", **env},
         check=False,
     )
+
+
+@pytest.fixture
+def report_path(tmp_path: Path) -> Path:
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(_report(_trials("step_precedence", 10, 20))), encoding="utf-8")
+    return path
 
 
 def test_cli_json_text_and_output(tmp_path: Path) -> None:
@@ -729,40 +796,67 @@ def test_cli_json_text_and_output(tmp_path: Path) -> None:
     assert json.loads(out.read_text(encoding="utf-8")) == payload
     assert _changes(payload["slices"][0]) == {"size_profile": "default", "slack_range": [0, 0]}
     assert payload["batches"][0]["config"]["levels"] == "2"
-    assert payload["warnings"] == []
+    assert len(payload["warnings"]) == 1
 
-    text = _run_cli(str(path))
+    root = str(tmp_path / "caf\u00e9")
+    text = _run_cli(str(path), "--output-root", root)
     assert text.returncode == 0
     assert "size_profile eval_matched -> default" in text.stdout
-    assert "python3 -m cspgen build-training-batch" in text.stdout
+    assert f"--output-dir={root}/batch_01" in text.stdout
+    # A terminal that cannot show the path gets an error, not an altered command.
+    text = _run_cli(str(path), "--output-root", root, PYTHONIOENCODING="ascii")
+    assert (text.returncode, text.stdout) == (1, "")
+    assert text.stderr.startswith("Error: ")
 
 
-def test_cli_build_manifest_flags_override_and_warn(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_cli_build_manifest_flags_and_warnings(
+    report_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    report = tmp_path / "report.json"
-    report.write_text(json.dumps(_report(_trials("step_precedence", 10, 20))), encoding="utf-8")
     manifest = tmp_path / "manifest.json"
-    saved = {**cal.default_settings(), "mode": "training", "counts_by_slice": {}, "seed": 5}
-    saved["size_profile"] = "default"
-    manifest.write_text(json.dumps(saved), encoding="utf-8")
+    base = [str(report_path), "--build-manifest", str(manifest), "--json"]
 
-    base = [str(report), "--build-manifest", str(manifest), "--json"]
-    assert cal.main(base) == 0
-    payload = json.loads(capsys.readouterr().out)
-    config = payload["batches"][0]["config"]
+    def run(*extra: str, **changes: Any) -> tuple[dict[str, Any], str]:
+        manifest.write_text(json.dumps(_manifest(**changes)), encoding="utf-8")
+        assert cal.main([*base, *extra]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        return payload["batches"][0]["config"], " ".join(payload["warnings"])
+
+    config, warnings = run(size_profile="default", seed=5)
     assert (config["size_profile"], config["seed"]) == ("default", 5)
-    assert any("new --seed" in msg for msg in payload["warnings"])
+    assert "new --seed" in warnings
+    lost = "does not record pairs_per_motif=2, max_attempts_per_pair=80; builder defaults"
+    assert lost in warnings
+    assert "no records for" not in warnings
 
-    assert cal.main([*base, "--seed", "6", "--size-profile", "eval_matched"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    config = payload["batches"][0]["config"]
+    flags = ("--seed", "6", "--size-profile", "eval_matched", "--pairs-per-motif", "3")
+    config, warnings = run(*flags, size_profile="default", counts_by_slice={"macro_dag:skip": 4})
     assert (config["size_profile"], config["seed"]) == ("eval_matched", 6)
-    assert not any("new --seed" in msg for msg in payload["warnings"])
+    assert "new --seed" not in warnings
+    assert "does not record pairs_per_theory=2, max_attempts_per_pair=80; builder defaults" in warnings
+    assert "no records for single_theory:step_precedence" in warnings
+
+
+def test_cli_warns_about_existing_output_directories(
+    report_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cal, "builder_output_root", lambda: tmp_path)
+    args = [str(report_path), "--json", "--output-root", "next"]
+    assert cal.main(args) == 0
+    assert "already exists" not in capsys.readouterr().out
+    (tmp_path / "next" / "batch_01").mkdir(parents=True)
+    assert cal.main(args) == 0
+    warnings = json.loads(capsys.readouterr().out)["warnings"]
+    assert any("already exists at next/batch_01" in msg for msg in warnings)
+
+
+_NAN_REPORT = json.dumps({**_report(_trials("skip", 10, 20)), "cost": float("nan")}).encode()
 
 
 @pytest.mark.parametrize(
-    "content", [None, b"{", b"[]", b"\xff\xfe", b'{"summary": NaN}', b"[" * 200_000]
+    "content", [None, b"{", b"[]", b"\xff\xfe", _NAN_REPORT, b"[" * 200_000]
 )
 def test_cli_bad_files_fail_cleanly(
     content: bytes | None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -779,11 +873,14 @@ def test_cli_bad_files_fail_cleanly(
     assert captured.err.startswith("Error: ")
 
 
-def test_cli_invalid_flags_fail_cleanly(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_cli_invalid_flags_fail_without_touching_inputs(
+    report_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    path = tmp_path / "report.json"
-    path.write_text(json.dumps(_report(_trials("step_precedence", 10, 20))), encoding="utf-8")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(_manifest()), encoding="utf-8")
+    link = tmp_path / "link.json"
+    link.symlink_to(report_path)
+    before = report_path.read_bytes(), manifest.read_bytes()
     for extra in (
         ["--levels", "x"],
         ["--levels", "5"],
@@ -792,10 +889,16 @@ def test_cli_invalid_flags_fail_cleanly(
         ["--pairs-per-motif", "0"],
         ["--slack-range", "3,1"],
         ["--output-root", ""],
-        ["--output", str(tmp_path / "report.json" / "x.json")],
+        ["--output", ""],
+        ["--output", str(report_path)],
+        ["--output", str(link)],
+        ["--output", str(manifest)],
+        ["--output", str(report_path / "x.json")],
     ):
-        assert cal.main([str(path), "--json", *extra]) == 1, extra
+        args = [str(report_path), "--build-manifest", str(manifest), "--json", *extra]
+        assert cal.main(args) == 1, extra
         assert json.loads(capsys.readouterr().out)["error_code"] == "INVALID_ARGS"
+    assert (report_path.read_bytes(), manifest.read_bytes()) == before
 
 
 def test_cli_schema_matches_ladder_constants() -> None:

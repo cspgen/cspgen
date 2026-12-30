@@ -360,7 +360,7 @@ Pair training runs with [Receiver Evaluation Guide](receiver_eval_guide.md) (`ev
 Run `eval-pilot` on the target checkpoint **before** training:
 - **`< 10%` pass rate:** high risk of GRPO zero-gradient collapse (all-fail groups). Ease the puzzle: a smaller `--size-profile`, `--bridge-mode explicit`, or single theories instead of MacroDAGs.
 - **`30%`-`70%` pass rate:** target RLVR training band with strong reward variance.
-- **`> 90%` pass rate:** saturation. Escalate to a larger `--size-profile`, `--bridge-mode latent`, `--eval-suite all`, or the tighter bounds listed below.
+- **`> 90%` pass rate:** saturation. Escalate to a larger `--size-profile`, `--bridge-mode latent`, `--eval-suite all`, or tighter bounds for `critical_path_scheduling`.
 
 **Prose is a separate axis.** Prose exists to convey the puzzle, so prose level is not a difficulty setting. If a slice collapses, rerun `eval-pilot` at `--level 0` as a diagnostic: a recovery at `L0` means the model was failing to read the puzzle, not to solve it. `--prompt-style reasoning_json` is a similar check on answer format.
 
@@ -389,17 +389,52 @@ A move takes one rung on each knob in the order below before returning to the fi
 
 | Knob | Easier to harder | Applies to |
 |---|---|---|
-| `size_profile` | `eval_matched`, `default`, `frontier` | Single theories. `pair_exclusion`, `binary_clause_logic` and `temporal_clause_logic` draw the same sizes under the first two profiles; `bipartite_vertex_cover` differs only when the deficit range starts at `1`, and `parallel_workflow_cover` only when the slack range starts at `0` |
+| `size_profile` | `eval_matched`, `default`, `frontier` | Single theories. The first two profiles build about the same sizes, and count as one rung, for `pair_exclusion`, `binary_clause_logic` and `temporal_clause_logic`; for `parallel_workflow_cover` unless the slack range is `0,0`; and for `bipartite_vertex_cover` when the deficit range starts at `2` or more |
+| `slack_range`, then `deficit_range` | larger to smaller | `critical_path_scheduling` only |
 | `bridge_modes` | `explicit`, both, `latent` | MacroDAG motifs. `latent` makes the solver compute upstream values, which is reasoning dependency rather than wording |
-| `slack_range` | larger to smaller | `bipartite_vertex_cover`, `critical_path_scheduling` |
-| `deficit_range` | larger to smaller | `critical_path_scheduling`, and motifs with an adjustable `critical_path_scheduling` sink: `linear_2`, `fan_in`, `negative_scale` |
 
-Bounds are left alone elsewhere because the builder derives instance size from the same `slack` / `deficit` draw. For example, moving `parallel_workflow_cover` from slack `2` to `0` cuts it from about `24` to `8` entities, so a tighter bound is not clearly a harder puzzle.
+Bounds are left alone elsewhere because the builder sizes the instance from the same `slack` / `deficit` draw, so a tighter bound also builds a smaller puzzle. Moving slack from `2` to `0` cuts `parallel_workflow_cover` from about `24` to `8` entities and `bipartite_vertex_cover` from about `13` to `10` vertices.
 
 - **API errors:** trials failing with `receiver_error`, `missing_response` or `invalid_response_entry` are excluded from pass rates. Reports without `trials`, and `--oracle` reports, are refused.
+- **Output problems:** a slice is held, not eased, when at least half of its failures were truncated or did not parse. Raise `eval-pilot --max-tokens` or fix the answer format, then re-measure.
 - **Confidence:** `confidence` is `low` when the 95% Wilson interval reaches into a band that would call for a different direction.
-- **Motif coverage:** `eval-pilot` classifies motifs by topology, so `budget_*` skeletons count toward `linear_2` and `negative_scale` never appears in a report.
+- **Motif labels:** `eval-pilot` classifies motifs by topology, so `budget_*` skeletons count toward `linear_2` and `negative_scale` never appears in a report. Trials labelled `other` or `unknown` are skipped with a warning.
 - **Repeated data:** a held slice built with the previous seed can regenerate the previous batch; pass a new `--seed`.
+
+#### One recommendation per checkpoint
+
+`eval-pilot --canonical-suite` scores a fixed held-out set. Its pass rates track the model, not the settings of the last batch, so harder training data does not lower them and applying the same report again walks to the end of the ladder. Apply each recommendation once, train, and re-evaluate the new checkpoint before calibrating again.
+
+The canonical suite is also too small to calibrate most motifs. It has `22` `linear_2` trials but only `2` to `6` for each other motif (with `--eval-suite all`), below the default `--min-trials` of `10`, and `--per-theory-pairs` adds single-theory trials only.
+
+To measure the current settings directly, and give each motif enough trials, evaluate a small probe batch. `eval-pilot` reads spec files rather than shards, so extract `record["spec"]` first. Five pairs per slice give `10` trials:
+
+```bash
+# Add the current --size-profile, --slack-range and --deficit-range flags, and a seed not used for training
+python3 -m cspgen build-training-batch --seed 1042 \
+  --pairs-per-theory 5 --pairs-per-motif 5 --output-dir /tmp/probe
+
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+out = Path("/tmp/probe_specs")
+out.mkdir()
+for shard in sorted(Path("/tmp/probe").glob("shard_*.jsonl")):
+    for line in shard.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        path = out / f"{record['record_id']}.json"
+        path.write_text(json.dumps(record["spec"]), encoding="utf-8")
+PY
+
+python3 -m cspgen eval-pilot /tmp/probe_specs --level 0 --bridge-mode latent \
+  --require-unsat-cert --model "$RECEIVER_MODEL" -o /tmp/probe_report.json
+
+python3 -m cspgen calibrate-batch /tmp/probe_report.json \
+  --build-manifest /tmp/probe/manifest.json --seed 43
+```
+
+`eval-pilot` renders every spec at one `--level` and `--bridge-mode`, whatever the batch used. Extra MacroDAG twins from `synthesize-dag --mode training` can be passed the same way, alone or together with `--canonical-suite`.
 
 ### Four core research targets
 

@@ -55,7 +55,7 @@ python3 -m cspgen analyze-eval /tmp/baseline_report.json /tmp/candidate_report.j
 python3 -m cspgen calibrate-batch /tmp/blind_report.json --build-manifest /tmp/training_batch/manifest.json --seed 43 --json
 ```
 
-Run each `batches[].argv`. Reports from `--oracle` runs are refused; see [Training Dataset Guide](training_dataset_guide.md#calibrating-the-next-batch-calibrate-batch).
+Run each `batches[].argv` once, then re-evaluate before calibrating again: feeding the same report back only climbs the ladder further. Reports from `--oracle` runs are refused; see [Training Dataset Guide](training_dataset_guide.md#calibrating-the-next-batch-calibrate-batch).
 
 ---
 
