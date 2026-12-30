@@ -141,10 +141,14 @@ _VALID_BRIDGE_MODES = frozenset({"explicit", "latent"})
 _VALID_EXPORT_FORMATS = frozenset({"raw", "rlvr", "sft_chat"})
 _VALID_TWIN_SPLITS = frozenset({"paired", "shuffled", "separate_shards"})
 _VALID_SIZE_PROFILES = frozenset({"default", "eval_matched", "frontier"})
-# Exact pair_exclusion search is exponential in n_objects = 2 * (tau + slack) + 2..3.
-# This cap holds the frontier tau bump to the 15 objects the other profiles already
-# reach at the default slack/deficit ranges (about 15 s per pair; 17 objects: minutes).
-_FRONTIER_PAIR_EXCLUSION_MAX_TAU_PLUS_SLACK = 6
+# pair_exclusion object counts are drawn without looking at tau, slack or deficit, so they
+# say nothing about the verdict. Gate 4 needs n_objects >= 2 * (tau + slack) + 2: 14 is the
+# smallest count where tau can vary at the default slack/deficit ranges. Exact search is
+# exponential in it (about 4 s per pair at 14 objects, 8 s at 15; minutes at 17).
+_PAIR_EXCLUSION_OBJECTS = (14, 14)
+_FRONTIER_PAIR_EXCLUSION_OBJECTS = (14, 15)
+# At tau = 2 nearly all graphs are the same double star, which DedupIndex accepts once.
+_PAIR_EXCLUSION_MIN_TAU = 3
 # Minimum degree 3 makes edge count, not tau, drive prompt length. At these edge
 # counts L2 prompts stay near 5,600 characters (weighted_exclusion spends more
 # per edge because every entity also gets a weight sentence).
@@ -184,6 +188,39 @@ def _capped_frontier_pair(
         if measure(pair[0]) < measure(best[0]):
             best = pair
     return best
+
+
+def _synthesize_sized_pair_exclusion_pair(
+    rng: random.Random,
+    slack: int,
+    deficit: int,
+    *,
+    object_range: tuple[int, int],
+    check_nontriviality: bool,
+    seed_val: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Synthesize a pair_exclusion pair whose capacity says little about its verdict.
+
+    The SAT capacity is tau + slack and the UNSAT capacity tau - deficit. Taking tau from
+    either end of its range makes small and large capacities occur in both twins; values
+    in between would put most cut-offs between a pair's two capacities.
+    """
+    n_objects = rng.randint(*object_range)
+    # Gate 4 needs tau - deficit >= tau / 2.
+    min_tau = max(_PAIR_EXCLUSION_MIN_TAU, 2 * deficit)
+    max_tau = max(min_tau, (n_objects - 2) // 2 - slack)
+    target_tau = rng.choice((min_tau, max_tau))
+    return synthesize_pair_exclusion_pair(
+        target_tau=target_tau,
+        # Large user-supplied slack or deficit needs more objects than the profile draws.
+        n_objects=max(n_objects, 2 * (target_tau + slack) + 2),
+        budget=400,
+        seed=seed_val,
+        slack=slack,
+        deficit=deficit,
+        check_nontriviality=check_nontriviality,
+        varied_degrees=True,
+    )
 
 
 def _synthesize_frontier_scalar_theory_pair(
@@ -288,23 +325,13 @@ def _synthesize_frontier_scalar_theory_pair(
             seed_val,
         )
     if theory_name == "pair_exclusion":
-        min_tau = max(3, 2 * deficit)
-        max_tau = max(
-            min_tau,
-            min(min_tau + 1, _FRONTIER_PAIR_EXCLUSION_MAX_TAU_PLUS_SLACK - slack),
-        )
-        target_tau = rng.randint(min_tau, max_tau) if deficit == 1 else max_tau
-        n_objects = 2 * (target_tau + slack) + 2 + rng.randint(0, 1)
-        return synthesize_pair_exclusion_pair(
-            target_tau=target_tau,
-            n_objects=n_objects,
-            budget=400,
-            seed=seed_val,
-            slack=slack,
-            deficit=deficit,
-            # Unchecked slack=0, deficit=1 would look up the n=9/10 catalogs, which are
-            # not bundled, and raise FileNotFoundError.
+        return _synthesize_sized_pair_exclusion_pair(
+            rng,
+            slack,
+            deficit,
+            object_range=_FRONTIER_PAIR_EXCLUSION_OBJECTS,
             check_nontriviality=True,
+            seed_val=seed_val,
         )
     raise ValueError(f"Unknown scalar theory: {theory_name!r}")
 
@@ -427,16 +454,13 @@ def _synthesize_scalar_theory_pair(
             check_nontriviality=check_nontriviality,
         )
     if theory_name == "pair_exclusion":
-        target_tau = max(2, 2 * deficit) + (rng.randint(0, 1) if deficit == 1 else 0)
-        n_objects = 2 * (target_tau + slack) + 2 + rng.randint(0, 1)
-        return synthesize_pair_exclusion_pair(
-            target_tau=target_tau,
-            n_objects=n_objects,
-            budget=400,
-            seed=seed_val,
-            slack=slack,
-            deficit=deficit,
+        return _synthesize_sized_pair_exclusion_pair(
+            rng,
+            slack,
+            deficit,
+            object_range=_PAIR_EXCLUSION_OBJECTS,
             check_nontriviality=check_nontriviality,
+            seed_val=seed_val,
         )
     raise ValueError(f"Unknown scalar theory: {theory_name!r}")
 

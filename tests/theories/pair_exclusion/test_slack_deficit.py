@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import random
+from typing import Any
 
 import networkx as nx
 import pytest
 
-from generators.pair_exclusion.backward_synthesizer import synthesize, synthesize_pair
+from generators.pair_exclusion.backward_synthesizer import (
+    _sample_varied_cover,
+    synthesize,
+    synthesize_pair,
+)
 from theories.pair_exclusion.prefilter import build_predation_graph, can_split
 from theories.pair_exclusion.replay_validator import replay_validator
 from theories.pair_exclusion.solver import (
@@ -420,3 +425,58 @@ def test_slack_certified_spec_when_deadlocked_at_tau():
     assert spec["puzzle_grade"]["tier"] == "REJECT"
     assert spec["puzzle_grade"]["rejection_reasons"] == ["unsolvable_at_tau"]
     assert spec["puzzle_grade"]["n_backtracking_steps"] >= 1
+
+
+@pytest.mark.parametrize(("tau", "slack", "n"), [(2, 0, 5), (2, 2, 13), (4, 2, 13), (6, 0, 14)])
+def test_varied_cover_keeps_tau_exact_and_leaves_gate4_room(tau: int, slack: int, n: int) -> None:
+    rng = random.Random(3)
+    nodes = [f"o{i}" for i in range(1, n + 1)]
+    first_names = set()
+    for _ in range(100):
+        edges = _sample_varied_cover(nodes, tau, slack, rng)
+        assert edges is not None
+        assert len({frozenset(edge) for edge in edges}) == len(edges)
+        graph = nx.Graph(edges)
+        assert set(graph) == set(nodes)
+        assert nx.is_connected(graph)
+        assert min(map(len, nx.bipartite.sets(graph))) >= tau + slack
+        assert len(nx.max_weight_matching(graph, maxcardinality=True)) == tau
+        first_names.add(len({edge[0] for edge in edges}))
+    # The split-cover sampler names a cover object first in every conflict.
+    assert first_names != {tau}
+    assert _sample_varied_cover(nodes, 1, 0, rng) is None
+    assert _sample_varied_cover(nodes, tau, (n + 1) // 2 - tau, rng) is None
+
+
+@pytest.mark.parametrize(("tau", "slack", "deficit", "check"), [
+    (2, 0, 1, True), (2, 1, 1, False), (4, 0, 2, True), (3, 1, 1, True), (4, 0, 1, False),
+])
+def test_varied_degrees_pairs_are_certified(
+    tau: int, slack: int, deficit: int, check: bool
+) -> None:
+    kwargs: dict[str, Any] = dict(
+        target_tau=tau, n_objects=11, slack=slack, deficit=deficit, seed=8,
+        check_nontriviality=check, varied_degrees=True,
+    )
+    sat_spec, unsat_spec = synthesize_pair(**kwargs)
+    assert (sat_spec["capacity"], unsat_spec["capacity"]) == (tau + slack, tau - deficit)
+    assert sat_spec["predation"] == unsat_spec["predation"]
+    CertifiedPuzzleSpec.model_validate(sat_spec)
+    CertifiedPuzzleSpec.model_validate(unsat_spec)
+    theory = PairExclusionTheory()
+    assert theory.solve(sat_spec).sat is True
+    assert theory.solve(unsat_spec).sat is False
+    if check:
+        assert sat_spec["capacity"] < theory.trivial_sat_bound(sat_spec)
+        assert unsat_spec["capacity"] >= theory.trivial_unsat_bound(unsat_spec)
+    again = synthesize_pair(**kwargs)[0]
+    assert again["predation"] == sat_spec["predation"]
+
+
+def test_varied_degrees_rejects_unsupported_requests() -> None:
+    assert synthesize(target_tau=3, n_objects=9, slack=1, varied_degrees=True) is None
+    assert synthesize(target_tau=1, n_objects=9, varied_degrees=True) is None
+    with pytest.raises(ValueError, match="varied_degrees"):
+        synthesize(target_tau=3, n_objects=9, varied_degrees=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="varied_degrees"):
+        synthesize(target_tau=3, n_objects=9, vector_sample=True, varied_degrees=True)

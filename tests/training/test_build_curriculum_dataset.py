@@ -1062,7 +1062,8 @@ def _assert_frontier_shape(spec: dict[str, Any]) -> None:
         assert 16 <= len(spec["entities"]) <= 24
     elif theory == "pair_exclusion":
         tau = len(nx.max_weight_matching(nx.Graph(spec["predation"]), maxcardinality=True))
-        assert 3 <= tau <= 4
+        assert 3 <= tau <= 6
+        assert 14 <= len(spec["objects"]) <= 15
     elif theory == "step_precedence":
         assert 10 <= len(spec["entities"]) <= 16
     elif theory == "binary_clause_logic":
@@ -1138,13 +1139,16 @@ def test_frontier_requests_larger_sizes_than_default(
                 assert min(frontier) > min(default)
                 assert max(frontier) > max(default)
             elif theory == "pair_exclusion":
-                # tau + slack is capped at 6 (search cost) unless the 2 * deficit floor wins.
-                expected = {
-                    1: {3, 4} if slack <= 2 else {3},
-                    2: {5} if slack <= 1 else {4},
-                }.get(deficit, {2 * deficit})
-                assert set(frontier) == expected
-                assert min(frontier) >= max(default)
+                # tau comes from either end of its range. tau + slack is capped at 6 (search
+                # cost) unless the lower end is already above that.
+                low = max(3, 2 * deficit)
+                assert set(default) == set(frontier) == {low, max(low, 6 - slack)}
+                objects = [
+                    sum(capture_request(theory, p, s, slack, deficit)["n_objects"]
+                        for s in range(40))
+                    for p in ("default", "frontier")
+                ]
+                assert objects[1] > objects[0] or low + slack > 6 and objects[1] == objects[0]
             else:
                 assert min(frontier) > max(default)
             if theory not in bcd.SCALAR_THEORIES:
@@ -1195,8 +1199,35 @@ def test_frontier_supports_larger_slack_and_deficit(
                 _assert_gate4_clean(sat_spec, unsat_spec)
 
 
+@pytest.mark.parametrize("profile", ["default", "eval_matched", "frontier"])
+def test_pair_exclusion_object_count_does_not_reveal_the_verdict(
+    profile: str, capture_request: Callable[..., dict[str, Any]]
+) -> None:
+    pairs = []
+    for seed in range(40):
+        for slack in range(3):
+            for deficit in (1, 2):
+                request = capture_request("pair_exclusion", profile, seed, slack, deficit)
+                assert request["varied_degrees"] is True
+                pairs.append((request["n_objects"], request["target_tau"], slack, deficit))
+    # The object count is drawn alike for every slack and deficit.
+    for slack in range(3):
+        for deficit in (1, 2):
+            counts = {n for n, _, s, d in pairs if (s, d) == (slack, deficit)}
+            assert counts == ({14, 15} if profile == "frontier" else {14})
+    # Best cut-off on capacity - (n_objects - 2) // 2, which used to be right every time.
+    # Gate 4 puts the lowest reachable accuracy at 14-15 objects and tau >= 3 at 0.83.
+    sat = [tau + s - (n - 2) // 2 for n, tau, s, _ in pairs]
+    unsat = [tau - d - (n - 2) // 2 for n, tau, _, d in pairs]
+    best = max(
+        (sum(x >= cut for x in sat) + sum(x < cut for x in unsat)) / (2 * len(pairs))
+        for cut in range(-6, 2)
+    )
+    assert best <= 0.86
+
+
 def test_frontier_pair_exclusion_without_nontriviality_needs_no_catalog() -> None:
-    # Unchecked slack=0, deficit=1 at tau=4 would need the external n=9/10 catalogs.
+    # Unchecked slack=0, deficit=1 must not look up the catalogs, which stop at 10 objects.
     taus = set()
     for seed in range(4):
         sat_spec, unsat_spec = bcd._synthesize_scalar_theory_pair(
@@ -1210,7 +1241,7 @@ def test_frontier_pair_exclusion_without_nontriviality_needs_no_catalog() -> Non
         taus.add(sat_spec["tau"])
         assert load_theory("pair_exclusion").solve(sat_spec).sat is True
         assert unsat_spec["capacity"] == sat_spec["tau"] - 1
-    assert taus == {3, 4}
+    assert taus == {3, 6}
 
 
 @pytest.mark.parametrize(
