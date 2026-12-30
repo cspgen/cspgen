@@ -215,8 +215,12 @@ def _config_argv(config: Mapping[str, Any]) -> list[str]:
     return argv
 
 
-def _small_profiles_differ(name: str, settings: Mapping[str, Any]) -> bool:
-    """Return True iff `eval_matched` and `default` build different sizes here."""
+def _size_rung_differs(name: str, profile: str, settings: Mapping[str, Any]) -> bool:
+    """Return True iff `profile` builds larger instances here than the rung below it."""
+    if profile == FRONTIER_SIZE_PROFILE:
+        # Search cost caps pair_exclusion, which leaves no room to grow at these bounds.
+        deficit, slack = settings["deficit_range"][0], settings["slack_range"][0]
+        return name != "pair_exclusion" or not (deficit >= 3 or (deficit == 2 and slack >= 2))
     if name in ("pair_exclusion", "binary_clause_logic", "temporal_clause_logic"):
         return False
     if name == "bipartite_vertex_cover":
@@ -238,20 +242,22 @@ def _next_value(name: str, knob: str, settings: Mapping[str, Any], direction: in
         at_end = lo <= tightest if direction == _HARDER else hi >= loosest
         return None if at_end else (lo - direction, hi - direction)
 
-    ladder: tuple[Any, ...]
     if knob == "size_profile":
-        ladder = SIZE_PROFILE_LADDER
-        idx = ladder.index(settings[knob]) + direction
-        between_small = settings[knob] != FRONTIER_SIZE_PROFILE and idx in (0, 1)
-        if between_small and not _small_profiles_differ(name, settings):
+        profiles = SIZE_PROFILE_LADDER
+        idx = profiles.index(settings[knob])
+        while 0 <= idx + direction < len(profiles):
+            upper = profiles[max(idx, idx + direction)]
             idx += direction
-    else:
-        ladder = BRIDGE_MODE_LADDER
-        idx = ladder.index(tuple(sorted(set(settings[knob])))) + direction
-        if idx == 1 and settings["pairs_per_motif"] < 2:
-            # One pair renders a single bridge mode, so the mixed rung may change nothing.
-            idx += direction
-    return ladder[idx] if 0 <= idx < len(ladder) else None
+            if _size_rung_differs(name, upper, settings):
+                return profiles[idx]
+        return None
+
+    modes = BRIDGE_MODE_LADDER
+    idx = modes.index(tuple(sorted(set(settings[knob])))) + direction
+    if idx == 1 and settings["pairs_per_motif"] < 2:
+        # One pair renders a single bridge mode, so the mixed rung may change nothing.
+        idx += direction
+    return modes[idx] if 0 <= idx < len(modes) else None
 
 
 def _slice_knobs(kind: str, name: str) -> tuple[str, ...]:

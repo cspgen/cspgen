@@ -25,9 +25,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BUILDER_SCHEMA: dict[str, Any] = next(
     s for s in STAGES if s["name"] == "build-training-batch"
 )["input_schema"]["properties"]
-# The builder gains "frontier" in a separate change. Until then the profile is the one
-# emitted value it rejects; once it is accepted these helpers check it like any other.
-_BUILDER_HAS_FRONTIER = cal.FRONTIER_SIZE_PROFILE in _BUILDER_SCHEMA["size_profile"]["enum"]
 
 
 def _trials(
@@ -99,12 +96,7 @@ def _config(result: dict[str, Any], name: str) -> dict[str, Any]:
 
 def _parse_with_builder(argv: list[str]) -> dict[str, Any]:
     """Parse an emitted argv with the builder's own parser."""
-    args = list(argv[4:])
-    frontier = f"--size-profile={cal.FRONTIER_SIZE_PROFILE}"
-    if frontier in args and not _BUILDER_HAS_FRONTIER:
-        args.remove(frontier)
-        return {**vars(builder.build_parser().parse_args(args)), "size_profile": "frontier"}
-    return vars(builder.build_parser().parse_args(args))
+    return vars(builder.build_parser().parse_args(argv[4:]))
 
 
 def _assert_batches_valid(result: dict[str, Any]) -> None:
@@ -119,8 +111,7 @@ def _assert_batches_valid(result: dict[str, Any]) -> None:
         for key, val in config.items():
             prop = _BUILDER_SCHEMA[key]
             assert type(val) is json_types[prop["type"]], key
-            if "enum" in prop and (_BUILDER_HAS_FRONTIER or val != cal.FRONTIER_SIZE_PROFILE):
-                assert val in prop["enum"]
+            assert val in prop.get("enum", [val])
         assert (config["pairs_per_theory"] == 0) == ("theories" not in config)
         assert (config["pairs_per_motif"] == 0) == ("motifs" not in config)
         assert batch["argv"][:4] == ["python3", "-m", "cspgen", "build-training-batch"]
@@ -354,7 +345,7 @@ def _mean_nodes(
     return mean(sizes)
 
 
-@pytest.mark.parametrize("profile", ["eval_matched", "default"])
+@pytest.mark.parametrize("profile", cal.SIZE_PROFILE_LADDER)
 def test_critical_path_bounds_do_not_change_instance_size(profile: str) -> None:
     def size(slack: int, deficit: int) -> float:
         return _mean_nodes(
@@ -392,7 +383,64 @@ def test_first_size_rung_matches_built_instances(
     small = _mean_nodes(theory, "eval_matched", slack, deficit, draws)
     large = _mean_nodes(theory, "default", slack, deficit, draws)
     settings = {"slack_range": slack, "deficit_range": deficit}
-    assert cal._small_profiles_differ(theory, settings) == (large > 1.03 * small), (small, large)
+    assert cal._size_rung_differs(theory, "default", settings) == (large > 1.03 * small)
+
+
+@pytest.mark.parametrize(
+    "theory", [name for name in builder.ALL_SINGLE_THEORIES if name != "pair_exclusion"]
+)
+def test_frontier_rung_builds_larger_instances(theory: str) -> None:
+    assert cal._size_rung_differs(theory, "frontier", cal.default_settings())
+    small = _mean_nodes(theory, "default", draws=20)
+    assert _mean_nodes(theory, "frontier", draws=20) > 1.1 * small
+
+
+def test_pair_exclusion_frontier_rung_matches_the_builder(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Building these is slow, but n_objects is an exact request, so compare the requests.
+    sizes: list[int] = []
+
+    def record_request(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        sizes.append(kwargs["n_objects"])
+        return {}, {}
+
+    monkeypatch.setattr(builder, "synthesize_pair_exclusion_pair", record_request)
+
+    def mean_objects(profile: str, slack: int, deficit: int) -> float:
+        sizes.clear()
+        rng = builder.random.Random(3)
+        for _ in range(400):
+            builder._synthesize_scalar_theory_pair(
+                "pair_exclusion", rng, slack, deficit, check_nontriviality=True,
+                size_profile=profile,
+            )
+        return mean(sizes)
+
+    for slack in range(5):
+        for deficit in range(1, 5):
+            grows = mean_objects("frontier", slack, deficit) > mean_objects(
+                "default", slack, deficit
+            ) + 0.5
+            settings = {"slack_range": (slack, slack), "deficit_range": (deficit, deficit)}
+            assert cal._size_rung_differs("pair_exclusion", "frontier", settings) == grows
+
+    # With nothing left to change, the ladder must say so instead of naming a profile.
+    capped = {"slack_range": (2, 2), "deficit_range": (2, 2)}
+    record = _only(_report(_trials("pair_exclusion", 20, 20)), capped)
+    assert (record["action"], record["changes"]) == ("exhausted", [])
+
+
+def test_saturated_theories_build_a_real_frontier_batch(tmp_path: Path) -> None:
+    result = cal.calibrate_batch(
+        _report(*(_trials(name, 20, 20) for name in ("step_precedence", "binary_clause_logic"))),
+        {"pairs_per_theory": 1},
+        output_root=str(tmp_path),
+    )
+    (batch,) = result["batches"]
+    assert batch["config"]["size_profile"] == "frontier"
+    assert builder.main(batch["argv"][4:]) == 0
+    out = Path(batch["config"]["output_dir"])
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["counts_by_slice"] == dict.fromkeys(batch["slices"], 2)
 
 
 # ---------------------------------------------------------------------------
@@ -909,5 +957,5 @@ def test_cli_schema_matches_ladder_constants() -> None:
     props = stage["input_schema"]["properties"]
     assert props["size_profile"]["enum"] == list(cal.SIZE_PROFILE_LADDER)
     assert props["min_trials"]["default"] == cal.DEFAULT_MIN_TRIALS
-    # Every profile the builder accepts must have a place on the ladder.
-    assert set(_BUILDER_SCHEMA["size_profile"]["enum"]) <= set(cal.SIZE_PROFILE_LADDER)
+    # The builder and the ladder must know exactly the same profiles.
+    assert set(_BUILDER_SCHEMA["size_profile"]["enum"]) == set(cal.SIZE_PROFILE_LADDER)

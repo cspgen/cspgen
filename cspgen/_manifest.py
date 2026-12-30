@@ -835,9 +835,14 @@ STAGES: list[dict[str, Any]] = [
                 },
                 "size_profile": {
                     "type": "string",
-                    "enum": ["default", "eval_matched"],
+                    "enum": ["default", "eval_matched", "frontier"],
                     "default": "eval_matched",
-                    "description": "Problem size sampling profile: default or eval_matched (default: eval_matched).",
+                    "description": (
+                        "Single-theory instance size profile: default, eval_matched, or frontier "
+                        "(larger instances of all 8 theories). MacroDAG unit sizes ignore this "
+                        "setting, because scaled units would explode prompt length "
+                        "(default: eval_matched)."
+                    ),
                 },
                 "max_prompt_chars": {
                     "type": "integer",
@@ -860,7 +865,7 @@ STAGES: list[dict[str, Any]] = [
                 "twin_split": {"type": "string", "enum": ["paired", "shuffled", "separate_shards"]},
                 "require_unsat_cert": {"type": "boolean"},
                 "prompt_style": {"type": "string", "enum": ["json_only", "reasoning_json"]},
-                "size_profile": {"type": "string", "enum": ["default", "eval_matched"]},
+                "size_profile": {"type": "string", "enum": ["default", "eval_matched", "frontier"]},
                 "max_prompt_chars": {"type": ["integer", "null"]},
                 "shard_size": {"type": "integer"},
                 "total_records": {"type": "integer"},
@@ -900,6 +905,7 @@ STAGES: list[dict[str, Any]] = [
             "python3 -m cspgen build-training-batch --pairs-per-theory 2 --pairs-per-motif 2 --seed 42 --output-dir /tmp/training_batch",
             "python3 -m cspgen build-training-batch --theories pair_exclusion,weighted_exclusion --pairs-per-theory 4 --pairs-per-motif 0 --format json --output-dir /tmp/training_json",
             "python3 -m cspgen build-training-batch --pairs-per-theory 2 --pairs-per-motif 2 --export-format rlvr --twin-split separate_shards --output-dir /tmp/training_rlvr",
+            "python3 -m cspgen build-training-batch --size-profile frontier --pairs-per-theory 4 --pairs-per-motif 0 --output-dir /tmp/training_frontier",
         ],
     },
     {
