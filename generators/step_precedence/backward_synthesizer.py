@@ -19,11 +19,13 @@ matches only the literal string ">10000", never an integer target.
 
 import argparse
 import copy
+import itertools
 import json
 import math
 import random
 import sys
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -43,9 +45,14 @@ from theories.step_precedence.spec_models import (
 )
 from verifiers.gates import run_gates
 
+Edge = tuple[str, str]
+
 _THEORY = StepPrecedenceTheory()
 _TARGET_FIELDS = ("target_n", "target_N_ord")
 _MAX_COLLISION_RETRIES = 99
+_MIN_MATCHED_CYCLE = 4
+_FULL_MATCH_MIN_N = 8  # Below this, too few graphs have a twin that matches in full.
+_MAX_REWIRINGS = 2000
 
 
 def _load_vocab(domain: str) -> list[str]:
@@ -191,6 +198,147 @@ def _make_balanced_twin(spec: dict, rng: random.Random) -> dict:
     return twin
 
 
+def _single_rewirings(edges: list[Edge], rng: random.Random) -> Iterator[list[Edge]]:
+    """Yield, in random order, every swap a->b, c->d => a->d, c->b that keeps edges simple."""
+    present = set(edges)
+    index_pairs = [(i, j) for i in range(len(edges)) for j in range(i)]
+    rng.shuffle(index_pairs)
+    for i, j in index_pairs:
+        (a, b), (c, d) = edges[i], edges[j]
+        if a in (c, d) or b in (c, d) or (a, d) in present or (c, b) in present:
+            continue
+        rewired = list(edges)
+        rewired[i], rewired[j] = (a, d), (c, b)
+        yield rewired
+
+
+def _double_rewirings(edges: list[Edge], rng: random.Random) -> Iterator[list[Edge]]:
+    """Yield distinct results of two consecutive swaps, in random order of the first."""
+    seen: set[frozenset[Edge]] = set()
+    for once in _single_rewirings(edges, rng):
+        for twice in _single_rewirings(once, rng):
+            key = frozenset(twice)
+            if key not in seen:
+                seen.add(key)
+                yield twice
+
+
+def _path_length(succ: dict[str, set[str]], start: str, goal: str) -> int:
+    """Return the length of the shortest path that is not the edge start->goal, or 0."""
+    layer = succ.get(start, set()) - {goal}
+    reached = {start, *layer}
+    length = 1
+    while layer:
+        layer = {y for x in layer for y in succ.get(x, ())}
+        length += 1
+        if goal in layer:
+            return length
+        layer -= reached
+        reached |= layer
+    return 0
+
+
+def _successors(edges: list[Edge]) -> dict[str, set[str]]:
+    succ: dict[str, set[str]] = {}
+    for a, b in edges:
+        succ.setdefault(a, set()).add(b)
+    return succ
+
+
+def _shortest_cycle_length(edges: list[Edge], added: set[Edge]) -> int:
+    """Return the length of the shortest directed cycle through an added edge, or 0."""
+    succ = _successors(edges)
+    if any(a in succ.get(b, ()) for a, b in added):
+        return 2
+    return min((k + 1 for a, b in added if (k := _path_length(succ, b, a))), default=0)
+
+
+def _has_shortcut_edge(edges: list[Edge]) -> bool:
+    """Return True if some edge a->b is implied by a longer path from a to b."""
+    succ = _successors(edges)
+    return any(_path_length(succ, a, b) for a, b in edges)
+
+
+def _edge_kinds(edges: list[Edge]) -> Counter[tuple[bool, bool]]:
+    """Count edges by (source has a predecessor, target has a successor)."""
+    sources = {a for a, _ in edges}
+    targets = {b for _, b in edges}
+    return Counter((a in targets, b in sources) for a, b in edges)
+
+
+def _component_count(entities: list[str], edges: list[Edge]) -> int:
+    G = nx.Graph()
+    G.add_nodes_from(entities)
+    G.add_edges_from(edges)
+    return nx.number_connected_components(G)
+
+
+def _square_count(edges: list[Edge]) -> int:
+    """Count undirected 4-cycles."""
+    linked: dict[str, set[str]] = {}
+    for a, b in edges:
+        linked.setdefault(a, set()).add(b)
+        linked.setdefault(b, set()).add(a)
+    # Each 4-cycle is counted once per diagonal.
+    shared = [len(linked[x] & linked[y]) for x, y in itertools.combinations(linked, 2)]
+    return sum(k * (k - 1) // 2 for k in shared) // 2
+
+
+def _make_degree_matched_twin(spec: dict, rng: random.Random) -> dict:
+    """
+    Construct a cyclic UNSAT twin in which every step keeps its in- and out-degree.
+
+    _make_balanced_twin moves one edge, which often isolates a step and usually closes a
+    3-cycle. Here one or two swaps (a->b, c->d) => (a->d, c->b) are applied instead, so both
+    twins have the same sources, sinks, isolated steps and degrees. The twin also has as many
+    connected components as spec and no directed cycle shorter than _MIN_MATCHED_CYCLE. Like
+    spec, which is transitively reduced, it has no edge that a longer path implies, and
+    hence no three mutually linked steps.
+
+    Twins must also keep the number of edges of each _edge_kinds kind and the number of
+    undirected 4-cycles. Below _FULL_MATCH_MIN_N steps too few graphs allow that, so there
+    both are only preferred. The shortest cycle length is drawn uniformly from the lengths
+    that remain.
+    """
+    entities: list[str] = spec["entities"]
+    edges: list[Edge] = [(a, b) for a, b in spec["dependencies"]]
+    base = set(edges)
+    kinds = _edge_kinds(edges)
+    components = _component_count(entities, edges)
+    allow_partial = len(entities) < _FULL_MATCH_MIN_N
+
+    matched: list[tuple[int, list[Edge]]] = []
+    unmatched: list[tuple[int, list[Edge]]] = []
+    rewirings = itertools.chain(_single_rewirings(edges, rng), _double_rewirings(edges, rng))
+    for rewired in itertools.islice(rewirings, _MAX_REWIRINGS):
+        length = _shortest_cycle_length(rewired, set(rewired) - base)
+        if length < _MIN_MATCHED_CYCLE:
+            continue
+        same_kinds = _edge_kinds(rewired) == kinds
+        if not same_kinds and not allow_partial:
+            continue
+        if _component_count(entities, rewired) == components and not _has_shortcut_edge(rewired):
+            (matched if same_kinds else unmatched).append((length, rewired))
+    matched = matched or unmatched
+    if not matched:
+        raise ValueError(
+            "degree-matched twin: no rewiring closes a cycle of length "
+            f">= {_MIN_MATCHED_CYCLE}"
+        )
+    squares = _square_count(edges)
+    closest: dict[int, dict[int, list[list[Edge]]]] = {}
+    for length, rewired in matched:
+        gap = abs(_square_count(rewired) - squares)
+        closest.setdefault(gap, {}).setdefault(length, []).append(rewired)
+    if min(closest) > 0 and not allow_partial:
+        raise ValueError("degree-matched twin: no rewiring keeps the number of 4-cycles")
+    by_length = closest[min(closest)]
+    twin = copy.deepcopy(spec)
+    chosen = rng.choice(by_length[rng.choice(sorted(by_length))])
+    twin["dependencies"] = [list(edge) for edge in chosen]
+    return twin
+
+
 def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     target_n: int,
     target_N_ord,
@@ -198,6 +346,7 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     seed=None,
     *,
     balanced_twin: bool = False,
+    degree_matched_twin: bool = False,
 ):
     """
     Run the synthesis loop. Returns (candidate, result_sat, twin, result_unsat) or None.
@@ -206,6 +355,13 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
         raise ValueError(f"target_n must be >= 1, got {target_n!r}")
     if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
         raise ValueError(f"budget must be >= 1, got {budget!r}")
+    if degree_matched_twin and not balanced_twin:
+        raise ValueError("degree_matched_twin requires balanced_twin=True")
+    if degree_matched_twin and target_n < _MIN_MATCHED_CYCLE + 2:
+        # A source and a sink keep their degrees, so neither can lie on the cycle.
+        raise ValueError(
+            f"degree_matched_twin requires target_n >= {_MIN_MATCHED_CYCLE + 2}, got {target_n}"
+        )
 
     rng = random.Random(seed)
     entities = [f"step_{i}" for i in range(target_n)]
@@ -245,6 +401,11 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
                         p_min = min(p_min + 0.01, 0.85)
                         p_max = max(p_max, min(0.95, p_min + 0.05))
                 continue
+
+        if degree_matched_twin:
+            # Edge order from the reduction follows set iteration; draw it from rng instead.
+            deps.sort()
+            rng.shuffle(deps)
 
         candidate = {
             "theory": "step_precedence",
@@ -287,11 +448,12 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
             continue
 
         try:
-            twin = (
-                _make_balanced_twin(candidate, rng)
-                if balanced_twin
-                else _THEORY.make_twin(candidate)
-            )
+            if degree_matched_twin:
+                twin = _make_degree_matched_twin(candidate, rng)
+            elif balanced_twin:
+                twin = _make_balanced_twin(candidate, rng)
+            else:
+                twin = _THEORY.make_twin(candidate)
         except ValueError:
             continue
 
@@ -335,6 +497,7 @@ def synthesize_pair(
     seed=None,
     *,
     balanced_twin: bool = False,
+    degree_matched_twin: bool = False,
 ) -> tuple[dict, dict]:
     """
     Return (certified SAT dict, certified UNSAT dict) for a step_precedence puzzle.
@@ -342,11 +505,19 @@ def synthesize_pair(
     Both dicts have sat=True/False respectively. twin_path is not set here; the
     caller should set it before writing to disk. When balanced_twin=True, the
     UNSAT twin has the exact same dependency count as the SAT spec.
+    degree_matched_twin=True (requires balanced_twin=True and target_n >= 6) also keeps every
+    step's in- and out-degree and closes no cycle shorter than 4; see
+    _make_degree_matched_twin.
 
     Raises RuntimeError if budget is exhausted.
     """
     result = _synthesize_core(
-        target_n, target_N_ord, budget, seed, balanced_twin=balanced_twin
+        target_n,
+        target_N_ord,
+        budget,
+        seed,
+        balanced_twin=balanced_twin,
+        degree_matched_twin=degree_matched_twin,
     )
     if result is None:
         raise RuntimeError(

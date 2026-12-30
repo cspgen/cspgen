@@ -8,12 +8,14 @@ isolation, boundary validation, and the solver polarity guard regression.
 """
 
 import random
+from collections import Counter
 
 import pytest
 
 from generators.binary_clause_logic import backward_synthesizer
 from generators.binary_clause_logic.backward_synthesizer import (
     _all_variables_forced,
+    _preserves_critical_disjunction,
     synthesize,
     synthesize_pair,
 )
@@ -239,3 +241,46 @@ def test_generator_cli_target_true_count_roundtrip():
     ok, reason = verify_candidate(payload["spec"])
     assert ok is True, reason
 
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"n": 5}, "requires balanced_twin=True"),
+        ({"n": 3, "balanced_twin": True}, "requires n >= 4"),
+    ],
+)
+def test_paired_decoys_rejects_unsupported_arguments(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        synthesize_pair(seed=0, paired_decoys=True, **kwargs)
+
+
+@pytest.mark.parametrize("n", [None, 4, 5, 7, 14])
+def test_paired_decoys_twins_use_every_literal_equally_often(n):
+    def mentions(spec: dict) -> Counter:
+        """Count 2-CNF literals, which reads implications and disjunctions alike."""
+        found: Counter = Counter()
+        for clause in spec["clauses"]:
+            if clause["type"] == "assertion":
+                found[clause["lit"]["var"], clause["lit"]["negated"]] += 1
+            elif clause["type"] == "implication":
+                found[clause["ante"]["var"], not clause["ante"]["negated"]] += 1
+                found[clause["cons"]["var"], clause["cons"]["negated"]] += 1
+            else:
+                for lit in clause["literals"]:
+                    found[lit["var"], lit["negated"]] += 1
+        return found
+
+    theory = BinaryClauseLogicTheory()
+    for seed in range(8):
+        sat, unsat = synthesize_pair(
+            n=n, seed=seed, balanced_twin=True, paired_decoys=True
+        )
+        assert theory.solve(sat).sat is True
+        assert theory.solve(unsat).sat is False
+        assert _all_variables_forced(
+            _build_implication_graph(sat["propositions"], sat["clauses"]), sat["propositions"]
+        )
+        assert _preserves_critical_disjunction(sat["propositions"], sat["clauses"])
+        assert sum(a != b for a, b in zip(sat["clauses"], unsat["clauses"], strict=True)) == 2
+        assert mentions(sat) == mentions(unsat)
+        assert [c["type"] for c in sat["clauses"]] == [c["type"] for c in unsat["clauses"]]

@@ -759,7 +759,7 @@ def test_eval_matched_size_profile_and_audit(tmp_path: Path) -> None:
         if theory == "critical_path_scheduling":
             assert 5 <= len(spec["entities"]) <= 7
         elif theory == "step_precedence":
-            assert 4 <= len(spec["entities"]) <= 7
+            assert 7 <= len(spec["entities"]) <= 9
         elif theory == "parallel_workflow_cover":
             assert 6 <= len(spec["entities"]) <= 9
         elif theory == "bipartite_vertex_cover":

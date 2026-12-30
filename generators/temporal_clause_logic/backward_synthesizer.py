@@ -733,6 +733,8 @@ def _make_paired_decoy_twins(
     candidate: dict[str, Any],
     model: dict[str, list[bool]],
     rng: random.Random,
+    *,
+    shared_antecedent: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """
     Add two decoy clauses to a uniquely forced candidate and return (sat, unsat) twins.
@@ -747,6 +749,12 @@ def _make_paired_decoy_twins(
     with u, a at step horizon - 1 and v, w at step horizon. Both twins hence share every
     clause position and type, every slot mention, and how often a slot is asserted or
     assumed with the polarity opposite to its forced value.
+
+    A local rule still works there: v is concluded with both polarities, and the antecedents
+    of both clauses are themselves concluded somewhere only in the UNSAT twin. With
+    shared_antecedent=True (needs horizon >= 2), a = u and both twins also get the redundant
+    clause xF -> uF with x at step horizon - 2. Then the twins use every literal equally
+    often as antecedent and as consequent, and uT and uF are both concluded somewhere.
     """
     propositions: list[str] = candidate["propositions"]
     horizon: int = candidate["horizon"]
@@ -765,7 +773,7 @@ def _make_paired_decoy_twins(
         (u, a)
         for u in propositions
         for a in propositions
-        if u != a and not _forces(u, v) and not _forces(a, w)
+        if (u == a) == shared_antecedent and not _forces(u, v) and not _forces(a, w)
     ]
     if not pairs:
         raise ValueError("paired decoys: no antecedent slots distinct from the forcing parents")
@@ -779,7 +787,18 @@ def _make_paired_decoy_twins(
         rng,
         shuffle_literals=False,
     )
-    base = candidate["clauses"]
+    base = list(candidate["clauses"])
+    if shared_antecedent:
+        x = rng.choice(propositions)
+        base.append(
+            _build_contradicting_temporal_clause(
+                "disjunction" if rng.random() < 0.5 else "implication",
+                x, horizon - 2, not model[x][horizon - 2],
+                u, horizon - 1, model[u][horizon - 1],
+                rng,
+                shuffle_literals=False,
+            )
+        )
     order = list(range(len(base) + 2))
     rng.shuffle(order)
     twins = []
@@ -800,11 +819,16 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     *,
     balanced_twin: bool = False,
     paired_decoys: bool = False,
+    shared_decoy_antecedent: bool = False,
     target_true_count: int | None = None,
 ) -> tuple[dict[str, Any], SolveResult, dict[str, Any], SolveResult, str] | None:
     _validate_params(n, horizon, budget, seed, target_true_count=target_true_count)
     if paired_decoys and not balanced_twin:
         raise ValueError("paired_decoys requires balanced_twin=True")
+    if shared_decoy_antecedent and not paired_decoys:
+        raise ValueError("shared_decoy_antecedent requires paired_decoys=True")
+    if shared_decoy_antecedent and horizon is not None and horizon < 2:
+        raise ValueError(f"shared_decoy_antecedent requires horizon >= 2, got {horizon!r}")
     rng = random.Random(seed)
 
     for _ in range(budget):
@@ -819,13 +843,18 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
             stepped_extras=not paired_decoys,
         )
         paired_twin: dict[str, Any] | None = None
+        if shared_decoy_antecedent and actual_horizon < 2:
+            continue
         if paired_decoys:
             base_result = _THEORY.solve(candidate)
             if not base_result.sat:
                 continue
             try:
                 candidate, paired_twin = _make_paired_decoy_twins(
-                    candidate, base_result.formal_record["Model"], rng
+                    candidate,
+                    base_result.formal_record["Model"],
+                    rng,
+                    shared_antecedent=shared_decoy_antecedent,
                 )
             except ValueError:
                 continue
@@ -921,6 +950,7 @@ def synthesize_pair(
     *,
     balanced_twin: bool = False,
     paired_decoys: bool = False,
+    shared_decoy_antecedent: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """
     Return (certified SAT dict, certified UNSAT dict) or raise RuntimeError.
@@ -929,7 +959,9 @@ def synthesize_pair(
     and clause-type counts while preserving a cross-step contradiction SCC.
 
     paired_decoys=True (requires balanced_twin=True) also makes both twins name the same
-    (proposition, step) slots equally often; see _make_paired_decoy_twins.
+    (proposition, step) slots equally often. shared_decoy_antecedent=True (requires
+    paired_decoys=True and horizon >= 2) also makes both twins use every literal equally
+    often; see _make_paired_decoy_twins.
     """
     res = _synthesize_core(
         n=n,
@@ -938,6 +970,7 @@ def synthesize_pair(
         seed=seed,
         balanced_twin=balanced_twin,
         paired_decoys=paired_decoys,
+        shared_decoy_antecedent=shared_decoy_antecedent,
         target_true_count=target_true_count,
     )
     if res is None:
