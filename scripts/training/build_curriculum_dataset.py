@@ -504,16 +504,23 @@ def _synthesize_structural_theory_pair(
     seed_val = rng.randint(0, 2**31 - 1) if sub_seed is None else sub_seed
     frontier = size_profile == "frontier"
     if theory_name == "step_precedence":
+        # Below 7 steps hardly any graph has a twin with equal degrees and no cycle under 4.
         if frontier:
             target_n = rng.randint(10, 16)
+        elif size_profile == "eval_matched":
+            target_n = rng.randint(7, 9)
         else:
-            target_n = rng.randint(4, 7) if size_profile == "eval_matched" else rng.randint(5, 8)
+            target_n = rng.randint(8, 9)
+        target_n_ord = (2, 1000) if frontier else (6, 200)
+        if target_n == 7:
+            target_n_ord = (2, 120)
         return synthesize_step_precedence_pair(
             target_n=target_n,
-            target_N_ord=(2, 1000) if frontier else (2, 30),
+            target_N_ord=target_n_ord,
             budget=500,
             seed=seed_val,
             balanced_twin=True,
+            degree_matched_twin=True,
         )
     if theory_name == "binary_clause_logic":
         n = rng.randint(12, 16) if frontier else rng.randint(4, 7)
@@ -522,6 +529,7 @@ def _synthesize_structural_theory_pair(
             budget=500,
             seed=seed_val,
             balanced_twin=True,
+            paired_decoys=True,
         )
     if theory_name == "temporal_clause_logic":
         # Frontier stays under the synthesizer's 60-effective-clause cap: 8 * (4 + 1) = 40.
@@ -533,7 +541,8 @@ def _synthesize_structural_theory_pair(
             budget=500,
             seed=seed_val,
             balanced_twin=True,
-            **({"paired_decoys": True} if frontier else {}),
+            paired_decoys=True,
+            shared_decoy_antecedent=True,
         )
     raise ValueError(f"Unknown structural theory: {theory_name!r}")
 

@@ -8,6 +8,7 @@ import json
 import random
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import pytest
 
 from generators.temporal_clause_logic import backward_synthesizer
 from generators.temporal_clause_logic.backward_synthesizer import (
+    _preserves_critical_disjunction,
     synthesize,
     synthesize_pair,
 )
@@ -482,3 +484,55 @@ def test_paired_decoys_differ_only_in_two_antecedent_polarities(n: int, horizon:
             other = after[key] if key == "ante" else after[key][0]
             assert first == {**other, "negated": not other["negated"]}
             assert first["step"] == horizon - 1
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"horizon": 3}, "requires paired_decoys=True"),
+        ({"horizon": 1, "paired_decoys": True}, "requires horizon >= 2"),
+    ],
+)
+def test_shared_decoy_antecedent_rejects_unsupported_arguments(
+    kwargs: dict[str, Any], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        synthesize_pair(
+            n=4, seed=0, balanced_twin=True, shared_decoy_antecedent=True, **kwargs
+        )
+
+
+@pytest.mark.parametrize(
+    ("n", "horizon"), [(None, None), (3, 2), (3, 3), (4, 2), (4, 3), (8, 4)]
+)
+def test_shared_decoy_antecedent_twins_use_every_literal_equally_often(
+    n: int | None, horizon: int | None
+) -> None:
+    def mentions(spec: dict[str, Any]) -> Counter[tuple[str, int | None, bool]]:
+        """Count 2-CNF literals, which reads implications and disjunctions alike."""
+        found: Counter[tuple[str, int | None, bool]] = Counter()
+        for clause in spec["clauses"]:
+            if clause["type"] == "implication":
+                ante = clause["ante"]
+                lits = [{**ante, "negated": not ante["negated"]}, clause["cons"]]
+            else:
+                lits = clause.get("literals") or [clause["lit"]]
+            found.update((lit["var"], lit.get("step"), lit["negated"]) for lit in lits)
+        return found
+
+    for seed in range(5):
+        sat, unsat = synthesize_pair(
+            n=n,
+            horizon=horizon,
+            seed=seed,
+            balanced_twin=True,
+            paired_decoys=True,
+            shared_decoy_antecedent=True,
+        )
+        assert _THEORY.solve(sat).sat is True
+        assert _THEORY.solve(unsat).sat is False
+        assert _preserves_critical_disjunction(
+            sat["propositions"], sat["horizon"], sat["clauses"]
+        )
+        assert sum(a != b for a, b in zip(sat["clauses"], unsat["clauses"], strict=True)) == 2
+        assert mentions(sat) == mentions(unsat)
