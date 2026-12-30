@@ -1,6 +1,6 @@
 # Curriculum Training Dataset & Train/Eval Deduplication Guide
 
-**Status:** Active | **Builder:** `scripts/training/build_curriculum_dataset.py` | **Auditor:** `scripts/training/audit_dataset.py` | **Adapters:** `scripts/training/_macro_dag_training_adapters.py` | **Dedup:** `theories/dedup.py` | **CLI:** `python3 -m cspgen build-training-batch`, `python3 -m cspgen audit-dataset`
+**Status:** Active | **Builder:** `scripts/training/build_curriculum_dataset.py` | **Auditor:** `scripts/training/audit_dataset.py` | **Adapters:** `scripts/training/_macro_dag_training_adapters.py` | **Dedup:** `theories/dedup.py` | **Calibrator:** `scripts/training/calibrate_batch.py` | **CLI:** `python3 -m cspgen build-training-batch`, `python3 -m cspgen audit-dataset`, `python3 -m cspgen calibrate-batch`
 
 This guide documents how to generate deterministic, non-trivial, deduplicated `L0`-`L2` raw, RLVR, and SFT-chat training batches across all 8 Core Suite single theories and all 10 MacroDAG training motifs (the 9 topology motifs plus `negative_scale`, across `22` skeletons, plus legacy aliases `linear` and `converging`) at `$0` LLM cost.
 
@@ -353,14 +353,53 @@ To verify generated specs directly with the Core Suite verifiers and Gate 4 [`no
 
 ## 8. Calibration & Research Recipes
 
-Pair training runs with [Receiver Evaluation Guide](receiver_eval_guide.md) (`eval-pilot` and `analyze-eval`).
+Pair training runs with [Receiver Evaluation Guide](receiver_eval_guide.md) (`eval-pilot` and `analyze-eval`), then feed the report to `calibrate-batch`.
 
 ### Baseline difficulty gate (30%-70% band)
 
 Run `eval-pilot` on the target checkpoint **before** training:
-- **`< 10%` pass rate:** high risk of GRPO zero-gradient collapse (all-fail groups). Step down to single-theory `L0`-`L1`, `--bridge-mode explicit`, or `--prompt-style reasoning_json`.
+- **`< 10%` pass rate:** high risk of GRPO zero-gradient collapse (all-fail groups). Ease the puzzle: a smaller `--size-profile`, `--bridge-mode explicit`, or single theories instead of MacroDAGs.
 - **`30%`-`70%` pass rate:** target RLVR training band with strong reward variance.
-- **`> 90%` pass rate:** saturation. Escalate to `--bridge-mode latent`, `--eval-suite all`, or tighter `slack` / `deficit` bounds.
+- **`> 90%` pass rate:** saturation. Escalate to a larger `--size-profile`, `--bridge-mode latent`, `--eval-suite all`, or the tighter bounds listed below.
+
+**Prose is a separate axis.** Prose exists to convey the puzzle, so prose level is not a difficulty setting. If a slice collapses, rerun `eval-pilot` at `--level 0` as a diagnostic: a recovery at `L0` means the model was failing to read the puzzle, not to solve it. `--prompt-style reasoning_json` is a similar check on answer format.
+
+### Calibrating the next batch (`calibrate-batch`)
+
+`scripts/training/calibrate_batch.py` turns an `eval-pilot` report into `build-training-batch` configurations:
+
+```bash
+python3 -m cspgen calibrate-batch /tmp/eval_l2_latent.json \
+  --build-manifest generated/training/manifest.json --seed 43 \
+  --output /tmp/next_batch.json
+```
+
+Current settings default to those of `build-training-batch`; `--build-manifest` or explicit flags replace them. Builder settings are global per run, so the output has one record per slice (`slices`) and groups slices with equal settings into `batches`, each with a `config` and an equivalent `argv`.
+
+| Pass rate | Band | Move |
+|---|---|---|
+| `< 10%` | `collapsed` | 2 rungs easier |
+| `10%` to `< 30%` | `below_band` | 1 rung easier |
+| `30%`-`70%` | `in_band` | hold |
+| `> 70%` to `90%` | `above_band` | 1 rung harder |
+| `> 90%` | `saturated` | 2 rungs harder |
+| fewer than `--min-trials` (`10`) valid trials | `insufficient_data` | hold |
+
+A move takes one rung on each knob in the order below before returning to the first knob. Rungs that would not change a slice are skipped, and `ladder_exhausted` reports when too few remain. `levels` and `prompt_style` are never changed.
+
+| Knob | Easier to harder | Applies to |
+|---|---|---|
+| `size_profile` | `eval_matched`, `default`, `frontier` | Single theories. `pair_exclusion`, `binary_clause_logic` and `temporal_clause_logic` draw the same sizes under the first two profiles; `bipartite_vertex_cover` differs only when the deficit range starts at `1`, and `parallel_workflow_cover` only when the slack range starts at `0` |
+| `bridge_modes` | `explicit`, both, `latent` | MacroDAG motifs. `latent` makes the solver compute upstream values, which is reasoning dependency rather than wording |
+| `slack_range` | larger to smaller | `bipartite_vertex_cover`, `critical_path_scheduling` |
+| `deficit_range` | larger to smaller | `critical_path_scheduling`, and motifs with an adjustable `critical_path_scheduling` sink: `linear_2`, `fan_in`, `negative_scale` |
+
+Bounds are left alone elsewhere because the builder derives instance size from the same `slack` / `deficit` draw. For example, moving `parallel_workflow_cover` from slack `2` to `0` cuts it from about `24` to `8` entities, so a tighter bound is not clearly a harder puzzle.
+
+- **API errors:** trials failing with `receiver_error`, `missing_response` or `invalid_response_entry` are excluded from pass rates. Reports without `trials`, and `--oracle` reports, are refused.
+- **Confidence:** `confidence` is `low` when the 95% Wilson interval reaches into a band that would call for a different direction.
+- **Motif coverage:** `eval-pilot` classifies motifs by topology, so `budget_*` skeletons count toward `linear_2` and `negative_scale` never appears in a report.
+- **Repeated data:** a held slice built with the previous seed can regenerate the previous batch; pass a new `--seed`.
 
 ### Four core research targets
 

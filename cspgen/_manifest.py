@@ -977,6 +977,121 @@ STAGES: list[dict[str, Any]] = [
         ],
     },
     {
+        "name": "calibrate-batch",
+        "description": (
+            "Recommend next build-training-batch configs from an eval-pilot report, moving each "
+            "theory or motif toward the 30%-70% pass-rate band. Uses problem-side knobs only "
+            "(size profile, slack/deficit tightness, bridge mode) and never changes prose levels."
+        ),
+        "reads": "One eval-pilot JSON report; optionally a build-training-batch manifest.json (--build-manifest).",
+        "writes": "Optional JSON result (--output); stdout (--json or a text summary with runnable commands).",
+        "positional_args": ["report"],
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "report": {"type": "string", "description": "Positional. eval-pilot JSON report path (non-oracle run)."},
+                "build_manifest": {"type": "string", "description": "Read current settings from this build-training-batch manifest.json (flags override it)."},
+                "size_profile": {"type": "string", "enum": ["eval_matched", "default", "frontier"], "description": "Current size profile (default: eval_matched)."},
+                "slack_range": {"type": "string", "description": "Current SAT slack range MIN,MAX (default: 0,2)."},
+                "deficit_range": {"type": "string", "description": "Current UNSAT deficit range MIN,MAX (default: 1,2)."},
+                "levels": {"type": "string", "description": "Prose levels to carry through; never changed by calibration (default: 0,1,2)."},
+                "bridge_modes": {"type": "string", "description": "Current MacroDAG bridge modes (default: explicit,latent)."},
+                "prompt_style": {"type": "string", "enum": ["json_only", "reasoning_json"], "description": "Prompt style to carry through; never changed by calibration (default: json_only)."},
+                "pairs_per_theory": {"type": "integer", "description": "Pairs per single theory in the emitted configs (default: 2)."},
+                "pairs_per_motif": {"type": "integer", "description": "Pairs per MacroDAG motif in the emitted configs (default: 2)."},
+                "seed": {"type": "integer", "description": "Seed for the emitted configs (default: 42, or the build manifest's seed)."},
+                "output_root": {"type": "string", "default": "generated/training_next", "description": "Parent of the emitted per-batch output_dir values."},
+                "min_trials": {"type": "integer", "default": 10, "description": "Minimum valid trials before a slice is moved (default: 10)."},
+                "output": {"type": "string", "description": "Write the pure-ASCII JSON result to this path."},
+                "json": {"type": "boolean", "default": False, "description": "Emit the pure-ASCII JSON result or error envelope to stdout."},
+            },
+            "required": ["report"],
+        },
+        "output_schema": {
+            "type": "object",
+            "properties": {
+                "ok": {"type": "boolean"},
+                "error_code": {"type": ["string", "null"]},
+                "retryable": {"type": ["boolean", "null"]},
+                "message": {"type": ["string", "null"]},
+                "hint": {"type": ["string", "null"]},
+                "schema_version": {"type": "string"},
+                "target_band": {"type": "array", "items": {"type": "number"}},
+                "min_trials": {"type": "integer"},
+                "source": {
+                    "type": "object",
+                    "properties": {
+                        "model": {"type": ["string", "null"]},
+                        "bridge_mode": {"type": "string", "enum": ["explicit", "latent"]},
+                        "total_trials": {"type": "integer"},
+                        "infra_error_trials": {"type": "integer"},
+                    },
+                },
+                "current_settings": {"type": "object"},
+                "slices": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "slice": {"type": "string"},
+                            "kind": {"type": "string", "enum": ["single_theory", "macro_dag"]},
+                            "name": {"type": "string"},
+                            "batch_id": {"type": "string"},
+                            "band": {"type": "string", "enum": ["collapsed", "below_band", "in_band", "above_band", "saturated", "insufficient_data"]},
+                            "action": {"type": "string", "enum": ["ease", "hold", "harden", "exhausted"]},
+                            "confidence": {"type": "string", "enum": ["ok", "low"]},
+                            "total_trials": {"type": "integer"},
+                            "infra_error_trials": {"type": "integer"},
+                            "valid_trials": {"type": "integer"},
+                            "passed_trials": {"type": "integer"},
+                            "pass_rate": {"type": ["number", "null"]},
+                            "pass_rate_ci95": {"type": ["array", "null"], "items": {"type": "number"}},
+                            "evaluated_levels": {"type": "array", "items": {"type": "integer"}},
+                            "changes": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "knob": {"type": "string", "enum": ["size_profile", "slack_range", "deficit_range", "bridge_modes"]},
+                                        "from": {"type": ["string", "array"]},
+                                        "to": {"type": ["string", "array"]},
+                                    },
+                                },
+                            },
+                            "rungs_requested": {"type": "integer"},
+                            "rungs_applied": {"type": "integer"},
+                            "ladder_exhausted": {"type": "boolean"},
+                            "notes": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                },
+                "batches": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "batch_id": {"type": "string"},
+                            "slices": {"type": "array", "items": {"type": "string"}},
+                            "config": {"type": "object"},
+                            "argv": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                },
+                "warnings": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "notes": [
+            "build-training-batch settings are global per run, so slices needing the same settings share one entry in 'batches'. Each 'config' is a build-training-batch input object and 'argv' is the equivalent command.",
+            "Trials that failed with receiver_error, missing_response or invalid_response_entry are excluded from pass rates. Reports without 'trials' and --oracle reports are refused.",
+            "Prose levels and prompt style are carried through unchanged; collapsed slices may carry an advisory diagnostic note instead.",
+            "Exit codes: 0 on success, 1 on an unusable report or invalid settings.",
+        ],
+        "examples": [
+            "python3 -m cspgen calibrate-batch /tmp/eval_l2_latent.json --json",
+            "python3 -m cspgen calibrate-batch /tmp/eval_l2_latent.json --build-manifest generated/training/manifest.json --seed 43 --output /tmp/next_batch.json",
+        ],
+    },
+    {
         "name": "doctor",
         "description": (
             "Run a fast (< 2s) read-only offline health and inventory check "

@@ -65,6 +65,9 @@ from scripts.training.audit_dataset import build_parser as build_audit_dataset_p
 from scripts.training.build_curriculum_dataset import (
     build_parser as build_training_batch_parser,
 )
+from scripts.training.calibrate_batch import (
+    build_parser as build_calibrate_batch_parser,
+)
 from tools.fetch_catalogs import build_parser as build_fetch_catalogs_parser
 from tools.pair_exclusion.explore_lmin import build_parser as build_explore_parser
 from tools.verify_puzzle import build_parser as build_verify_parser
@@ -94,6 +97,7 @@ _NON_SYNTHESIZE_PARSERS: dict[str, Callable[[], argparse.ArgumentParser]] = {
     "batch-prose": build_batch_prose_parser,
     "build-training-batch": build_training_batch_parser,
     "audit-dataset": build_audit_dataset_parser,
+    "calibrate-batch": build_calibrate_batch_parser,
     "doctor": build_doctor_parser,
     "fetch-catalogs": build_fetch_catalogs_parser,
 }
@@ -906,6 +910,40 @@ def test_batch_prose_dry_run_json_is_side_effect_free_and_empty_glob_errors(
     assert empty_proc.returncode == 1
     assert empty_proc.stderr == ""
     _assert_error_envelope(json.loads(empty_proc.stdout), "INVALID_ARGS")
+
+
+def test_calibrate_batch_json_output_and_error_conform(tmp_path: Path) -> None:
+    trial = {
+        "kind": "single_theory",
+        "theory": "step_precedence",
+        "level": 0,
+        "passed": True,
+        "reason": None,
+    }
+    bucket = {"total_trials": 10, "passed_trials": 10, "pass_rate": 1.0, "pass_rate_ci95": None}
+    report = {
+        "model": "test/model",
+        "oracle": False,
+        "bridge_mode": "latent",
+        "summary": {
+            "by_theory": {"step_precedence": bucket},
+            "macro_dag_yield": {"by_motif": {}},
+        },
+        "trials": [trial] * 10,
+    }
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    proc = _run_cli("calibrate-batch", str(path), "--json")
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["slices"][0]["changes"]
+    _assert_stage_output_conforms("calibrate-batch", payload)
+
+    missing = _run_cli("calibrate-batch", str(tmp_path / "missing.json"), "--json")
+    assert missing.returncode == 1
+    error = json.loads(missing.stdout)
+    _assert_error_envelope(error, "INVALID_ARGS")
+    _assert_stage_output_conforms("calibrate-batch", error)
 
 
 def test_audit_dataset_json_envelopes_and_invalid_cli_args(tmp_path: Path) -> None:

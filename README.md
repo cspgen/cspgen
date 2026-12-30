@@ -29,7 +29,7 @@ Certified constraint-satisfaction puzzle generator with multi-solver verificatio
 - **N-unit `MacroDAG` composition** across 22 skeletons / 44 certified twin files and 9 topology motifs (10 training motifs including `negative_scale`), with compile-time dimensional port typing (`theories/dimensions.py`), `InjectContract` affine transfers, `ENTITY_SET` projection, and single-UNSAT-core isolation (TC4).
 - **Multi-solver verification & certificates:** Pure-Python replay validators, polynomial Min-Max dual UNSAT certificates, Gate 1-3 minimal-defect checks, opt-in Gate 4 non-triviality cliffs, and cross-solver agreement (`Z3+BFS`, `NetworkX`, `Clingo/ASP`, `graphlib`).
 - **Template-First prose cascade (`L0`-`L3`):** Deterministic `$0` rendering for `L0`-`L2` and optional LLM `adapt()` + round-trip equivalence gating at `L3` (requires `.[llm]`).
-- **Training & evaluation pipelines:** Stratified `raw` / `rlvr` / `sft_chat` batch generation, SHA-256 & leakage auditing, oracle completion scoring, and paired evaluation reports across 13 CLI subcommands.
+- **Training & evaluation pipelines:** Stratified `raw` / `rlvr` / `sft_chat` batch generation, SHA-256 & leakage auditing, oracle completion scoring, and paired evaluation reports across 14 CLI subcommands.
 
 ## Quick Start
 
@@ -87,7 +87,7 @@ CSPGEN_REQUIRE_EXTERNAL_CATALOGS=1 .venv/bin/python -m pytest -m catalog
 
 ### Guides
 - [MacroDAG Guide](docs/guides/macro_dag_guide.md) -- wiring, backward calibration, motifs, and training mode
-- [Training Dataset Guide](docs/guides/training_dataset_guide.md) -- `build-training-batch`, export formats, RLVR scoring, calibration recipes, and `audit-dataset`
+- [Training Dataset Guide](docs/guides/training_dataset_guide.md) -- `build-training-batch`, export formats, RLVR scoring, `audit-dataset`, and pass-rate calibration with `calibrate-batch`
 - [Receiver Evaluation Guide](docs/guides/receiver_eval_guide.md) -- `eval-pilot`, blind prompts, witness/UNSAT cert contracts, and `analyze-eval`
 - [Agent Operator Cookbook](docs/guides/agent_operator_cookbook.md) -- `--json` envelopes, error codes, and automation recipes
 - [Two-Path Prose Guide](docs/guides/two_path_prose_guide.md) -- Template-First Cascade (`L0`-`L2` template, `L3` `adapt()`)
