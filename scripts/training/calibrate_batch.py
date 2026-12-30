@@ -226,9 +226,6 @@ def _size_rung_differs(name: str, profile: str, settings: Mapping[str, Any]) -> 
     if name == "bipartite_vertex_cover":
         # Both profiles start at target_tau = 2 * deficit once deficit >= 2.
         return settings["deficit_range"][0] == 1
-    if name == "parallel_workflow_cover":
-        # With slack >= 1, Gate 4 headroom sets the size under both profiles.
-        return settings["slack_range"] == (0, 0)
     return True
 
 

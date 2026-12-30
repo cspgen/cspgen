@@ -243,7 +243,6 @@ def test_mixed_theories_and_motifs_share_only_equal_settings() -> None:
         "binary_clause_logic",
         "temporal_clause_logic",
         "pair_exclusion",
-        "parallel_workflow_cover",
     ],
 )
 def test_equal_small_profiles_skip_the_no_op_rung(theory: str) -> None:
@@ -373,7 +372,7 @@ def test_tighter_bounds_shrink_other_scalar_theories() -> None:
         ("bipartite_vertex_cover", (0, 2), (2, 2), 300),
         ("binary_clause_logic", (0, 2), (1, 2), 100),
         ("temporal_clause_logic", (0, 2), (1, 2), 40),
-        ("parallel_workflow_cover", (1, 1), (1, 2), 60),
+        ("parallel_workflow_cover", (1, 1), (1, 2), 40),
         ("parallel_workflow_cover", (0, 0), (1, 2), 20),
     ],
 )
