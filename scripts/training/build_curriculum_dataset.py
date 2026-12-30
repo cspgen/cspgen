@@ -149,6 +149,8 @@ _PAIR_EXCLUSION_OBJECTS = (14, 14)
 _FRONTIER_PAIR_EXCLUSION_OBJECTS = (14, 15)
 # At tau = 2 nearly all graphs are the same double star, which DedupIndex accepts once.
 _PAIR_EXCLUSION_MIN_TAU = 3
+# audit-dataset --verify-oracles enumerates every shortest plan, at about 6 s per million.
+_PAIR_EXCLUSION_MAX_SHORTEST_PLANS = 2_000_000
 # Minimum degree 3 makes edge count, not tau, drive prompt length. At these edge
 # counts L2 prompts stay near 5,600 characters (weighted_exclusion spends more
 # per edge because every entity also gets a weight sentence).
@@ -210,10 +212,14 @@ def _synthesize_sized_pair_exclusion_pair(
     min_tau = max(_PAIR_EXCLUSION_MIN_TAU, 2 * deficit)
     max_tau = max(min_tau, (n_objects - 2) // 2 - slack)
     target_tau = rng.choice((min_tau, max_tau))
+    # Large user-supplied slack or deficit needs more objects than the profile draws. Each
+    # solve is then too slow to throw away a pair for its number of plans.
+    required_objects = 2 * (target_tau + slack) + 2
+    limit_plans = required_objects <= n_objects
     return synthesize_pair_exclusion_pair(
         target_tau=target_tau,
-        # Large user-supplied slack or deficit needs more objects than the profile draws.
-        n_objects=max(n_objects, 2 * (target_tau + slack) + 2),
+        n_objects=max(n_objects, required_objects),
+        target_N_paths=(1, _PAIR_EXCLUSION_MAX_SHORTEST_PLANS) if limit_plans else None,
         budget=400,
         seed=seed_val,
         slack=slack,
