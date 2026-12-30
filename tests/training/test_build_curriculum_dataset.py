@@ -1213,18 +1213,22 @@ def test_frontier_pair_exclusion_without_nontriviality_needs_no_catalog() -> Non
     assert taus == {3, 4}
 
 
-def test_frontier_caps_prompt_length_and_trap_width_at_default_ranges(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("theories", "pairs"),
+    [
+        (("bipartite_vertex_cover", "weighted_exclusion", "temporal_clause_logic"), 12),
+        (("parallel_workflow_cover",), 3),
+    ],
+)
+def test_frontier_caps_prompt_length_at_default_ranges(
+    tmp_path: Path, theories: tuple[str, ...], pairs: int
+) -> None:
     out_dir = tmp_path / "wide_slack"
     manifest = build_curriculum_dataset(
         seed=7,
-        pairs_per_theory=12,
+        pairs_per_theory=pairs,
         pairs_per_motif=0,
-        theories=(
-            "bipartite_vertex_cover",
-            "weighted_exclusion",
-            "parallel_workflow_cover",
-            "temporal_clause_logic",
-        ),
+        theories=theories,
         levels=(2,),
         slack_range=(2, 2),
         deficit_range=(1, 2),
@@ -1237,7 +1241,120 @@ def test_frontier_caps_prompt_length_and_trap_width_at_default_ranges(tmp_path: 
         assert len(rec["prompt"]) <= _FRONTIER_PROMPT_CHARS, rec["record_id"]
         if rec["theory"] == "parallel_workflow_cover":
             assert 24 <= len(rec["spec"]["entities"]) <= 32
-            assert rec["spec"]["Antichain_size"] <= 8
+
+
+def test_capped_frontier_pair_keeps_smallest_when_all_draws_exceed_the_cap() -> None:
+    sizes = iter([50, 45, 48] + [60] * 100)
+    drawn: list[int] = []
+
+    def _synthesize(seed: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        drawn.append(seed)
+        size = next(sizes)
+        return {"size": size}, {"size": -size}
+
+    pair = bcd._capped_frontier_pair(_synthesize, lambda sat_spec: sat_spec["size"], 40, 7)
+    assert pair == ({"size": 45}, {"size": -45})
+    assert len(drawn) == len(set(drawn)) == bcd._FRONTIER_CAP_DRAWS
+    assert drawn[0] == 7
+
+
+def test_capped_frontier_pair_stops_at_the_first_draw_within_the_cap() -> None:
+    sizes = iter([50, 40, 30])
+    pair = bcd._capped_frontier_pair(
+        lambda _seed: ({"size": next(sizes)}, {}), lambda sat_spec: sat_spec["size"], 40, 7
+    )
+    assert pair == ({"size": 40}, {})
+
+
+@pytest.mark.parametrize("slack", range(4))
+@pytest.mark.parametrize("deficit", range(1, 4))
+def test_frontier_parallel_workflow_cover_prefers_random_dags(
+    slack: int, deficit: int, capture_request: Callable[..., dict[str, Any]]
+) -> None:
+    request = capture_request("parallel_workflow_cover", "frontier", 0, slack, deficit)
+    assert request.get("varied_ends", False) is (slack <= 2 and deficit <= 2)
+
+
+def test_frontier_parallel_workflow_cover_falls_back_to_narrow_traps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real, calls = bcd.synthesize_parallel_workflow_cover_pair, []
+
+    def _no_random_dag(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        calls.append(kwargs)
+        if kwargs.get("varied_ends"):
+            raise RuntimeError("retries exhausted")
+        return real(**kwargs)
+
+    monkeypatch.setattr(bcd, "synthesize_parallel_workflow_cover_pair", _no_random_dag)
+    for seed in range(12):
+        calls.clear()
+        sat_spec, unsat_spec = bcd._synthesize_scalar_theory_pair(
+            "parallel_workflow_cover",
+            random.Random(seed),
+            2,
+            1 + seed % 2,
+            check_nontriviality=True,
+            size_profile="frontier",
+        )
+        assert [bool(c.get("varied_ends")) for c in calls[:2]] == [True, False]
+        assert 24 <= len(sat_spec["entities"]) <= 32
+        # Wider traps make DedupIndex's exact isomorphism check exponential.
+        assert sat_spec["Antichain_size"] <= 8
+        _assert_sat_unsat_twins(sat_spec, unsat_spec)
+        _assert_gate4_clean(sat_spec, unsat_spec)
+
+
+@pytest.mark.parametrize(("slack", "pairs", "max_accuracy"), [(0, 150, 0.76), (1, 80, 0.86)])
+def test_frontier_source_and_sink_counts_do_not_reveal_the_verdict(
+    slack: int, pairs: int, max_accuracy: float
+) -> None:
+    # Best threshold on workers - max(sources, sinks). Plain random DAGs reach about 0.85 at
+    # slack 0 and 0.96 at slack 1; the default profile reaches about 0.68 and 0.79.
+    rng = random.Random(11)
+    margins: list[tuple[int, bool]] = []
+    for i in range(pairs):
+        for spec in bcd._synthesize_scalar_theory_pair(
+            "parallel_workflow_cover",
+            rng,
+            slack,
+            1 + i % 2,
+            check_nontriviality=True,
+            size_profile="frontier",
+        ):
+            deps = spec["dependencies"]
+            sources = set(spec["entities"]) - {v for _, v in deps}
+            sinks = set(spec["entities"]) - {u for u, _ in deps}
+            margins.append((spec["workers"] - max(len(sources), len(sinks)), spec["sat"]))
+    accuracy = max(
+        sum((margin >= cut) == sat for margin, sat in margins) / len(margins)
+        for cut in {margin for margin, _ in margins}
+    )
+    assert accuracy <= max_accuracy
+
+
+def test_frontier_temporal_twins_name_the_same_slots() -> None:
+    rng = random.Random(11)
+    for _ in range(25):
+        twins = bcd._synthesize_structural_theory_pair(
+            "temporal_clause_logic", rng, size_profile="frontier"
+        )
+        _assert_sat_unsat_twins(*twins)
+        mentions, shapes = [], []
+        for spec in twins:
+            literals = [
+                [c["lit"]] if c["type"] == "assertion"
+                else [c["ante"], c["cons"]] if c["type"] == "implication"
+                else c["literals"]
+                for c in spec["clauses"]
+            ]
+            # Same slots in the same places, so only polarity separates the twins.
+            mentions.append([[(lit["var"], lit.get("step")) for lit in lits] for lits in literals])
+            shapes.append([c["type"] for c in spec["clauses"]])
+        assert mentions[0] == mentions[1]
+        assert shapes[0] == shapes[1]
+        named = {slot for lits in mentions[0] for slot in lits if slot[1] is not None}
+        assert len(named) == len(twins[0]["propositions"]) * (twins[0]["horizon"] + 1)
 
 
 def test_frontier_leaves_macro_dag_units_unchanged(tmp_path: Path) -> None:

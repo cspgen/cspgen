@@ -117,7 +117,7 @@ All flags match `cspgen/_manifest.py` (`python3 -m cspgen build-training-batch -
 | `--shard-size` | `500` | Maximum records per shard (`>= 1`) |
 | `--format` | `jsonl` | Output shard format (`jsonl` or `json`) |
 | `--max-attempts-per-pair` | `80` | Maximum synthesis + dedup retries per pair slot before raising `RuntimeError` |
-| `--check-nontriviality` / `--no-check-nontriviality` | `--check-nontriviality` | Enforce Gate 4 [`nontriviality-cliff`] scalar non-triviality cliffs across scalar-bounded units |
+| `--check-nontriviality` / `--no-check-nontriviality` | `--check-nontriviality` | Enforce Gate 4 [`nontriviality-cliff`] scalar non-triviality cliffs across scalar-bounded units. `--size-profile frontier` always enforces them for `bipartite_vertex_cover`, `weighted_exclusion`, and `pair_exclusion` |
 | `--include-rlvr-fields` / `--no-include-rlvr-fields` | `--no-include-rlvr-fields` | Attach `name_map` / `unit_name_maps`, `require_unsat_cert`, `prompt`, and `oracle_response` to raw records |
 | `--export-format` | `raw` | Record export schema (`raw`, `rlvr`, or `sft_chat`) |
 | `--twin-split` | `paired` | SAT/UNSAT twin arrangement (`paired`, `shuffled`, or `separate_shards`) |
@@ -140,7 +140,7 @@ Every pair slot generates one SAT twin (`sat: true`) and one UNSAT twin (`sat: f
 |---|---|---|---|
 | `critical_path_scheduling` | `target_n in [5, 7]`, `duration_range=(1, 4)`, `target_critical_path_min = max(3 + deficit, 4)`, `max = min + 5` | `target_n in [6, 9]`, `duration_range=(1, 4)`, `target_critical_path_min = max(4 + deficit, 6)`, `max = min + 6` | `target_n in [12, 16]`, `duration_range=(1, 8)`, `target_critical_path_min = max(20, 12 + deficit)`, `max = min + 16` |
 | `weighted_exclusion` | `target_cut_weight = float(max(3, 2 * deficit + 1) + randint(0, 2))` | `target_cut_weight = float(max(4, 2 * deficit + 2) + randint(0, 3))` | `target_cut_weight = float(max(10, 2 * deficit + 6) + randint(0, 4))`, `frontier=True` (mixed-side cover, minimum degree `3`), at most `41` conflicts preferred |
-| `parallel_workflow_cover` | `target_antichain_size=None` (chosen via `_feasible_pwc_trap_alphas()`); `n in [5, 8]` (`slack == 0`, no Gate 4 [`nontriviality-cliff`]), `[6, 9]` with `prefer_general_small=True` (`slack == 0`, Gate 4 [`nontriviality-cliff`]), else `[min_n, min_n + 7]` scanning `cand in 6..27` | `target_antichain_size=None`; `n in [7, 13]` (`slack == 0`, no Gate 4 [`nontriviality-cliff`]), else `[min_n, max(min_n + 6, 18)]` scanning `cand in 9..27` | `slack <= 1` and `deficit <= 2`: random DAGs with `n in [16 + 2 * slack, 24]`, `prefer_general_small=True`; else planted traps with `n = max(16, min_n + 4) + randint(0, 8)` (`24..32` at `slack == 2`), width at most `8` preferred |
+| `parallel_workflow_cover` | `target_antichain_size=None` (chosen via `_feasible_pwc_trap_alphas()`); `n in [5, 8]` (`slack == 0`, no Gate 4 [`nontriviality-cliff`]), `[6, 9]` with `prefer_general_small=True` (`slack == 0`, Gate 4 [`nontriviality-cliff`]), else `[min_n, min_n + 7]` scanning `cand in 6..27` | `target_antichain_size=None`; `n in [7, 13]` (`slack == 0`, no Gate 4 [`nontriviality-cliff`]), else `[min_n, max(min_n + 6, 18)]` scanning `cand in 9..27` | `slack <= 2` and `deficit <= 2`: random DAGs with `varied_ends=True` and `n in [16 + 2 * slack, 24]` (`[24, 28]` at `slack == 2`); otherwise, or if no random DAG qualifies within `3000` samples, planted traps with `n = max(16, min_n + 4) + randint(0, 8)` (`24..32` at `slack == 2`), width at most `8` preferred |
 | `bipartite_vertex_cover` | `min_tau = max(2, 2 * deficit)`, `target_tau in [min_tau, min_tau + 1]`, `prefer_general_small=True` | `target_tau = max(3, 2 * deficit) + randint(0, 1)` | `target_tau = max(7, 2 * deficit + 2) + (randint(0, 1) if slack < 2 else 0)`, `frontier=True` (mixed-side cover, minimum degree `3`), at most `46` edges preferred |
 | `pair_exclusion` | `target_tau = max(2, 2 * deficit) + (randint(0, 1) if deficit == 1 else 0)`, `n_objects = 2 * (target_tau + slack) + 2 + randint(0, 1)`, `budget=400` | Same as `eval_matched` | `min_tau = max(3, 2 * deficit)`, `max_tau = max(min_tau, min(min_tau + 1, 6 - slack))`; `target_tau in [min_tau, max_tau]` if `deficit == 1`, else `max_tau`; same `n_objects` formula and `budget` |
 
@@ -152,7 +152,7 @@ These theories have `has_scalar_bound() == False` (`slack` and `deficit` in `cur
 |---|---|
 | `step_precedence` | `target_n in [4, 7]` (`eval_matched`), `[5, 8]` (`default`), or `[10, 16]` (`frontier`); `target_N_ord=(2, 30)`, or `(2, 1000)` under `frontier`; `balanced_twin=True` |
 | `binary_clause_logic` | `n in [4, 7]`, or `[12, 16]` under `frontier`; `balanced_twin=True` (Note: `binary_clause_logic` specs omit top-level `spec["sat"]`; the emitted dataset record sets `sat` explicitly from pair polarity) |
-| `temporal_clause_logic` | `n in [3, 4]`, `horizon in [2, 3]`, or `n in [7, 8]`, `horizon=4` under `frontier` (`35`-`47` effective clauses, below the synthesizer's cap of `60`); `balanced_twin=True` |
+| `temporal_clause_logic` | `n in [3, 4]`, `horizon in [2, 3]`, or `n in [7, 8]`, `horizon=4` under `frontier` (about `37`-`47` effective clauses, below the synthesizer's cap of `60`); `balanced_twin=True`, plus `paired_decoys=True` under `frontier` (both twins name the same `(proposition, step)` slots, so an unnamed slot no longer marks the UNSAT twin) |
 
 ### Frontier profile
 
@@ -161,7 +161,12 @@ These theories have `has_scalar_bound() == False` (`slack` and `deficit` in `cur
 - **MacroDAG units keep their sizes.** Stacking frontier-sized units, plus `latent` distractor supergraphs, would multiply prompt length far beyond typical `max_prompt_length` settings. Use `--pairs-per-motif 0` for a purely single-theory frontier batch.
 - **Prompt length.** At the default `--slack-range` and `--deficit-range`, `L2` user prompts stay near or below `5,600` characters. `bipartite_vertex_cover` and `weighted_exclusion` redraw up to `32` times to meet the edge limits in the table, then keep the sparsest graph drawn. Larger slack or deficit values can therefore exceed that length; add `--max-prompt-chars` for a hard limit.
 - **Gate 4 [`nontriviality-cliff`].** `bipartite_vertex_cover`, `weighted_exclusion`, and `pair_exclusion` always satisfy the cliffs, even under `--no-check-nontriviality`.
-- **`pair_exclusion` cost.** Exact search grows exponentially with `n_objects`, so `target_tau + slack` stops at `6` unless the deficit floor needs more. At `slack=2`, `deficit=2` this leaves the same `target_tau=4` as the other profiles, at up to about `15` seconds per pair.
+- **What gets harder.** Larger is not always harder to decide:
+  - `bipartite_vertex_cover` and `weighted_exclusion` can no longer be solved by peeling degree-1 vertices, but a greedy cover and a greedy matching or flow still settle nearly every instance.
+  - `binary_clause_logic` and `temporal_clause_logic` need longer unit-propagation chains, not search.
+  - `parallel_workflow_cover` random DAGs (`slack <= 2`, `deficit <= 2`): counting the widest dependency level proves about half of the UNSAT twins, versus all of them in the other profiles. Planted traps (larger slack or deficit) are bigger, but that count still proves every UNSAT twin.
+- **`parallel_workflow_cover` cost.** At `slack=2`, roughly one random DAG in `1,000` meets Gate 4 [`nontriviality-cliff`], so a pair takes about `2` seconds on average and up to about `10`.
+- **`pair_exclusion` cost.** Exact search grows exponentially with `n_objects`, so `target_tau + slack` stops at `6` unless the deficit floor needs more. At `slack=2`, `deficit=2` this leaves the same `target_tau=4` as the other profiles, at up to about `15` seconds per pair. At every `deficit >= 3`, `target_tau` is `2 * deficit`, also the same as `default`.
 - **Fewer independent cross-checks.** Most frontier instances exceed the brute-force solvers' size caps (`BF_CAP`), so verification relies on the primary solvers and certificates.
 
 ### MacroDAG Motifs (`10` Active + `2` Legacy Aliases across `22` Skeletons)

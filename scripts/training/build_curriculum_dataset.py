@@ -153,6 +153,7 @@ _FRONTIER_MAX_EDGES = {"bipartite_vertex_cover": 46, "weighted_exclusion": 41}
 # parallel tasks: easy to solve, and exponential for DedupIndex's exact isomorphism check.
 _FRONTIER_MAX_TRAP_WIDTH = 8
 _FRONTIER_CAP_DRAWS = 32
+_FRONTIER_RANDOM_DAG_RETRIES = 3000
 PROMPT_STYLE_SYSTEM_PROMPTS: dict[str, str] = {
     "json_only": DEFAULT_SYSTEM_PROMPT,
     "reasoning_json": (
@@ -197,7 +198,8 @@ def _synthesize_frontier_scalar_theory_pair(
     """Synthesize one frontier-sized SAT+UNSAT pair for a scalar-bounded single theory.
 
     bipartite_vertex_cover, weighted_exclusion and pair_exclusion are always Gate 4
-    clean here, even with check_nontriviality=False.
+    clean here, even with check_nontriviality=False. The first two get that from
+    frontier=True, so check_nontriviality is not passed to them.
     """
     if theory_name == "bipartite_vertex_cover":
         # 2 * deficit + 2 leaves Gate 4 headroom above the maximal-matching bound tau / 2.
@@ -212,7 +214,6 @@ def _synthesize_frontier_scalar_theory_pair(
                 max_retries=200,
                 slack=slack,
                 deficit=deficit,
-                check_nontriviality=check_nontriviality,
                 frontier=True,
             ),
             lambda sat_spec: len(sat_spec["edges"]),
@@ -234,18 +235,23 @@ def _synthesize_frontier_scalar_theory_pair(
             check_nontriviality=check_nontriviality,
         )
     if theory_name == "parallel_workflow_cover":
-        if slack <= 1 and deficit <= 2:
-            # Random DAGs: more varied than planted traps, but Gate 4 needs a greedy
-            # gap above slack, which they almost never reach at slack >= 2.
-            return synthesize_parallel_workflow_cover_pair(
-                n=rng.randint(16 + 2 * slack, 24),
-                max_retries=600,
-                seed=seed_val,
-                slack=slack,
-                deficit=deficit,
-                check_nontriviality=check_nontriviality,
-                prefer_general_small=True,
-            )
+        if slack <= 2 and deficit <= 2:
+            # Random DAGs: a widest-level count certifies every trap's UNSAT twin, but
+            # only about half of these. At slack 2 roughly 1 sample in 1,000 has the
+            # greedy gap that Gate 4 needs, so a pair takes about 2 s, and traps stay as
+            # the fallback.
+            try:
+                return synthesize_parallel_workflow_cover_pair(
+                    n=rng.randint(24, 28) if slack == 2 else rng.randint(16 + 2 * slack, 24),
+                    max_retries=_FRONTIER_RANDOM_DAG_RETRIES,
+                    seed=seed_val,
+                    slack=slack,
+                    deficit=deficit,
+                    check_nontriviality=check_nontriviality,
+                    varied_ends=True,
+                )
+            except RuntimeError:
+                pass
         # Trap size grows by 6 nodes per slack unit, so scan without an upper bound:
         # width max(2 * (slack + 1), deficit + 2) always becomes feasible.
         min_n = next(
@@ -275,7 +281,6 @@ def _synthesize_frontier_scalar_theory_pair(
                 seed=seed,
                 slack=float(slack),
                 deficit=float(deficit),
-                check_nontriviality=check_nontriviality,
                 frontier=True,
             ),
             lambda sat_spec: len(sat_spec["conflicts"]),
@@ -476,6 +481,7 @@ def _synthesize_structural_theory_pair(
             budget=500,
             seed=seed_val,
             balanced_twin=True,
+            **({"paired_decoys": True} if frontier else {}),
         )
     raise ValueError(f"Unknown structural theory: {theory_name!r}")
 
@@ -1591,7 +1597,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--check-nontriviality",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Enforce Gate 4 scalar non-triviality cliffs (default: enabled).",
+        help="Enforce Gate 4 scalar non-triviality cliffs (default: enabled). "
+        "--size-profile frontier always enforces them for bipartite_vertex_cover, "
+        "weighted_exclusion and pair_exclusion.",
     )
     parser.add_argument(
         "--include-rlvr-fields",

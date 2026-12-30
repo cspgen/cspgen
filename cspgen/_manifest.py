@@ -804,7 +804,7 @@ STAGES: list[dict[str, Any]] = [
                 "shard_size": {"type": "integer", "default": 500, "description": "Maximum records per output shard (default: 500)."},
                 "format": {"type": "string", "enum": ["jsonl", "json"], "default": "jsonl", "description": "Output shard format (default: jsonl)."},
                 "max_attempts_per_pair": {"type": "integer", "default": 80, "description": "Max synthesis+dedup retry attempts per pair slot (default: 80)."},
-                "check_nontriviality": {"type": "boolean", "default": True, "description": "Enforce Gate 4 scalar non-triviality cliffs (default: true)."},
+                "check_nontriviality": {"type": "boolean", "default": True, "description": "Enforce Gate 4 scalar non-triviality cliffs (default: true). size_profile=frontier always enforces them for bipartite_vertex_cover, weighted_exclusion and pair_exclusion."},
                 "include_rlvr_fields": {
                     "type": "boolean",
                     "default": False,
