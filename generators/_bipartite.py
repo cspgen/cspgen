@@ -1,7 +1,9 @@
 """Shared seeded graph construction and partition-neutral presentation."""
 
 import random
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import networkx as nx
 
@@ -139,3 +141,202 @@ def split_cover_graph(
             edges.append((lc[0], rng.choice([v for v in rc if v in component])))
     matching = list(zip(lc, ri, strict=False)) + list(zip(rc, li, strict=False))
     return lc + rc + ri + li, edges, matching
+
+
+def _skewed_weights(names: Sequence[str], rng: random.Random) -> dict[str, float]:
+    """Give each name a sampling weight, from equal (exponent 0) to a few dominant ones."""
+    exponent = rng.uniform(0.0, 3.0)
+    return {v: rng.random() ** exponent + 0.05 for v in names}
+
+
+def _weighted_order(
+    pairs: Sequence[tuple[str, str]], weight: dict[str, float], rng: random.Random
+) -> list[tuple[str, str]]:
+    """Order pairs by weighted sampling without replacement."""
+    keyed = [(rng.random() ** (1.0 / (weight[u] * weight[v])), u, v) for u, v in pairs]
+    return [(u, v) for _, u, v in sorted(keyed, reverse=True)]
+
+
+def _is_connected(neighbors: dict[str, set[str]]) -> bool:
+    start = next(iter(neighbors))
+    seen = {start}
+    stack = [start]
+    while stack:
+        for v in neighbors[stack.pop()]:
+            if v not in seen:
+                seen.add(v)
+                stack.append(v)
+    return len(seen) == len(neighbors)
+
+
+@dataclass
+class SizedCoverGraph:
+    """A planted cover (lc + rc), its independent sides (ri, li) and the edges.
+
+    lc and li form one partition, rc and ri the other. edges[:n_fixed] holds one
+    cover-to-independent edge per cover vertex, then the planted bridges.
+    """
+
+    lc: list[str]
+    rc: list[str]
+    ri: list[str]
+    li: list[str]
+    edges: list[tuple[str, str]]
+    n_fixed: int
+
+    @property
+    def nodes(self) -> list[str]:
+        return self.lc + self.rc + self.ri + self.li
+
+    def allowed_edges(self) -> list[tuple[str, str]]:
+        """Every cross-partition edge that meets the cover, cover endpoint first."""
+        return [(u, v) for u in self.lc for v in self.ri + self.rc] + [
+            (u, v) for u in self.rc for v in self.li
+        ]
+
+    def degrees(self) -> list[int]:
+        count = Counter(v for edge in self.edges for v in edge)
+        return sorted(count[v] for v in self.nodes)
+
+
+def match_degrees(
+    graph: SizedCoverGraph,
+    target: Sequence[int],
+    min_degree: int,
+    rng: random.Random,
+    steps: int = 1000,
+) -> None:
+    """Move unplanted edges so that the degree sequence approaches `target`.
+
+    The planted edges, connectivity, the edge count and min_degree are preserved. The
+    result can fall short of `target` when no graph with this cover attains it.
+    """
+    edges, n_fixed = graph.edges, graph.n_fixed
+    allowed = graph.allowed_edges()
+    neighbors: dict[str, set[str]] = {v: set() for v in graph.nodes}
+    for u, v in edges:
+        neighbors[u].add(v)
+        neighbors[v].add(u)
+
+    ordered_target = sorted(target)
+
+    def distance() -> int:
+        degrees = sorted(map(len, neighbors.values()))
+        return sum(abs(d - t) for d, t in zip(degrees, ordered_target, strict=True))
+
+    def add(u: str, v: str) -> None:
+        neighbors[u].add(v)
+        neighbors[v].add(u)
+
+    def drop(u: str, v: str) -> None:
+        neighbors[u].remove(v)
+        neighbors[v].remove(u)
+
+    if n_fixed >= len(edges):
+        return
+    best = distance()
+    for _ in range(steps):
+        if best == 0:
+            return
+        i = rng.randrange(n_fixed, len(edges))
+        old, new = edges[i], rng.choice(allowed)
+        if new[1] in neighbors[new[0]]:
+            continue
+        drop(*old)
+        add(*new)
+        edges[i] = new
+        if min(len(neighbors[v]) for v in old) >= max(1, min_degree):
+            score = distance()
+            if score <= best and _is_connected(neighbors):
+                best = score
+                continue
+        edges[i] = old
+        drop(*new)
+        add(*old)
+
+
+def sized_cover_graph(
+    cover_size: int,
+    n_vertices: int,
+    n_edges: int,
+    *,
+    surplus: int,
+    bridges: int,
+    min_degree: int,
+    rng: random.Random,
+    matched: bool = True,
+) -> SizedCoverGraph | None:
+    """Plant a mixed-side cover in a connected graph of exactly the requested size.
+
+    Unlike split_cover_graph, the vertex and edge counts are inputs, so a caller can
+    draw them independently of the optimum. Returns None when this draw cannot meet
+    n_edges.
+
+    Every edge meets the cover. With matched=True each cover vertex also has its own
+    independent partner, so cover_size is the minimum vertex cover, and each partition
+    has at least cover_size + surplus vertices. With matched=False, for weighted
+    puzzles, cover vertices can share a partner. At least `bridges` disjoint edges join
+    two cover vertices, which keeps a greedy matching (Gate 4) below cover_size.
+    """
+    half = max(1, min_degree, bridges)
+    least = cover_size + 2 * surplus if matched else 2 * max(1, min_degree)
+    spare = n_vertices - cover_size - least
+    if cover_size < 2 * half or spare < 0:
+        raise ValueError(
+            f"no graph with cover_size={cover_size}, n_vertices={n_vertices}, "
+            f"surplus={surplus}, bridges={bridges}, min_degree={min_degree}"
+        )
+    a = rng.randint(half, cover_size - half)
+    b = cover_size - a
+    extra_right = rng.randint(0, spare)
+    n_right = extra_right + (a + surplus if matched else least // 2)
+    lc = [f"lc{i}" for i in range(a)]
+    rc = [f"rc{i}" for i in range(b)]
+    ri = [f"ri{i}" for i in range(n_right)]
+    li = [f"li{i}" for i in range(n_vertices - cover_size - n_right)]
+    weight = {**_skewed_weights(lc + rc, rng), **_skewed_weights(ri + li, rng)}
+
+    edges = [(u, ri[i % len(ri)]) for i, u in enumerate(lc)]
+    edges += [(u, li[i % len(li)]) for i, u in enumerate(rc)]
+    n_bridges = rng.randint(bridges, min(a, b))
+    edges += zip(rng.sample(lc, n_bridges), rng.sample(rc, n_bridges), strict=True)
+    graph = SizedCoverGraph(lc, rc, ri, li, edges, cover_size + bridges)
+    for cover, free in ((lc, ri[a:]), (rc, li[b:])):
+        edges += [(rng.choices(cover, [weight[u] for u in cover])[0], v) for v in free]
+
+    allowed = graph.allowed_edges()
+    component = {v: v for v in graph.nodes}
+
+    def find(v: str) -> str:
+        while component[v] != v:
+            v = component[v]
+        return v
+
+    for u, v in edges:
+        component[find(u)] = find(v)
+    for u, v in _weighted_order(allowed, weight, rng):
+        if find(u) != find(v):
+            component[find(u)] = find(v)
+            edges.append((u, v))
+
+    present = set(edges)
+    degree = Counter(v for edge in edges for v in edge)
+
+    def add_edges(options: Sequence[tuple[str, str]], count: int) -> None:
+        for u, v in _weighted_order(options, weight, rng)[:count]:
+            present.add((u, v))
+            edges.append((u, v))
+            degree[u] += 1
+            degree[v] += 1
+
+    for w in ri + li + lc + rc:
+        if degree[w] < min_degree:
+            add_edges(
+                [e for e in allowed if w in e and e not in present],
+                min_degree - degree[w],
+            )
+    options = [e for e in allowed if e not in present]
+    if not 0 <= n_edges - len(edges) <= len(options):
+        return None
+    add_edges(options, n_edges - len(edges))
+    return graph

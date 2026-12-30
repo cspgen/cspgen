@@ -31,8 +31,10 @@ from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_jso
 from cspgen._paths import output_root
 from generators._bipartite import (
     ensure_min_degree,
+    match_degrees,
     neutralize,
     resolve_min_degree,
+    sized_cover_graph,
     split_cover_graph,
 )
 from theories.bipartite_vertex_cover.prefilter import prefilter
@@ -262,6 +264,74 @@ def _sample_general_small_bipartite_graph(
     return vertices, edges
 
 
+def _validate_size_params(
+    n_vertices: int | None,
+    n_edges: int | None,
+    target_tau: int,
+    slack: int,
+    *,
+    legacy_mode: bool,
+) -> None:
+    """Validate the optional exact graph size."""
+    if n_vertices is None and n_edges is None:
+        return
+    if n_vertices is None or n_edges is None:
+        raise ValueError("n_vertices and n_edges must be given together")
+    for name, value in (("n_vertices", n_vertices), ("n_edges", n_edges)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be an int, got {type(value).__name__}")
+    if legacy_mode:
+        raise ValueError(
+            "n_vertices and n_edges cannot be combined with unique_cover, "
+            "prefer_general_small or preserve_cover_ids"
+        )
+    if target_tau < 2:
+        raise ValueError(f"target_tau must be >= 2 with n_vertices, got {target_tau}")
+    if n_vertices < 2 * (target_tau + slack + 1):
+        raise ValueError(
+            f"n_vertices must be >= {2 * (target_tau + slack + 1)} for "
+            f"target_tau={target_tau} and slack={slack}, got {n_vertices}"
+        )
+    if n_edges < n_vertices - 1:
+        raise ValueError(f"n_edges must be >= n_vertices - 1, got {n_edges}")
+
+
+def _sample_sized_bipartite_graph(
+    target_tau: int,
+    slack: int,
+    deficit: int,
+    n_vertices: int,
+    n_edges: int,
+    min_degree: int,
+    rng: random.Random,
+) -> tuple[list[str], list[list[str]]] | None:
+    """Sample a graph of exactly the requested size whose degrees do not reveal tau.
+
+    The degree sequence is copied, as closely as possible, from a reference graph of
+    the same size whose cover size is drawn without looking at target_tau.
+    """
+    bridges = min(deficit, target_tau // 2)
+    graph = sized_cover_graph(
+        target_tau, n_vertices, n_edges,
+        surplus=slack + 1, bridges=bridges, min_degree=min_degree, rng=rng,
+    )
+    if graph is None:
+        return None
+    reference_tau = min(
+        n_vertices // 2 - 1,
+        max(2 * min_degree + 2, n_vertices // 4 + rng.randint(0, 1)),
+    )
+    reference = sized_cover_graph(
+        reference_tau, n_vertices, n_edges,
+        surplus=1, bridges=1, min_degree=min_degree, rng=rng,
+    )
+    if reference is None:
+        return None
+    match_degrees(graph, reference.degrees(), min_degree, rng)
+    vertices, edges, _ = neutralize(graph.nodes, graph.edges, rng)
+    return vertices, edges
+
+
 def _sample_candidate_graph(
     target_tau: int,
     unique_cover: bool,
@@ -340,6 +410,8 @@ def _synthesize_core(
     min_degree: int = 0,
     frontier: bool = False,
     preserve_cover_ids: bool = False,
+    n_vertices: int | None = None,
+    n_edges: int | None = None,
 ) -> tuple[dict, dict, object]:
     """
     Internal: find a valid SAT+UNSAT pair.
@@ -363,19 +435,32 @@ def _synthesize_core(
             "and the requested cover mode"
         )
 
+    _validate_size_params(
+        n_vertices, n_edges, target_tau, slack,
+        legacy_mode=unique_cover or prefer_general_small or preserve_cover_ids,
+    )
+
     rng = random.Random(seed)
 
     for _ in range(max_retries):
-        vertices, edges = _sample_candidate_graph(
-            target_tau,
-            unique_cover,
-            slack,
-            check_nontriviality,
-            rng,
-            prefer_general_small=prefer_general_small,
-            min_degree=min_degree,
-            preserve_cover_ids=preserve_cover_ids,
-        )
+        if n_vertices is not None and n_edges is not None:
+            sized = _sample_sized_bipartite_graph(
+                target_tau, slack, deficit, n_vertices, n_edges, min_degree, rng
+            )
+            if sized is None:
+                continue
+            vertices, edges = sized
+        else:
+            vertices, edges = _sample_candidate_graph(
+                target_tau,
+                unique_cover,
+                slack,
+                check_nontriviality,
+                rng,
+                prefer_general_small=prefer_general_small,
+                min_degree=min_degree,
+                preserve_cover_ids=preserve_cover_ids,
+            )
 
         candidate = {
             "theory": "bipartite_vertex_cover",
@@ -447,8 +532,13 @@ def synthesize(
     min_degree: int = 0,
     frontier: bool = False,
     preserve_cover_ids: bool = False,
+    n_vertices: int | None = None,
+    n_edges: int | None = None,
 ) -> dict:
-    """Return a certified SAT spec with tau == target_tau."""
+    """Return a certified SAT spec with tau == target_tau.
+
+    n_vertices and n_edges fix the graph size; see synthesize_pair.
+    """
     certified, _twin, _result_unsat = _synthesize_core(
         target_tau,
         seed,
@@ -461,6 +551,8 @@ def synthesize(
         min_degree=min_degree,
         frontier=frontier,
         preserve_cover_ids=preserve_cover_ids,
+        n_vertices=n_vertices,
+        n_edges=n_edges,
     )
     return certified
 
@@ -478,8 +570,15 @@ def synthesize_pair(
     min_degree: int = 0,
     frontier: bool = False,
     preserve_cover_ids: bool = False,
+    n_vertices: int | None = None,
+    n_edges: int | None = None,
 ) -> tuple[dict, dict]:
-    """Return (certified SAT dict, certified UNSAT dict)."""
+    """Return (certified SAT dict, certified UNSAT dict).
+
+    Without n_vertices and n_edges the graph size follows from target_tau and slack, so
+    k / len(vertices) nearly decides the verdict. A caller that emits both twins should
+    draw all three independently and pass them here.
+    """
     sat_dict, twin, result_unsat = _synthesize_core(
         target_tau,
         seed,
@@ -492,6 +591,8 @@ def synthesize_pair(
         min_degree=min_degree,
         frontier=frontier,
         preserve_cover_ids=preserve_cover_ids,
+        n_vertices=n_vertices,
+        n_edges=n_edges,
     )
     unsat_dict = _certify_unsat(twin, result_unsat)
     CertifiedBipartiteVertexCoverSpec.model_validate(unsat_dict)

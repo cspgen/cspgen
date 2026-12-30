@@ -145,10 +145,20 @@ _VALID_SIZE_PROFILES = frozenset({"default", "eval_matched", "frontier"})
 # This cap holds the frontier tau bump to the 15 objects the other profiles already
 # reach at the default slack/deficit ranges (about 15 s per pair; 17 objects: minutes).
 _FRONTIER_PAIR_EXCLUSION_MAX_TAU_PLUS_SLACK = 6
-# Minimum degree 3 makes edge count, not tau, drive prompt length. At these edge
-# counts L2 prompts stay near 5,600 characters (weighted_exclusion spends more
-# per edge because every entity also gets a weight sentence).
-_FRONTIER_MAX_EDGES = {"bipartite_vertex_cover": 46, "weighted_exclusion": 41}
+# (vertices, edges beyond the vertex count) for the two small bipartite_vertex_cover
+# profiles. Gate 4 confines k to about 3..len(vertices)/2 - 1, and the SAT twin's k is on
+# average 2.5 above the UNSAT twin's, so fewer vertices make k / len(vertices) decisive.
+_COVER_SIZES = {
+    "eval_matched": ((20, 22), (6, 10)),
+    "default": ((21, 23), (6, 10)),
+}
+_WEIGHTED_ENTITIES = {"eval_matched": (7, 9), "default": (8, 10), "frontier": (16, 18)}
+# Minimum degree 3 makes edge count, not tau, drive prompt length: at these edge counts
+# L2 prompts stay near 6,800 characters or below (weighted_exclusion: 5,600; it spends
+# more per edge because every entity also gets a weight sentence). Every vertex outside
+# the cover needs 3 edges into it, so the limit also bounds how small tau can be for a
+# given vertex count: with 46 edges, one cut-off on k / len(vertices) decides 88% of twins.
+_FRONTIER_MAX_EDGES = {"bipartite_vertex_cover": 58, "weighted_exclusion": 41}
 # Planted parallel_workflow_cover traps wider than this are mostly interchangeable
 # parallel tasks: easy to solve, and exponential for DedupIndex's exact isomorphism check.
 _FRONTIER_MAX_TRAP_WIDTH = 8
@@ -186,6 +196,101 @@ def _capped_frontier_pair(
     return best
 
 
+def _draw_optimum(rng: random.Random, low: int, high: int, top: int) -> int:
+    """Draw tau from [low, high], where `top` is `high` at slack 0.
+
+    A SAT bound can reach `top` and an UNSAT bound can fall below `low`, so mid-range
+    optima put SAT bounds high and UNSAT bounds low. On short ranges, drawing the two
+    ends more often mixes the bounds better than a uniform draw does.
+    """
+    ends_share = {4: 0.7, 5: 0.4}.get(top - low, 1.0 if top - low < 4 else 0.3)
+    if rng.random() < ends_share:
+        return rng.choice((low, high))
+    return rng.randint(low, high)
+
+
+def _synthesize_cover_pair(
+    rng: random.Random,
+    slack: int,
+    deficit: int,
+    *,
+    check_nontriviality: bool,
+    seed_val: int,
+    size_profile: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Synthesize a bipartite_vertex_cover pair whose size does not depend on tau or k."""
+    frontier = size_profile == "frontier"
+    # tau = 2 * deficit leaves one rigid family of graphs, recognisable by its hubs. The
+    # same holds at tau = 6 with minimum degree 3, where both halves are complete K(3, m).
+    low = max(7 if frontier else 5, 2 * deficit + 1)
+    (n_min, n_max), extra_edges = _COVER_SIZES.get(size_profile, ((24, 26), (0, 0)))
+    # Large slack or deficit values raise every profile; the offsets keep their order.
+    needed = 2 * (low + slack + 1) + {"default": 1, "frontier": 4}.get(size_profile, 0)
+    n_vertices = rng.randint(max(n_min, needed), max(n_max, needed + n_max - n_min))
+    top = n_vertices // 2 - 1
+    if frontier:
+        max_edges = _FRONTIER_MAX_EDGES["bipartite_vertex_cover"]
+        max_uncovered = (max_edges - deficit - 2) // 3
+        low = min(max(low, n_vertices - max_uncovered), top - slack)
+    target_tau = _draw_optimum(rng, low, top - slack, top)
+    if frontier:
+        least = 3 * (n_vertices - target_tau) + deficit + 2
+        if n_vertices > n_max or deficit > 2:
+            # Outside the default ranges the limit does not leave enough edges for the
+            # degree floor and the `deficit` disjoint edges that Gate 4 needs in the cover.
+            least += 6 + 4 * max(0, deficit - 2)
+        n_edges = max(rng.randint(max_edges - 2, max_edges), least)
+    else:
+        n_edges = n_vertices + rng.randint(*extra_edges)
+    return synthesize_bipartite_vertex_cover_pair(
+        target_tau=target_tau,
+        seed=seed_val,
+        max_retries=500,
+        slack=slack,
+        deficit=deficit,
+        check_nontriviality=check_nontriviality,
+        frontier=frontier,
+        n_vertices=n_vertices,
+        n_edges=n_edges,
+    )
+
+
+def _synthesize_weighted_pair(
+    rng: random.Random,
+    slack: int,
+    deficit: int,
+    *,
+    check_nontriviality: bool,
+    seed_val: int,
+    size_profile: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Synthesize a weighted_exclusion pair whose optimum is a widely varying weight share."""
+    frontier = size_profile == "frontier"
+    low = max(14, 2 * deficit + 8) if frontier else max(4, 2 * deficit + 2)
+    n_min, n_max = _WEIGHTED_ENTITIES[size_profile]
+    # Keep at least 8 possible optima when a large slack or deficit raises the floor.
+    n_min = max(n_min, -(-2 * (low + slack + 9) // 5))
+    n_entities = rng.randint(n_min, max(n_max, n_min + 2))
+    total_weight = rng.randint(5 * n_entities, 6 * n_entities)
+    if frontier:
+        max_conflicts = _FRONTIER_MAX_EDGES["weighted_exclusion"]
+        n_conflicts = max(rng.randint(max_conflicts - 2, max_conflicts), 2 * n_entities + 3)
+    else:
+        # Denser small graphs do not leave room for conflict-free pairs across the sides.
+        n_conflicts = n_entities + rng.randint(0, min(5, n_entities - 5))
+    return synthesize_weighted_exclusion_pair(
+        target_cut_weight=float(rng.randint(low, total_weight // 2 - slack - 1)),
+        seed=seed_val,
+        slack=float(slack),
+        deficit=float(deficit),
+        check_nontriviality=check_nontriviality,
+        frontier=frontier,
+        n_entities=n_entities,
+        n_conflicts=n_conflicts,
+        total_weight=total_weight,
+    )
+
+
 def _synthesize_frontier_scalar_theory_pair(
     theory_name: str,
     rng: random.Random,
@@ -197,29 +302,10 @@ def _synthesize_frontier_scalar_theory_pair(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Synthesize one frontier-sized SAT+UNSAT pair for a scalar-bounded single theory.
 
-    bipartite_vertex_cover, weighted_exclusion and pair_exclusion are always Gate 4
-    clean here, even with check_nontriviality=False. The first two get that from
-    frontier=True, so check_nontriviality is not passed to them.
+    _synthesize_cover_pair and _synthesize_weighted_pair handle bipartite_vertex_cover and
+    weighted_exclusion for every profile. Those two and pair_exclusion are always Gate 4
+    clean under frontier, even with check_nontriviality=False.
     """
-    if theory_name == "bipartite_vertex_cover":
-        # 2 * deficit + 2 leaves Gate 4 headroom above the maximal-matching bound tau / 2.
-        # tau = 6 is excluded: with minimum degree 3 both halves are complete K(3, m),
-        # so few distinct graphs exist. Slack adds vertices with 3+ edges each, so
-        # slack >= 2 keeps tau at the floor to bound prompt length.
-        target_tau = max(7, 2 * deficit + 2) + (rng.randint(0, 1) if slack < 2 else 0)
-        return _capped_frontier_pair(
-            lambda seed: synthesize_bipartite_vertex_cover_pair(
-                target_tau=target_tau,
-                seed=seed,
-                max_retries=200,
-                slack=slack,
-                deficit=deficit,
-                frontier=True,
-            ),
-            lambda sat_spec: len(sat_spec["edges"]),
-            _FRONTIER_MAX_EDGES[theory_name],
-            seed_val,
-        )
     if theory_name == "critical_path_scheduling":
         # Gate 4 needs critical_path - deficit >= max(durations), here up to 8.
         critical_path_min = max(20, 12 + deficit)
@@ -273,20 +359,6 @@ def _synthesize_frontier_scalar_theory_pair(
             _FRONTIER_MAX_TRAP_WIDTH,
             seed_val,
         )
-    if theory_name == "weighted_exclusion":
-        target_cut_weight = float(max(10, 2 * deficit + 6) + rng.randint(0, 4))
-        return _capped_frontier_pair(
-            lambda seed: synthesize_weighted_exclusion_pair(
-                target_cut_weight=target_cut_weight,
-                seed=seed,
-                slack=float(slack),
-                deficit=float(deficit),
-                frontier=True,
-            ),
-            lambda sat_spec: len(sat_spec["conflicts"]),
-            _FRONTIER_MAX_EDGES[theory_name],
-            seed_val,
-        )
     if theory_name == "pair_exclusion":
         min_tau = max(3, 2 * deficit)
         max_tau = max(
@@ -321,6 +393,19 @@ def _synthesize_scalar_theory_pair(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Synthesize one SAT+UNSAT pair for a scalar-bounded single theory."""
     seed_val = rng.randint(0, 2**31 - 1) if sub_seed is None else sub_seed
+    bipartite = {
+        "bipartite_vertex_cover": _synthesize_cover_pair,
+        "weighted_exclusion": _synthesize_weighted_pair,
+    }.get(theory_name)
+    if bipartite is not None:
+        return bipartite(
+            rng,
+            slack,
+            deficit,
+            check_nontriviality=check_nontriviality,
+            seed_val=seed_val,
+            size_profile=size_profile,
+        )
     if size_profile == "frontier":
         return _synthesize_frontier_scalar_theory_pair(
             theory_name,
@@ -331,27 +416,6 @@ def _synthesize_scalar_theory_pair(
             seed_val=seed_val,
         )
     eval_matched = size_profile == "eval_matched"
-    if theory_name == "bipartite_vertex_cover":
-        if eval_matched:
-            min_tau = max(2, 2 * deficit)
-            target_tau = rng.randint(min_tau, min_tau + 1)
-            return synthesize_bipartite_vertex_cover_pair(
-                target_tau=target_tau,
-                seed=seed_val,
-                max_retries=200,
-                slack=slack,
-                deficit=deficit,
-                check_nontriviality=check_nontriviality,
-                prefer_general_small=True,
-            )
-        target_tau = max(3, 2 * deficit) + rng.randint(0, 1)
-        return synthesize_bipartite_vertex_cover_pair(
-            target_tau=target_tau,
-            seed=seed_val,
-            slack=slack,
-            deficit=deficit,
-            check_nontriviality=check_nontriviality,
-        )
     if theory_name == "critical_path_scheduling":
         if eval_matched:
             target_n = rng.randint(5, 7)
@@ -413,18 +477,6 @@ def _synthesize_scalar_theory_pair(
             deficit=deficit,
             check_nontriviality=check_nontriviality,
             prefer_general_small=prefer_general_small,
-        )
-    if theory_name == "weighted_exclusion":
-        if eval_matched:
-            target_cut_weight = float(max(3, 2 * deficit + 1) + rng.randint(0, 2))
-        else:
-            target_cut_weight = float(max(4, 2 * deficit + 2) + rng.randint(0, 3))
-        return synthesize_weighted_exclusion_pair(
-            target_cut_weight=target_cut_weight,
-            seed=seed_val,
-            slack=float(slack),
-            deficit=float(deficit),
-            check_nontriviality=check_nontriviality,
         )
     if theory_name == "pair_exclusion":
         target_tau = max(2, 2 * deficit) + (rng.randint(0, 1) if deficit == 1 else 0)

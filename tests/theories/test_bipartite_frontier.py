@@ -5,6 +5,7 @@ import random
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import networkx as nx
 import pytest
@@ -340,3 +341,102 @@ def test_frontier_invalid_arguments_json(theory: str, args: list[str]) -> None:
 def test_weighted_exclusion_frontier_impossible_twin_budget() -> None:
     with pytest.raises(ValueError, match="target_cut_weight - deficit"):
         weighted_pair(target_cut_weight=6, frontier=True, deficit=6, max_retries=1)
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("tau,slack,deficit,degree,vertices,edges", [
+    (5, 0, 1, 0, 20, 28),
+    (8, 1, 2, 0, 20, 27),
+    (5, 2, 2, 0, 16, 20),
+    (7, 0, 1, 3, 24, 57),
+    (11, 0, 2, 3, 24, 57),
+])
+def test_sized_cover_pair_has_the_requested_size(
+    seed: int, tau: int, slack: int, deficit: int, degree: int, vertices: int, edges: int
+) -> None:
+    kwargs: dict[str, Any] = dict(
+        target_tau=tau, seed=seed, max_retries=500, slack=slack, deficit=deficit,
+        check_nontriviality=True, min_degree=degree, frontier=degree == 3,
+        n_vertices=vertices, n_edges=edges,
+    )
+    sat, unsat = bipartite_vertex_cover_pair(**kwargs)
+    graph = _graph(sat)
+    _assert_neutral_names(graph)
+    assert nx.is_connected(graph)
+    assert (len(graph), graph.number_of_edges(), len(sat["edges"])) == (vertices, edges, edges)
+    assert min(d for _, d in graph.degree()) >= max(1, degree)
+    assert (sat["tau"], sat["k"], unsat["k"]) == (tau, tau + slack, tau - deficit)
+    assert sat["edges"] == unsat["edges"]
+    assert verify_bipartite_vertex_cover_consensus(sat, require_cert=True)
+    assert verify_bipartite_vertex_cover_consensus(unsat, require_cert=True)
+    assert bipartite_vertex_cover_pair(**kwargs) == (sat, unsat)
+
+
+def test_sized_cover_degree_sequence_does_not_track_tau() -> None:
+    """A few hubs must not mean a small cover: compare the smallest and a large tau."""
+    top_degrees = {}
+    for tau in (5, 9):
+        top = 0
+        for seed in range(40):
+            sat, _ = bipartite_vertex_cover_pair(
+                target_tau=tau, seed=seed, max_retries=500, check_nontriviality=True,
+                n_vertices=22, n_edges=30,
+            )
+            top += sum(sorted((d for _, d in _graph(sat).degree()), reverse=True)[:3])
+        top_degrees[tau] = top / 40
+    # 2.3 apart; 7.6 apart when the degree matching is switched off.
+    assert abs(top_degrees[5] - top_degrees[9]) < 4.0
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("weight,slack,degree,entities,conflicts,total", [
+    (4, 0.0, 0, 7, 8, 36),
+    (15, 2.0, 0, 7, 9, 38),
+    (25, 1.5, 0, 10, 14, 58),
+    (14, 0.0, 3, 18, 41, 95),
+    (45, 1.0, 3, 18, 41, 95),
+])
+def test_sized_weighted_pair_has_the_requested_size(
+    seed: int, weight: int, slack: float, degree: int,
+    entities: int, conflicts: int, total: int,
+) -> None:
+    kwargs: dict[str, Any] = dict(
+        target_cut_weight=float(weight), seed=seed, slack=slack, check_nontriviality=True,
+        min_degree=degree, frontier=degree == 3,
+        n_entities=entities, n_conflicts=conflicts, total_weight=total,
+    )
+    sat, unsat = weighted_pair(**kwargs)
+    graph = _graph(sat)
+    _assert_neutral_names(graph)
+    assert nx.is_connected(graph)
+    assert (len(graph), graph.number_of_edges()) == (entities, conflicts)
+    assert min(d for _, d in graph.degree()) >= max(1, degree)
+    assert sum(sat["weights"].values()) == total
+    assert all(1 <= w <= 9 and w == int(w) for w in sat["weights"].values())
+    assert (sat["cut_weight"], sat["budget"], unsat["budget"]) == (
+        weight, weight + slack, weight - 1
+    )
+    assert verify_weighted_consensus(sat, require_cert=True)
+    assert verify_weighted_consensus(unsat, require_cert=True)
+    assert weighted_pair(**kwargs) == (sat, unsat)
+
+
+@pytest.mark.parametrize("theory,kwargs,error,match", [
+    ("cover", {"n_vertices": 20}, ValueError, "together"),
+    ("cover", {"n_vertices": 20, "n_edges": True}, TypeError, "n_edges"),
+    ("cover", {"n_vertices": 13, "n_edges": 20, "slack": 1}, ValueError, "n_vertices"),
+    ("cover", {"n_vertices": 20, "n_edges": 18}, ValueError, "n_edges"),
+    ("cover", {"n_vertices": 20, "n_edges": 25, "unique_cover": True}, ValueError, "combined"),
+    ("weighted", {"n_entities": 8}, ValueError, "together"),
+    ("weighted", {"n_entities": 8, "n_conflicts": 9, "total_weight": 40.0}, TypeError, "total"),
+    ("weighted", {"n_entities": 3, "n_conflicts": 9, "total_weight": 20}, ValueError, "entities"),
+    ("weighted", {"n_entities": 8, "n_conflicts": 6, "total_weight": 40}, ValueError, "conflicts"),
+    ("weighted", {"n_entities": 8, "n_conflicts": 9, "total_weight": 11}, ValueError, "total"),
+    ("weighted", {"n_entities": 8, "n_conflicts": 9, "total_weight": 73}, ValueError, "total"),
+])
+def test_size_parameter_validation(theory, kwargs, error, match) -> None:
+    with pytest.raises(error, match=match):
+        if theory == "cover":
+            bipartite_vertex_cover_pair(target_tau=6, seed=0, **kwargs)
+        else:
+            weighted_pair(target_cut_weight=5.0, seed=0, **kwargs)
