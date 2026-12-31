@@ -68,7 +68,7 @@ This guide documents how to generate deterministic, non-trivial, deduplicated `L
 ```
 
 > [!NOTE]
-> Same-process calls to `build_curriculum_dataset()` with identical arguments produce byte-identical shards and `manifest.json`. Across separate CLI subprocesses, set `PYTHONHASHSEED=0` if you need byte-identical solver witness ordering in theories that iterate sets internally (`bipartite_vertex_cover`, `parallel_workflow_cover`, `step_precedence`).
+> Same-process calls to `build_curriculum_dataset()` with identical arguments produce byte-identical shards and `manifest.json`. Across separate CLI subprocesses, set `PYTHONHASHSEED=0` if you need byte-identical solver witness ordering in theories that iterate sets internally (`bipartite_vertex_cover`, `parallel_workflow_cover`, `step_precedence`), and the UNSAT certificates of `binary_clause_logic` and `temporal_clause_logic`.
 
 ### Python API
 
@@ -152,9 +152,13 @@ These theories have `has_scalar_bound() == False` (`slack` and `deficit` in `cur
 
 | Theory | Parameter Sizing |
 |---|---|
-| `step_precedence` | `target_n in [4, 7]` (`eval_matched`), `[5, 8]` (`default`), or `[10, 16]` (`frontier`); `target_N_ord=(2, 30)`, or `(2, 1000)` under `frontier`; `balanced_twin=True` |
-| `binary_clause_logic` | `n in [4, 7]`, or `[12, 16]` under `frontier`; `balanced_twin=True` (Note: `binary_clause_logic` specs omit top-level `spec["sat"]`; the emitted dataset record sets `sat` explicitly from pair polarity) |
-| `temporal_clause_logic` | `n in [3, 4]`, `horizon in [2, 3]`, or `n in [7, 8]`, `horizon=4` under `frontier` (about `37`-`47` effective clauses, below the synthesizer's cap of `60`); `balanced_twin=True`, plus `paired_decoys=True` under `frontier` (both twins name the same `(proposition, step)` slots, so an unnamed slot no longer marks the UNSAT twin) |
+| `step_precedence` | `target_n in [12, 13]` (`eval_matched`), `[13, 14]` (`default`), or `[15, 16]` (`frontier`); `target_N_ord=(2, 1000)`; `balanced_twin=True`, `degree_matched_twin=True`: twins share all step degrees, 4-edge walk counts, and 4- and 5-step loops, and the shortest cycle has at least `6` steps |
+| `binary_clause_logic` | `n in [6, 8]`, or `[12, 16]` under `frontier`; `balanced_twin=True`, `mirrored_twins=True` (Note: `binary_clause_logic` specs omit top-level `spec["sat"]`; the emitted dataset record sets `sat` explicitly from pair polarity) |
+| `temporal_clause_logic` | `n in [3, 4]`, `horizon in [2, 3]`, or `n in [7, 8]`, `horizon=4` under `frontier` (about `38`-`45` effective clauses, below the synthesizer's cap of `60`); `balanced_twin=True`, `mirrored_twins=True` |
+
+With `mirrored_twins=True`, both twins contain two implication chains that meet at one slot, and the assertion starts only one of them: the harmless chain in the SAT twin, the contradictory one in the UNSAT twin. Both twins therefore contain the same clause patterns, including pairs of implications with opposite conclusions, and only following the chain from the assertion tells them apart.
+
+These sizes are larger than those of the held-out pairs in `catalogs/`, because smaller puzzles have too few look-alike twins.
 
 ### Frontier profile
 
@@ -191,6 +195,7 @@ python3 -m tests.training.verdict_leakage --theory bipartite_vertex_cover --pair
 ```
 
 - **Keep the slack and deficit ranges wide.** The bounds of different pairs overlap only if `slack` and `deficit` vary. With a single value for each, `k / len(vertices)` decides `bipartite_vertex_cover` twins with an accuracy of about `0.82` at slack `1`, deficit `2`, `0.90`-`1.00` at slack `2`, deficit `1`, and `1.00` at slack `2`, deficit `2`. The same applies to slack or deficit values large enough to set the size of `pair_exclusion` puzzles.
+- **Fixed-seed output changed with these fixes.** For single theories, the same seed and arguments no longer reproduce batches built before them, in any profile. MacroDAG units and direct `synthesize` and `synthesize-dag` calls are unaffected. Keep the old shards, or the old commit, if you need to reproduce an earlier batch.
 - **When adding a generator option or theory,** add its counts to `tests/training/verdict_leakage.py`.
 
 ### MacroDAG Motifs (`10` Active + `2` Legacy Aliases across `22` Skeletons)
