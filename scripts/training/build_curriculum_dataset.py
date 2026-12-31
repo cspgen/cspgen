@@ -453,7 +453,7 @@ def _synthesize_structural_theory_pair(
             target_n = rng.randint(13, 14)
         return synthesize_step_precedence_pair(
             target_n=target_n,
-            target_N_ord=(2, 10000),
+            target_N_ord=(2, 1000),
             budget=500,
             seed=seed_val,
             balanced_twin=True,

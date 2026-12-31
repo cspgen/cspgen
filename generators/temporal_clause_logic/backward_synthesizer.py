@@ -47,6 +47,7 @@ _THEORY = TemporalClauseLogicTheory()
 _MIN_N = 2
 _MAX_HORIZON = 5
 _MAX_EFF_CLAUSES = 60
+_MIRRORED_SLOT_BUDGET = 38  # Keeps frontier prompts about as long as before mirroring.
 _DEFAULT_N_POOL = (2, 3, 4)
 _DEFAULT_HORIZON_POOL = (1, 2, 3)
 _MAX_COLLISION_RETRIES = 10_000
@@ -819,7 +820,7 @@ def _sample_mirrored_twins(
     Swapping the two chains turns one twin into the other, except that the assertion sits
     at the end of the other chain. So stepped clauses form every pattern that does not reach
     from the assertion to u equally often in both twins. With 3 propositions the second
-    chain is one clause shorter than the first. An optional stepless clause is shared.
+    chain is one clause shorter than the first. Smaller puzzles may share a stepless clause.
     """
     propositions = [f"prop_{i}" for i in range(actual_n)]
     model = _sample_target_model(
@@ -862,10 +863,14 @@ def _sample_mirrored_twins(
 
     on_chain = {pivot, *first_chain, *second_chain}
     v, w = rng.sample(propositions, 2)
+    # A slot fed by both chains costs a second clause; keep the largest puzzles readable.
+    n_slots = actual_n * (actual_horizon + 1)
+    spare = max(0, _MIRRORED_SLOT_BUDGET - n_slots)
+    pair_rate = min(0.25, spare / (n_slots - len(on_chain)))
     earlier: list[Slot] = []
     for t in range(actual_horizon + 1):
         others = [(p, t) for p in rng.sample(propositions, actual_n) if (p, t) not in on_chain]
-        # Slots of step 0 may be forced within the step; later ones from the step before.
+        # Force slots from the step before, or within the step if both chains filled that.
         source_step = max(t - 1, 0)
         pairs = [
             (a, b)
@@ -874,11 +879,12 @@ def _sample_mirrored_twins(
         ]
         current: list[Slot] = []
         for slot in others:
-            singles = current if t == 0 else earlier
+            singles = earlier or current
             needs_single = t == actual_horizon and slot[0] in (v, w)
-            if singles and (needs_single or rng.random() < 0.75):
+            if singles and (needs_single or spare < 1 or rng.random() >= pair_rate):
                 clauses.append(_link(rng.choice(singles), True, slot, True))
             else:
+                spare -= 1
                 true_slot, false_slot = rng.choice(pairs)
                 clauses += [_link(true_slot, True, slot, True), _link(false_slot, False, slot, True)]
             current.append(slot)
@@ -887,7 +893,8 @@ def _sample_mirrored_twins(
         c["type"] == "implication" and c["ante"]["step"] != c["cons"]["step"] for c in clauses
     ):
         raise ValueError("mirrored twins: no cross-step implication sampled")
-    _maybe_add_stepless_clause(propositions, actual_horizon, model, clauses, rng)
+    if n_slots <= _MIRRORED_SLOT_BUDGET:
+        _maybe_add_stepless_clause(propositions, actual_horizon, model, clauses, rng)
 
     contradiction = _link(pivot, True, (v, actual_horizon), False)
     redundant = _link(pivot, True, (w, actual_horizon), True)
