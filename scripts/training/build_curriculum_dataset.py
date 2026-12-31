@@ -491,7 +491,7 @@ def _synthesize_structural_theory_pair(
             degree_matched_twin=True,
         )
     if theory_name == "binary_clause_logic":
-        n = rng.randint(12, 16) if frontier else rng.randint(6, 8)
+        n = rng.randint(12, 16) if frontier else rng.randint(7, 8)
         return synthesize_binary_clause_logic_pair(
             n=n,
             budget=500,
@@ -501,7 +501,7 @@ def _synthesize_structural_theory_pair(
         )
     if theory_name == "temporal_clause_logic":
         # Frontier stays under the synthesizer's 60-effective-clause cap: 8 * (4 + 1) = 40.
-        n = rng.randint(7, 8) if frontier else rng.randint(3, 4)
+        n = rng.randint(7, 8) if frontier else 4
         horizon = 4 if frontier else rng.randint(2, 3)
         return synthesize_temporal_clause_logic_pair(
             n=n,
