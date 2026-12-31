@@ -14,7 +14,9 @@ How one rule is scored
     too optimistic, so the cut-off and the direction are fitted on one half of the
     pairs and scored on the other half, then the halves swap roles (`rule_accuracy`).
     Twins always stay in the same half. Accuracy is per puzzle; guessing scores 0.5,
-    and so does a count that is equal in both twins.
+    and so does a count that is equal in both twins. For theories in BOUND_WITH_COUNTS,
+    more rules combine the bound with one count, with a cut-off of its own for every value
+    of the bound (`rule_per_bound_accuracy`).
 
 What counts as a rule
     Only counts that need no reasoning about the puzzle. Finding the contradiction
@@ -52,6 +54,7 @@ from theories.pair_exclusion.solver import (
 
 Spec = dict[str, Any]
 Counts = dict[str, float]
+BOUND_WITH = "bound with "
 COVER_ESTIMATE = "k - estimated cover (hubs + half the other edges)"
 SIZE_PROFILES: tuple[str, ...] = tuple(sorted(bcd._VALID_SIZE_PROFILES))
 DEFAULT_SEED = 77
@@ -73,9 +76,10 @@ DEFAULT_SEED = 77
 # default mean of 2.5, 0.75 for R = 5 and 0.63 for R = 10. weighted_exclusion has the
 # widest range. pair_exclusion has the narrowest, because its search cost is exponential
 # in the object count: at 14 or 15 objects no generator can bring the capacity alone below
-# about 0.83. Its best rules, at 0.89, compare the capacity with the busiest objects.
+# about 0.83. It scores 0.845, and the best rule averages 0.871 with a standard deviation
+# of 0.014 over 40 samples.
 LIMITS: dict[str, float] = {
-    "pair_exclusion": 0.92,
+    "pair_exclusion": 0.91,
     "bipartite_vertex_cover": 0.82,
     "weighted_exclusion": 0.70,
     "critical_path_scheduling": 0.74,
@@ -90,6 +94,14 @@ LIMITS: dict[str, float] = {
 # the reasoning. A limit still keeps them from silently getting better.
 ESTIMATE_LIMITS: dict[tuple[str, str], float] = {
     ("bipartite_vertex_cover", COVER_ESTIMATE): 0.97,
+}
+
+# Rules that use a different cut-off on a count at every value of the bound. They find
+# estimates of the optimum that no rule above spells out: the first fix of pair_exclusion
+# passed those, but scored 0.97 here. The best of these rules now averages 0.878, with a
+# standard deviation of 0.012 over 40 samples.
+BOUND_WITH_LIMITS: dict[str, float] = {
+    "pair_exclusion": 0.91,
 }
 
 # Pairs per case. The unit is the pair, not the puzzle, because twins are not
@@ -112,6 +124,8 @@ _PAIRS: dict[tuple[str, str], int] = {
 
 def limit_for(theory: str, rule: str) -> float:
     """Return the highest accuracy allowed for one rule."""
+    if rule.startswith(BOUND_WITH):
+        return BOUND_WITH_LIMITS[theory]
     return ESTIMATE_LIMITS.get((theory, rule), LIMITS[theory])
 
 
@@ -212,12 +226,31 @@ def _naming_order_counts(bound: float, edges: Sequence[Sequence[str]]) -> Counts
 def _pair_exclusion_counts(spec: Spec) -> Counts:
     capacity, objects, pairs = spec["capacity"], spec["objects"], spec["predation"]
     cargo = [name for name in objects if name != spec["escort"]]
+    cover = _cover_counts(capacity, _degrees(cargo, pairs), len(pairs))
     return {
         **_bound_counts(capacity, len(objects), len(pairs)),
-        **_cover_counts(capacity, _degrees(cargo, pairs), len(pairs)),
+        **cover,
+        # The same estimate of the optimum as a ratio.
+        "bound / fewest degrees summing to edges": capacity
+        / (capacity - cover["bound - fewest degrees summing to edges"]),
         **_naming_order_counts(capacity, pairs),
         "capacity - (objects - 2) // 2": capacity - (len(objects) - 2) // 2,
     }
+
+
+def _conflict_counts(spec: Spec) -> Counts:
+    """Counts that say how large the optimum is, without the capacity."""
+    pairs = spec["predation"]
+    degrees = sorted(_degrees(spec["objects"], pairs), reverse=True)
+    counts: Counts = {"conflicts": len(pairs)}
+    for k in range(1, 6):
+        held = sum(degrees[:k])
+        counts[f"conflicts - degrees of the {k} busiest"] = len(pairs) - held
+        counts[f"degrees of the {k} busiest / conflicts"] = held / len(pairs)
+        counts[f"degree of number {k}"] = degrees[k - 1]
+    for least in (2, 3, 4):
+        counts[f"objects with {least}+ conflicts"] = sum(d >= least for d in degrees)
+    return counts
 
 
 def _bipartite_vertex_cover_counts(spec: Spec) -> Counts:
@@ -478,6 +511,12 @@ COUNTS: dict[str, Callable[[Spec], Counts]] = {
 }
 
 
+# Counts for the "bound with ..." rules, which use another cut-off at every bound.
+BOUND_WITH_COUNTS: dict[str, tuple[str, Callable[[Spec], Counts]]] = {
+    "pair_exclusion": ("capacity", _conflict_counts),
+}
+
+
 # --- Scoring ----------------------------------------------------------------------
 
 
@@ -486,22 +525,25 @@ def _pair_score(sat: float, unsat: float, cut: float, high_is_sat: bool) -> floa
     return (((sat >= cut) == high_is_sat) + ((unsat >= cut) != high_is_sat)) / 2
 
 
+def _fit_cut(sats: Sequence[float], unsats: Sequence[float]) -> tuple[float, bool]:
+    """Return the (cut-off, high_is_sat) that classifies most of the values correctly."""
+    n_sat, n_unsat = Counter(sats), Counter(unsats)
+    values = sorted({*n_sat, *n_unsat})
+    cuts = [values[0]] + [(a + b) / 2 for a, b in zip(values, values[1:], strict=False)]
+    best = (-1, cuts[0], True)
+    # Correct answers when high values mean SAT, and when they mean UNSAT.
+    high_sat, high_unsat = len(sats), len(unsats)
+    for value, cut in zip(values, cuts, strict=True):
+        best = max(best, (max(high_sat, high_unsat), cut, high_sat >= high_unsat), key=lambda b: b[0])
+        change = n_unsat[value] - n_sat[value]
+        high_sat += change
+        high_unsat -= change
+    return best[1], best[2]
+
+
 def fit_rule(pairs: Sequence[tuple[float, float]]) -> tuple[float, bool]:
     """Return the (cut-off, high_is_sat) with the best accuracy on (sat, unsat) pairs."""
-    values = sorted({value for pair in pairs for value in pair})
-    cuts = [values[0]] + [(a + b) / 2 for a, b in zip(values, values[1:], strict=False)]
-    n_sat = Counter(sat for sat, _ in pairs)
-    n_unsat = Counter(unsat for _, unsat in pairs)
-    best = (-1, cuts[0], True)
-    sat_below = unsat_below = 0
-    for value, cut in zip(values, cuts, strict=True):
-        # Correct answers minus the number of pairs, when high values mean SAT.
-        margin = unsat_below - sat_below
-        if abs(margin) > best[0]:
-            best = (abs(margin), cut, margin >= 0)
-        sat_below += n_sat[value]
-        unsat_below += n_unsat[value]
-    return best[1], best[2]
+    return _fit_cut([sat for sat, _ in pairs], [unsat for _, unsat in pairs])
 
 
 def rule_accuracy(pairs: Sequence[tuple[float, float]]) -> tuple[float, float]:
@@ -516,6 +558,32 @@ def rule_accuracy(pairs: Sequence[tuple[float, float]]) -> tuple[float, float]:
         for held_out, rule in zip(halves, map(fit_rule, reversed(halves)), strict=True)
         for sat, unsat in held_out
     ]
+    return statistics.fmean(scores), statistics.stdev(scores) / len(scores) ** 0.5
+
+
+def rule_per_bound_accuracy(
+    pairs: Sequence[tuple[tuple[float, float], tuple[float, float]]]
+) -> tuple[float, float]:
+    """Like rule_accuracy, but with a cut-off and a direction of its own for every bound.
+
+    Each twin is a (bound, value) tuple. This finds rules such as "SAT if the capacity is
+    6 or more, or if it is 5 and the count is 0 or less". A bound that the rule was not
+    fitted on is called SAT.
+    """
+    halves = pairs[::2], pairs[1::2]
+    scores = []
+    for held_out, fitted in zip(halves, reversed(halves), strict=True):
+        values: dict[float, tuple[list[float], list[float]]] = {}
+        for twins in fitted:
+            for side, (bound, value) in enumerate(twins):
+                values.setdefault(bound, ([], []))[side].append(value)
+        rules = {bound: _fit_cut(*sides) for bound, sides in values.items()}
+
+        def says_sat(bound: float, value: float, rules: Any = rules) -> bool:
+            cut, high_is_sat = rules.get(bound, (value, True))
+            return (value >= cut) == high_is_sat
+
+        scores += [(says_sat(*sat) + (not says_sat(*unsat))) / 2 for sat, unsat in held_out]
     return statistics.fmean(scores), statistics.stdev(scores) / len(scores) ** 0.5
 
 
@@ -536,6 +604,15 @@ def score_rules(theory: str, twins: Sequence[tuple[Spec, Spec]]) -> list[RuleSco
         RuleScore(rule, *rule_accuracy([(sat[rule], unsat[rule]) for sat, unsat in counted]))
         for rule in counted[0][0]
     ]
+    if theory in BOUND_WITH_COUNTS:
+        bound, count = BOUND_WITH_COUNTS[theory]
+        counted = [(count(sat_spec), count(unsat_spec)) for sat_spec, unsat_spec in twins]
+        for rule in counted[0][0]:
+            valued = [
+                ((sat_spec[bound], sat[rule]), (unsat_spec[bound], unsat[rule]))
+                for (sat_spec, unsat_spec), (sat, unsat) in zip(twins, counted, strict=True)
+            ]
+            scores.append(RuleScore(f"{BOUND_WITH}{rule}", *rule_per_bound_accuracy(valued)))
     return sorted(scores, key=lambda score: -score.accuracy)
 
 
@@ -574,8 +651,10 @@ def pair_exclusion_without_search() -> Iterator[None]:
 
     The graph, sizes and capacities are drawn and pre-filtered (Gate 4 included) before
     the search. The search accepted 105 of 105 pre-filtered graphs under the original
-    generator. The builder may also limit the number of shortest plans, which is not
-    checked here: a limit of 1.25 million rejected 5 of 158 graphs with 14 or 15 objects.
+    generator. The puzzle here differs from the built one only when the builder rejects a
+    graph for having more than 1.25 million shortest plans and draws another one with the
+    same number of objects, tau, slack and deficit. Only the search can tell. It happened to
+    none of 60 graphs at 14 or 15 objects, so the accuracies hardly change.
     """
     with (
         mock.patch.object(

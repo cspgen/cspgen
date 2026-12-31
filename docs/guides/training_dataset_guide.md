@@ -142,7 +142,7 @@ Every pair slot generates one SAT twin (`sat: true`) and one UNSAT twin (`sat: f
 | `weighted_exclusion` | `7`-`9` entities, total weight `5`-`6` per entity, `target_cut_weight` from `max(4, 2 * deficit + 2)` to just under half the total weight | `8`-`10` entities, otherwise the same | `16`-`18` entities, `39`-`41` conflicts, `target_cut_weight` from `max(14, 2 * deficit + 8)`, `frontier=True` (mixed-side cover, minimum degree `3`) |
 | `parallel_workflow_cover` | `14`-`25` tasks, worker budgets `2`-`8` | `16`-`28` tasks, worker budgets `2`-`10` | `22`-`31` tasks, worker budgets `2`-`12`. All profiles use planted traps with `randomize_trap_shape=True`, and widths from `_staggered_optima()` drawn independently of the task count |
 | `bipartite_vertex_cover` | `20`-`22` vertices, `26`-`32` edges, `target_tau` from `max(5, 2 * deficit + 1)` to `vertices // 2 - 1 - slack` | `21`-`23` vertices, `27`-`33` edges, same `target_tau` rule | `24`-`26` vertices, `56`-`58` edges, `target_tau` from `max(7, 2 * deficit + 1)`, `frontier=True` (mixed-side cover, minimum degree `3`) |
-| `pair_exclusion` | `14` objects; `target_tau` is `max(3, 2 * deficit)` or `(n_objects - 2) // 2 - slack`, with equal chance; `varied_degrees=True`; at most `1,250,000` shortest plans | Same as `eval_matched` | `14`-`15` objects, otherwise the same |
+| `pair_exclusion` | `14` objects; `target_tau` is `(n_objects - 2) // 2 - slack` at deficit `1` and `2 * deficit` otherwise, but in one pair of four any value between `max(3, 2 * deficit)` and `(n_objects - 2) // 2 - slack`; `varied_degrees=True`; at most `1,250,000` shortest plans | Same as `eval_matched` | `14`-`15` objects, otherwise the same |
 
 Larger slack or deficit values raise these sizes to what Gate 4 [`nontriviality-cliff`] needs.
 
@@ -177,7 +177,7 @@ These sizes are larger than those of the held-out pairs in `catalogs/`, because 
 
 ### Verdict leakage
 
-A model should not be able to guess `sat` from numbers it can count in the prompt, such as the bound divided by the number of vertices. `tests/training/test_verdict_leakage.py` draws a fixed-seed sample per theory and size profile, scores each count or ratio as a single cut-off on pairs it was not fitted on, and fails above these limits:
+A model should not be able to guess `sat` from numbers it can count in the prompt, such as the bound divided by the number of vertices. `tests/training/test_verdict_leakage.py` draws a fixed-seed sample per theory and size profile, scores each count or ratio as a single cut-off on pairs it was not fitted on, and fails above these limits. For `pair_exclusion` it also scores each count with a separate cut-off for every capacity:
 
 | Theory | Limit | Lowest reachable |
 |---|---|---|
@@ -186,7 +186,7 @@ A model should not be able to guess `sat` from numbers it can count in the promp
 | `critical_path_scheduling` | `0.74` | as above |
 | `bipartite_vertex_cover` | `0.82` | as above |
 | `parallel_workflow_cover` | `0.90` | as above; small samples need a wide margin |
-| `pair_exclusion` | `0.92` | about `0.83` for the capacity alone at `14`-`15` objects, the most that exact search can afford |
+| `pair_exclusion` | `0.91` | about `0.83` for the capacity alone at `14`-`15` objects, the most that exact search can afford |
 
 Print the measured accuracies with:
 
@@ -194,7 +194,8 @@ Print the measured accuracies with:
 python3 -m tests.training.verdict_leakage --theory bipartite_vertex_cover --pairs 400 --seed 1
 ```
 
-- **Keep the slack and deficit ranges wide.** The bounds of different pairs overlap only if `slack` and `deficit` vary. With a single value for each, `k / len(vertices)` decides `bipartite_vertex_cover` twins with an accuracy of about `0.82` at slack `1`, deficit `2`, `0.90`-`1.00` at slack `2`, deficit `1`, and `1.00` at slack `2`, deficit `2`. The same applies to slack or deficit values large enough to set the size of `pair_exclusion` puzzles.
+- **Keep the slack and deficit ranges wide.** The bounds of different pairs overlap only if `slack` and `deficit` vary. With a single value for each, `k / len(vertices)` decides `bipartite_vertex_cover` twins with an accuracy of about `0.82` at slack `1`, deficit `2`, `0.90`-`1.00` at slack `2`, deficit `1`, and `1.00` at slack `2`, deficit `2`. The same applies to slack or deficit values large enough to set the size of `pair_exclusion` puzzles. In `pair_exclusion`, the capacity alone scores about `0.85` at the default ranges, but `0.92` when every deficit is `1` and `0.99` when every deficit is `2`.
+- **Keep `pair_exclusion` shards small.** With tau `4` and deficit `2`, only about 180 different graphs with `14` objects pass Gate 4 (about 340 with `15`), and deduplication accepts each once. A shard of 200 pairs needs about 1.4 draws per pair, one of 400 about 1.7. In larger shards deficit `1` takes over and the capacity says more.
 - **Fixed-seed output changed with these fixes.** For single theories, the same seed and arguments no longer reproduce batches built before them, in any profile. MacroDAG units and direct `synthesize` and `synthesize-dag` calls are unaffected. Keep the old shards, or the old commit, if you need to reproduce an earlier batch.
 - **When adding a generator option or theory,** add its counts to `tests/training/verdict_leakage.py`.
 

@@ -34,6 +34,7 @@ import io
 import itertools
 import json
 import math
+import operator
 import random
 import sys
 from collections import Counter
@@ -73,11 +74,9 @@ from theories.pair_exclusion.spec_models import (
 from verifiers.gates import run_gates
 
 TARGET_FIELDS = ("target_tau", "target_L_min", "target_N_paths")
-# Graphs compared per candidate under varied_degrees=True.
-_VARIED_COVER_DRAWS = 60
-# Target for the fewest objects whose conflict counts add up to all conflicts. Three is
-# within reach for tau = 3 to 5; larger tau needs one more.
-_VARIED_COVER_BUSIEST = 3
+# Under varied_degrees=True: graphs compared per candidate, and random changes tried on each.
+_VARIED_COVER_DRAWS = 4
+_VARIED_COVER_STEPS = 400
 
 
 def _in_range(value, target) -> bool:
@@ -231,23 +230,73 @@ def _sample_predation_split_cover(
     return edges
 
 
-def _sample_varied_cover(
-    non_escort: list[str], target_tau: int, slack: int, rng: random.Random
-) -> list[list[str]] | None:
-    """Sample one connected bipartite graph with tau(G) = target_tau and uneven degrees.
+def _varied_degree_target(n: int, rng: random.Random) -> list[int]:
+    """Draw how many conflicts each of n non-escort objects should have, without using tau.
 
-    Unlike _sample_predation_split_cover, the cover may sit on either side in any split,
-    one cover object may hold most conflicts, and satellites may have several. Every edge
-    has an end in the cover L1 u R1, and each cover object keeps a private satellite, so
+    Few graphs with tau 4 pass Gate 4 at a deficit of 2: with 13 non-escort objects there
+    are about 180. Their cover is two hubs on each side, no other object has more than two
+    conflicts, and at least two conflicts join two hubs. So every tau aims at counts that
+    such a graph can have. Half the targets also fit tau 5 and 6 exactly. The other half
+    are the counts of a random graph of this kind, which keeps the puzzles diverse. tau 3
+    can only come close, because its cover of three objects holds every conflict.
+    """
+    if n < 11 or rng.random() < 0.5:
+        # The three busiest objects hold all conflicts but one. The four busiest hold two
+        # more than all, the only value that both tau 4 and tau 6 can reach.
+        n_edges = n + rng.randint(1, 4)
+        first = n // 2 + rng.randint(0, 1)
+        rest = n_edges - 1 - first
+        most = max(3, rest // 2)
+        # With tau 6 the second busiest object rarely has n // 2 conflicts or more.
+        third = rng.randint(min(most, max(3, rest - n // 2 + 1)), most)
+        hubs = [first, max(1, rest - third), third, 3]
+        n_shared = min(n_edges - n + 2, n - 4)
+    else:
+        while True:
+            # On each side, n_both satellites conflict with both opposite hubs and the
+            # others with one of them. Every hub has a satellite of its own.
+            n_left = rng.randint((n - 1) // 2 - 1, n - (n - 1) // 2 + 1)
+            hubs = [1, 1, 1, 1]
+            n_shared = 0
+            for hub, n_satellites in ((0, n - n_left - 2), (2, n_left - 2)):
+                low, high = sorted(rng.randint(0, n_satellites - 2) for _ in range(2))
+                n_both = n_satellites - 2 - high
+                hubs[hub] += low + 1 + n_both
+                hubs[hub + 1] += high - low + 1 + n_both
+                n_shared += n_both
+            n_bridges = rng.randint(2, 3)
+            if n_bridges == 3:
+                hubs[0] += 1
+                hubs[2] += 1
+            # Conflicts that the three busiest objects do not hold.
+            left_over = n - 4 + n_shared + n_bridges - sum(sorted(hubs)[1:])
+            if n_shared >= 3 and 0 <= left_over <= 2:
+                break
+    return sorted([*hubs, *[2] * n_shared, *[1] * (n - 4 - n_shared)], reverse=True)
+
+
+def _sample_varied_cover(
+    non_escort: list[str],
+    target_tau: int,
+    slack: int,
+    target_degrees: list[int],
+    rng: random.Random,
+) -> tuple[int, list[list[str]]] | None:
+    """Sample a connected bipartite graph with tau(G) = target_tau and given degrees.
+
+    Unlike _sample_predation_split_cover, the cover may sit on either side in any split.
+    Every edge has an end in the cover and each cover object keeps a partner of its own, so
     tau is exact. Both sides hold at least target_tau + slack objects, as Gate 4 needs.
+    Simulated annealing adds and removes the other edges. Returns the graph and its distance
+    to target_degrees, which is 0 when every degree fits.
     """
     n = len(non_escort)
     capacity = target_tau + slack
     if target_tau < 2 or n < 2 * capacity + 1:
         return None
-    n_left = rng.randint(capacity, n - capacity)
-    if rng.random() < 0.5:
-        n_left = rng.choice((capacity, n - capacity))
+    # Nearly equal sides leave room for every capacity, so they say little about it.
+    min_side = max(capacity, (n - 1) // 2 - 1)
+    n_left = rng.randint(min_side, n - min_side)
     # A side without cover objects leaves no neighbours for the other side's satellites.
     splits = list(range(1, target_tau))
     if n_left == target_tau:
@@ -259,43 +308,67 @@ def _sample_varied_cover(
     verts = list(non_escort)
     rng.shuffle(verts)
     left, right = verts[:n_left], verts[n_left:]
-    L1, L2, R1, R2 = left[:a], left[a:], right[:b], right[b:]
-    skew = rng.uniform(0.0, 6.0)
-    p_top, p_other, p_bridge = rng.random(), rng.uniform(0.0, 0.6), rng.random()
+    cover = {*left[:a], *right[:b]}
+    partners = [*zip(left[:a], right[b:], strict=False), *zip(left[a:], right[:b], strict=False)]
+    optional = [
+        (u, v) for u in left for v in right
+        if (u in cover or v in cover) and (u, v) not in partners
+    ]
 
-    edges: dict[tuple[str, str], None] = {}  # (left, right) keys in insertion order
-    for cover, satellites, cover_is_left in ((L1, R2, True), (R1, L2, False)):
-        if not cover:
+    # Start from a random spanning tree that contains the partner edges.
+    linked: dict[str, set[str]] = {v: set() for v in verts}
+    component = {v: v for v in verts}
+    for u, v in [*partners, *rng.sample(optional, len(optional))]:
+        old, new = component[u], component[v]
+        if old != new:
+            linked[u].add(v)
+            linked[v].add(u)
+            component = {w: new if part == old else part for w, part in component.items()}
+
+    # Comparing running totals keeps the share of the busiest objects close to the target.
+    target_totals = list(itertools.accumulate(sorted(target_degrees, reverse=True)))
+
+    def distance() -> int:
+        totals = itertools.accumulate(sorted(map(len, linked.values()), reverse=True))
+        return sum(map(abs, map(operator.sub, totals, target_totals)))
+
+    def flip(edges: set[tuple[str, str]]) -> None:
+        for u, v in edges:
+            linked[u] ^= {v}
+            linked[v] ^= {u}
+
+    def is_connected() -> bool:
+        reached, frontier = {verts[0]}, [verts[0]]
+        while frontier:
+            new = linked[frontier.pop()] - reached
+            reached |= new
+            frontier.extend(new)
+        return len(reached) == n
+
+    def edge_list() -> list[tuple[str, str]]:
+        return [(u, v) for u in left for v in right if v in linked[u]]
+
+    current = distance()
+    best = current, edge_list()
+    for step in range(_VARIED_COVER_STEPS):
+        if best[0] == 0:
+            break
+        temperature = 3 * (1 - step / _VARIED_COVER_STEPS) + 0.05
+        change = {rng.choice(optional) for _ in range(rng.randint(1, 2))}
+        flip(change)
+        proposed = distance()
+        accept = proposed <= current or rng.random() < math.exp((current - proposed) / temperature)
+        if not accept or not is_connected():
+            flip(change)
             continue
-        weights = [rng.random() ** skew + 1e-9 for _ in cover]
-        top = cover[weights.index(max(weights))]
-        for i, sat in enumerate(satellites):
-            owner = cover[i] if i < len(cover) else rng.choices(cover, weights)[0]
-            for hub in cover:
-                if hub == owner or rng.random() < (p_top if hub == top else p_other):
-                    edges[(hub, sat) if cover_is_left else (sat, hub)] = None
-    for u in L1:
-        for v in R1:
-            if rng.random() < p_bridge:
-                edges[(u, v)] = None
-
-    # Join the components with edges that also have an end in the cover.
-    cover_set = set(L1 + R1)
-    graph = nx.Graph(list(edges))
-    first, *others = [[v for v in verts if v in comp] for comp in nx.connected_components(graph)]
-    left_set = set(left)
-    for comp in others:
-        u, v = rng.choice([
-            (u, v) for u in first for v in comp
-            if (u in left_set) != (v in left_set) and (u in cover_set or v in cover_set)
-        ])
-        edges[(u, v) if u in left_set else (v, u)] = None
-        first += comp
+        current = proposed
+        if current < best[0]:
+            best = current, edge_list()
 
     # Neither the order nor the first name of a conflict may point to the cover.
-    result = [[u, v] if rng.random() < 0.5 else [v, u] for u, v in edges]
-    rng.shuffle(result)
-    return result
+    edges = [[u, v] if rng.random() < 0.5 else [v, u] for u, v in best[1]]
+    rng.shuffle(edges)
+    return best[0], edges
 
 
 def _greedy_cover_size(edges: list[list[str]]) -> int:
@@ -316,38 +389,26 @@ def _pick_varied_cover(
     rng: random.Random,
     is_admissible: Callable[[list[list[str]]], bool],
 ) -> list[list[str]] | None:
-    """Return the admissible sampled graph that is closest to random degree-count targets.
+    """Return the admissible sampled graph that is closest to random target degrees.
 
-    A plain sample has more objects with several conflicts, and a smaller share of
-    conflicts on the busiest objects, the larger tau is. The targets for these counts do
-    not depend on tau, which weakens that link. Graphs that a max-degree greedy cover
-    solves are marked down.
+    The number of conflicts, and how they spread over the objects, normally grows with
+    tau. The target does not depend on tau, so these counts do not reveal it. Graphs that
+    a max-degree greedy cover solves are marked down.
     """
-    n = len(non_escort)
-    top_share_target = rng.uniform(0.4, 0.6)
-    hubs2_target = rng.randint(3, max(3, n - 2))
-    hubs3_target = rng.randint(2, max(2, (n + 1) // 2))
+    target_degrees = _varied_degree_target(len(non_escort), rng)
     best: list[list[str]] | None = None
     best_score = math.inf
     for _ in range(_VARIED_COVER_DRAWS):
-        edges = _sample_varied_cover(non_escort, target_tau, slack, rng)
-        if edges is None:
+        sample = _sample_varied_cover(non_escort, target_tau, slack, target_degrees, rng)
+        if sample is None:
             return None
-        degrees = sorted(Counter(v for edge in edges for v in edge).values(), reverse=True)
-        # Fewest objects whose conflict counts add up to all conflicts: a bound on tau.
-        busiest = next(k for k in itertools.count(1) if sum(degrees[:k]) >= len(edges))
-        score = (
-            50 * abs(degrees[0] / len(edges) - top_share_target)
-            + 8 * abs(busiest - _VARIED_COVER_BUSIEST)
-            + abs(sum(d >= 2 for d in degrees) - hubs2_target)
-            + abs(sum(d >= 3 for d in degrees) - hubs3_target)
-        )
-        if score >= best_score:
-            continue
-        if _greedy_cover_size(edges) == target_tau:
+        score, edges = sample
+        if score < best_score and _greedy_cover_size(edges) == target_tau:
             score += 8
         if score < best_score and is_admissible(edges):
             best, best_score = edges, score
+        if best_score == 0:
+            break
     return best
 
 
@@ -1380,8 +1441,8 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
         Enforce Gate 4 non-triviality bounds (`tau + slack < U_triv` and
         `tau - deficit >= L_triv`) during synthesis.
     varied_degrees : bool, default False
-        Sample graphs whose size, degree counts and edge orientation say little about
-        tau(G), so that they do not reveal the verdict of a SAT/UNSAT twin. Requires
+        Draw the degrees without looking at target_tau, then search for a graph that has
+        them, so that they do not reveal the verdict of a SAT/UNSAT twin. Requires
         target_tau >= 2 and n_objects >= 2 * (target_tau + slack) + 2. Skips the catalog
         and cannot be combined with from_vector or vector_sample.
 

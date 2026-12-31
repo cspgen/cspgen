@@ -1150,10 +1150,14 @@ def test_frontier_requests_larger_sizes_than_default(
                 assert min(frontier) > min(default)
                 assert max(frontier) > max(default)
             elif theory == "pair_exclusion":
-                # tau comes from either end of its range. tau + slack is capped at 6 (search
-                # cost) unless the lower end is already above that.
+                # tau + slack is capped at 6 (search cost) unless the lowest tau is already
+                # above that. Three pairs in four take one end of the range.
                 low = max(3, 2 * deficit)
-                assert set(default) == set(frontier) == {low, max(low, 6 - slack)}
+                high = max(low, 6 - slack)
+                usual = high if deficit == 1 else low
+                for taus in (default, frontier):
+                    assert set(taus) <= set(range(low, high + 1))
+                    assert taus.count(usual) > len(taus) / 2
                 objects = [
                     sum(capture_request(theory, p, s, slack, deficit)["n_objects"]
                         for s in range(40))
@@ -1227,7 +1231,8 @@ def test_pair_exclusion_object_count_does_not_reveal_the_verdict(
             counts = {n for n, _, s, d in pairs if (s, d) == (slack, deficit)}
             assert counts == ({14, 15} if profile == "frontier" else {14})
     # Best cut-off on capacity - (n_objects - 2) // 2, which used to be right every time.
-    # Gate 4 puts the lowest reachable accuracy at 14-15 objects and tau >= 3 at 0.83.
+    # Gate 4 puts the lowest reachable accuracy at 14-15 objects and tau >= 3 at 0.83. A
+    # quarter of the pairs take any tau, which adds about 0.01.
     sat = [tau + s - (n - 2) // 2 for n, tau, s, _ in pairs]
     unsat = [tau - d - (n - 2) // 2 for n, tau, _, d in pairs]
     best = max(
@@ -1239,7 +1244,6 @@ def test_pair_exclusion_object_count_does_not_reveal_the_verdict(
 
 def test_frontier_pair_exclusion_without_nontriviality_needs_no_catalog() -> None:
     # Unchecked slack=0, deficit=1 must not look up the catalogs, which stop at 10 objects.
-    taus = set()
     for seed in range(2):
         sat_spec, unsat_spec = bcd._synthesize_scalar_theory_pair(
             "pair_exclusion",
@@ -1249,10 +1253,9 @@ def test_frontier_pair_exclusion_without_nontriviality_needs_no_catalog() -> Non
             check_nontriviality=False,
             size_profile="frontier",
         )
-        taus.add(sat_spec["tau"])
+        assert 3 <= sat_spec["tau"] <= 6
         assert load_theory("pair_exclusion").solve(sat_spec).sat is True
         assert unsat_spec["capacity"] == sat_spec["tau"] - 1
-    assert taus == {3, 6}
 
 
 @pytest.mark.parametrize(
