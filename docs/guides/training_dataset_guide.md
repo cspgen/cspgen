@@ -185,8 +185,8 @@ A model should not be able to guess `sat` from numbers it can count in the promp
 | `binary_clause_logic` | `0.56` | `0.56` | `0.56` | as above |
 | `temporal_clause_logic` | `0.55` | `0.55` | `0.55` | as above |
 | `weighted_exclusion` | `0.64` | `0.63` | `0.59` | Above `0.50`. Scalar twins share one graph and differ only in the bound, so a high bound always hints at SAT. The wider the range of bounds, the weaker the hint |
-| `critical_path_scheduling` | `0.72` | `0.65` | `0.64` | as above |
-| `bipartite_vertex_cover` | `0.80` | `0.78` | `0.79` | as above |
+| `critical_path_scheduling` | `0.72` | `0.66` | `0.64` | as above |
+| `bipartite_vertex_cover` | `0.80` | `0.79` | `0.81` | as above |
 | `parallel_workflow_cover` | `0.89` | `0.86` | `0.78` | as above; small samples need a wide margin |
 | `pair_exclusion` | `0.92` | `0.92` | `0.92` | about `0.83` for the capacity alone at `14`-`15` objects, the most that exact search can afford |
 

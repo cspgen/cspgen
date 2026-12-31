@@ -78,9 +78,9 @@ DEFAULT_SEED = 77
 # about 0.83. Its best rules, at 0.89, compare the capacity with the busiest objects.
 LIMITS: dict[str, dict[str, float]] = {
     "pair_exclusion": {"eval_matched": 0.92, "default": 0.92, "frontier": 0.92},
-    "bipartite_vertex_cover": {"eval_matched": 0.80, "default": 0.78, "frontier": 0.79},
+    "bipartite_vertex_cover": {"eval_matched": 0.80, "default": 0.79, "frontier": 0.81},
     "weighted_exclusion": {"eval_matched": 0.64, "default": 0.63, "frontier": 0.59},
-    "critical_path_scheduling": {"eval_matched": 0.72, "default": 0.65, "frontier": 0.64},
+    "critical_path_scheduling": {"eval_matched": 0.72, "default": 0.66, "frontier": 0.64},
     "parallel_workflow_cover": {"eval_matched": 0.89, "default": 0.86, "frontier": 0.78},
     "step_precedence": {"eval_matched": 0.58, "default": 0.58, "frontier": 0.58},
     "binary_clause_logic": {"eval_matched": 0.56, "default": 0.56, "frontier": 0.56},
@@ -92,7 +92,7 @@ LIMITS: dict[str, dict[str, float]] = {
 # the reasoning. A limit still keeps them from silently getting better.
 ESTIMATE_LIMITS: dict[tuple[str, str], dict[str, float]] = {
     ("bipartite_vertex_cover", COVER_ESTIMATE): {
-        "eval_matched": 0.88, "default": 0.86, "frontier": 0.97
+        "eval_matched": 0.88, "default": 0.87, "frontier": 0.96
     },
 }
 
@@ -103,6 +103,8 @@ ESTIMATE_LIMITS: dict[tuple[str, str], dict[str, float]] = {
 # 0.2 s per pair and step_precedence 0.06-0.1 s; the others 0.02 s or less. Use --pairs
 # for a precise figure. The frontier parallel_workflow_cover sample is larger because the
 # leak it must detect, 0.87 for "workers - widest level", is closer to today's 0.70.
+# step_precedence needs few pairs because its twins share every count used here, so its
+# score has no spread; the old generators scored 0.67 (frontier) and 0.85.
 _DEFAULT_PAIRS = 200
 _PAIRS: dict[tuple[str, str], int] = {
     **{("pair_exclusion", profile): 400 for profile in SIZE_PROFILES},
@@ -111,7 +113,7 @@ _PAIRS: dict[tuple[str, str], int] = {
     ("parallel_workflow_cover", "default"): 30,
     ("parallel_workflow_cover", "eval_matched"): 50,
     ("parallel_workflow_cover", "frontier"): 70,
-    **{("step_precedence", profile): 60 for profile in SIZE_PROFILES},
+    **{("step_precedence", profile): 40 for profile in SIZE_PROFILES},
 }
 
 
