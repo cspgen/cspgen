@@ -9,16 +9,23 @@ from __future__ import annotations
 import random
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
+from typing import Any
 
 import pytest
 
 import scripts.training.build_curriculum_dataset as bcd
+from generators.pair_exclusion.backward_synthesizer import synthesize_pair
 from tests.training.verdict_leakage import (
     COUNTS,
     LIMITS,
     SIZE_PROFILES,
-    draw_pair,
+    _diamonds,
+    _implication_triangles,
+    _implications,
+    _loops_of_length,
+    _neighbours,
     fixed_hash_pool,
+    limit_for,
     pair_exclusion_without_search,
     pairs_for,
     rule_accuracy,
@@ -38,17 +45,17 @@ def test_no_simple_count_reveals_the_verdict(
     pool: ProcessPoolExecutor, theory: str, profile: str
 ) -> None:
     n_pairs = pairs_for(theory, profile)
-    limit = LIMITS[theory]
     scores = pool.submit(score_case, theory, profile, n_pairs).result()
-    leaks = [score for score in scores if score.accuracy > limit]
+    leaks = [score for score in scores if score.accuracy > limit_for(theory, score.rule)]
     if leaks:
         lines = [
-            f"  {score.accuracy:.3f} +/- {score.standard_error:.3f}  {score.rule}"
+            f"  {score.accuracy:.3f} +/- {score.standard_error:.3f}  "
+            f"(limit {limit_for(theory, score.rule):.2f})  {score.rule}"
             for score in leaks
         ]
         pytest.fail(
-            f"{theory} ({profile}): {len(leaks)} count rule(s) guess the verdict above "
-            f"the limit of {limit:.2f} on {n_pairs} pairs:\n" + "\n".join(lines),
+            f"{theory} ({profile}): {len(leaks)} count rule(s) guess the verdict too "
+            f"well on {n_pairs} pairs:\n" + "\n".join(lines),
             pytrace=False,
         )
 
@@ -57,21 +64,29 @@ def test_every_theory_has_rules_and_a_limit() -> None:
     assert set(COUNTS) == set(LIMITS) == set(bcd.ALL_SINGLE_THEORIES)
 
 
-def test_pair_exclusion_samples_match_the_full_pipeline() -> None:
-    # The leak test skips the exponential plan search. Rerun the smallest draws of each
-    # slack with the search on. draw_pair replaces a draw that the search rejects, so a
-    # rejection would show up here as a different puzzle.
-    with pair_exclusion_without_search():
-        drawn = {i: draw_pair("pair_exclusion", "default", i) for i in range(40)}
-    by_size = sorted(drawn, key=lambda i: len(drawn[i][0]["objects"]))
-    slack = {i: twins[0]["capacity"] - twins[0]["tau"] for i, twins in drawn.items()}
-    for wanted in sorted(set(slack.values())):
-        for index in [i for i in by_size if slack[i] == wanted][:2]:
-            solved_twins = draw_pair("pair_exclusion", "default", index)
-            assert [spec["sat"] for spec in solved_twins] == [True, False]
-            for stubbed, solved in zip(drawn[index], solved_twins, strict=True):
-                for field in ("objects", "escort", "predation", "capacity", "sat"):
-                    assert stubbed[field] == solved[field]
+@pytest.mark.parametrize("slack", [0, 1, 2])
+def test_skipping_the_plan_search_keeps_the_pair_exclusion_puzzle(slack: int) -> None:
+    # The leak test skips the exponential plan search. On small puzzles, where the search
+    # is cheap, it must accept the same graphs and confirm both verdicts.
+    for seed in range(2):
+
+        def synthesize(seed: int = seed) -> tuple[dict, dict]:
+            return synthesize_pair(
+                target_tau=2,
+                n_objects=2 * (2 + slack) + 2,
+                budget=50,
+                seed=seed,
+                slack=slack,
+                check_nontriviality=True,
+            )
+
+        solved_twins = synthesize()
+        with pair_exclusion_without_search():
+            stubbed_twins = synthesize()
+        assert [spec["sat"] for spec in solved_twins] == [True, False]
+        for stubbed, solved in zip(stubbed_twins, solved_twins, strict=True):
+            for field in ("objects", "escort", "predation", "capacity", "sat"):
+                assert stubbed[field] == solved[field]
 
 
 @pytest.mark.parametrize("sign", [1, -1])
@@ -104,3 +119,23 @@ def test_cut_off_is_not_scored_on_the_pairs_it_was_fitted_on() -> None:
     # Each half separates perfectly, but in opposite directions.
     pairs = [(1.0, 0.0) if i % 2 else (0.0, 1.0) for i in range(20)]
     assert rule_accuracy(pairs)[0] == 0.0
+
+
+def test_loops_diamonds_and_triangles_are_counted_once() -> None:
+    square = [("a", "b"), ("b", "d"), ("a", "c"), ("c", "d")]
+    linked = _neighbours(square)
+    assert [_loops_of_length(linked, length) for length in (3, 4, 5)] == [0, 1, 0]
+    assert _diamonds(square) == 1
+
+    def implies(ante: str, cons: str) -> dict[str, Any]:
+        literals = [{"var": name, "negated": False} for name in (ante, cons)]
+        return {"type": "implication", "ante": literals[0], "cons": literals[1]}
+
+    # "not b or c" states b -> c, which closes the triangle a -> b -> c with a -> c.
+    b_implies_c = {
+        "type": "disjunction",
+        "literals": [{"var": "b", "negated": True}, {"var": "c", "negated": False}],
+    }
+    path = [implies("a", "b"), b_implies_c]
+    assert _implication_triangles(_implications(path)) == 0
+    assert _implication_triangles(_implications([*path, implies("a", "c")])) == 1
