@@ -200,6 +200,12 @@ python3 -m tests.training.verdict_leakage --theory bipartite_vertex_cover --pair
 
 - **Keep the slack and deficit ranges wide.** The bounds of different pairs overlap only if `slack` and `deficit` vary. With a single value for each, `k / len(vertices)` decides `bipartite_vertex_cover` twins with an accuracy of about `0.82` at slack `1`, deficit `2`, `0.90`-`1.00` at slack `2`, deficit `1`, and `1.00` at slack `2`, deficit `2`. The same applies to slack or deficit values large enough to set the size of `pair_exclusion` puzzles. In `pair_exclusion`, the capacity alone scores about `0.85` at the default ranges, but `0.92` when every deficit is `1` and `0.99` when every deficit is `2`.
 - **Keep `pair_exclusion` shards small.** With tau `4` and deficit `2`, only about 180 different graphs with `14` objects pass Gate 4 (about 340 with `15`), and deduplication accepts each once. A shard of 200 pairs needs about 1.4 draws per pair, one of 400 about 1.7. In larger shards the share of deficit `1` grows, from 57% in 200 pairs to 69% in 1,200, and the capacity says more.
+- **Easing with `calibrate-batch` brings back part of the hint.** It raises the lower end of the slack and deficit ranges of `critical_path_scheduling`. At slack `2`, deficit `2` in `eval_matched`, the deadline alone scores about `0.77` and the best ratio found about `0.86`.
+- **What the test does not cover.**
+  - `weighted_exclusion`: the budget minus the total weight of entities with three or more conflicts scores about `0.72` in `eval_matched` and `0.69` in `default`.
+  - `pair_exclusion`: a strong model that combines all conflict counts, such as boosted trees, still finds almost every verdict.
+  - `step_precedence`: counts that follow five or more dependencies, such as pairs of steps exactly five hops apart, score up to about `0.77`. They trace most of the cycle.
+  - MacroDAG units have not been checked for these patterns.
 - **Fixed-seed output changed with these fixes.** For single theories, the same seed and arguments no longer reproduce batches built before them, in any profile. MacroDAG units and direct `synthesize` and `synthesize-dag` calls are unaffected. Keep the old shards, or the old commit, if you need to reproduce an earlier batch.
 - **When adding a generator option or theory,** add its counts to `tests/training/verdict_leakage.py`.
 
