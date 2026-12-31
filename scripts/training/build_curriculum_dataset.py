@@ -444,19 +444,16 @@ def _synthesize_structural_theory_pair(
     seed_val = rng.randint(0, 2**31 - 1) if sub_seed is None else sub_seed
     frontier = size_profile == "frontier"
     if theory_name == "step_precedence":
-        # Below 7 steps hardly any graph has a twin with equal degrees and no cycle under 4.
+        # Below 12 steps hardly any graph has a cyclic twin with the same small patterns.
         if frontier:
-            target_n = rng.randint(10, 16)
+            target_n = rng.randint(15, 16)
         elif size_profile == "eval_matched":
-            target_n = rng.randint(7, 9)
+            target_n = rng.randint(12, 13)
         else:
-            target_n = rng.randint(8, 9)
-        target_n_ord = (2, 1000) if frontier else (6, 200)
-        if target_n == 7:
-            target_n_ord = (2, 120)
+            target_n = rng.randint(13, 14)
         return synthesize_step_precedence_pair(
             target_n=target_n,
-            target_N_ord=target_n_ord,
+            target_N_ord=(2, 10000),
             budget=500,
             seed=seed_val,
             balanced_twin=True,
