@@ -176,7 +176,7 @@ _EXPLICIT = {"bridge_modes": ["explicit"]}
         # Easing stops at the builder's default upper bounds.
         ("critical_path_scheduling", 0, {"slack_range": [2, 2], "deficit_range": [2, 2]}, {}),
         ("step_precedence", 20, {}, {"size_profile": "frontier"}),
-        ("step_precedence", 0, {"size_profile": "frontier"}, {"size_profile": "eval_matched"}),
+        ("step_precedence", 0, {"size_profile": "frontier"}, {"size_profile": "default"}),
         ("diamond", 16, _EXPLICIT, {"bridge_modes": ["explicit", "latent"]}),
         ("diamond", 20, _EXPLICIT, {"bridge_modes": ["latent"]}),
         ("diamond", 4, _LATENT, {"bridge_modes": ["explicit", "latent"]}),
@@ -240,6 +240,7 @@ def test_mixed_theories_and_motifs_share_only_equal_settings() -> None:
 @pytest.mark.parametrize(
     "theory",
     [
+        "step_precedence",
         "binary_clause_logic",
         "temporal_clause_logic",
         "pair_exclusion",
@@ -373,7 +374,7 @@ def test_bipartite_vertex_cover_size_does_not_follow_slack() -> None:
     ("theory", "slack", "deficit", "draws"),
     [
         ("critical_path_scheduling", (0, 2), (1, 2), 200),
-        ("step_precedence", (0, 2), (1, 2), 200),
+        ("step_precedence", (0, 2), (1, 2), 10),
         ("bipartite_vertex_cover", (0, 2), (1, 2), 300),
         ("bipartite_vertex_cover", (0, 2), (2, 2), 300),
         ("binary_clause_logic", (0, 2), (1, 2), 100),

@@ -222,9 +222,12 @@ def _size_rung_differs(name: str, profile: str, settings: Mapping[str, Any]) -> 
         # At these bounds slack and deficit alone set the pair_exclusion size.
         deficit, slack = settings["deficit_range"][0], settings["slack_range"][0]
         return name != "pair_exclusion" or max(3, 2 * deficit) + slack <= 6
-    if name in ("pair_exclusion", "binary_clause_logic", "temporal_clause_logic"):
-        return False
-    return True
+    return name not in (
+        "pair_exclusion",
+        "step_precedence",
+        "binary_clause_logic",
+        "temporal_clause_logic",
+    )
 
 
 def _next_value(name: str, knob: str, settings: Mapping[str, Any], direction: int) -> Any:

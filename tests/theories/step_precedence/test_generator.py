@@ -156,13 +156,16 @@ def test_cli_vocab_preserves_unsat_twin_correspondence(tmp_path):
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"target_n": 12}, "requires balanced_twin=True"),
-        ({"target_n": 11, "balanced_twin": True}, "target_n >= 12"),
+        ({"target_n": 14}, "requires balanced_twin=True"),
+        ({"target_n": 12, "balanced_twin": True}, "target_n >= 13"),
+        # The search could never succeed, and would only end once the budget ran out.
+        ({"target_n": 14, "balanced_twin": True, "target_N_ord": 1}, "target_N_ord > 1"),
+        ({"target_n": 14, "balanced_twin": True, "target_N_ord": (1, 1)}, "target_N_ord > 1"),
     ],
 )
 def test_degree_matched_twin_rejects_unsupported_arguments(kwargs, match):
     with pytest.raises(ValueError, match=match):
-        synthesize_pair(target_N_ord=(2, 30), seed=0, degree_matched_twin=True, **kwargs)
+        synthesize_pair(**{"target_N_ord": (2, 30), **kwargs}, seed=0, degree_matched_twin=True)
 
 
 @pytest.mark.parametrize(
@@ -200,7 +203,25 @@ def _loops_by_direction(graph: nx.DiGraph, max_length: int) -> Counter:
     return found
 
 
-@pytest.mark.parametrize("target_n", [12, 13, 16])
+def _start_to_end_distances(graph: nx.DiGraph) -> tuple[int, ...]:
+    """Return the number, extremes and sums of the fewest hops from each start to each end."""
+    starts = [v for v in graph if graph.out_degree(v) and not graph.in_degree(v)]
+    ends = {v for v in graph if graph.in_degree(v) and not graph.out_degree(v)}
+    hops = {
+        (start, end): length
+        for start in starts
+        for end, length in nx.single_source_shortest_path_length(graph, start).items()
+        if end in ends
+    }
+    from_start = [min(h for (a, _), h in hops.items() if a == x) for x in {a for a, _ in hops}]
+    from_end = [min(h for (_, b), h in hops.items() if b == x) for x in {b for _, b in hops}]
+    return (
+        len(hops), min(hops.values()), max(hops.values()), sum(hops.values()),
+        sum(from_start), max(from_start), sum(from_end), max(from_end),
+    )
+
+
+@pytest.mark.parametrize("target_n", [13, 14, 16])
 def test_degree_matched_twins_share_every_local_count(target_n: int) -> None:
     theory = StepPrecedenceTheory()
 
@@ -228,6 +249,7 @@ def test_degree_matched_twins_share_every_local_count(target_n: int) -> None:
         ) == nx.number_weakly_connected_components(after)
         assert _loops_by_direction(before, 5) == _loops_by_direction(after, 5)
         assert min(map(len, nx.simple_cycles(after))) >= 6
+        assert _start_to_end_distances(before) == _start_to_end_distances(after)
 
 
 def test_degree_matched_twins_do_not_depend_on_the_hash_seed() -> None:
@@ -235,7 +257,7 @@ def test_degree_matched_twins_do_not_depend_on_the_hash_seed() -> None:
         "import json\n"
         "from generators.step_precedence.backward_synthesizer import synthesize_pair\n"
         "print(json.dumps([synthesize_pair(n, (2, 10000), seed=n, balanced_twin=True,"
-        " degree_matched_twin=True) for n in (12, 13, 14, 15)]))\n"
+        " degree_matched_twin=True) for n in (13, 14, 15)]))\n"
     )
     outputs = [
         subprocess.run(
@@ -248,5 +270,5 @@ def test_degree_matched_twins_do_not_depend_on_the_hash_seed() -> None:
         ).stdout
         for hash_seed in ("0", "1", "2")
     ]
-    assert len(json.loads(outputs[0])) == 4
+    assert len(json.loads(outputs[0])) == 3
     assert outputs[0] == outputs[1] == outputs[2]
