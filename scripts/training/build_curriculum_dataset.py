@@ -149,8 +149,9 @@ _PAIR_EXCLUSION_OBJECTS = (14, 14)
 _FRONTIER_PAIR_EXCLUSION_OBJECTS = (14, 15)
 # At tau = 2 nearly all graphs are the same double star, which DedupIndex accepts once.
 _PAIR_EXCLUSION_MIN_TAU = 3
-# audit-dataset --verify-oracles enumerates every shortest plan, at about 6 s per million.
-_PAIR_EXCLUSION_MAX_SHORTEST_PLANS = 2_000_000
+# audit-dataset --verify-oracles enumerates every shortest plan: about 10 s for a million,
+# minutes for some puzzles with two million.
+_PAIR_EXCLUSION_MAX_SHORTEST_PLANS = 1_250_000
 # Minimum degree 3 makes edge count, not tau, drive prompt length. At these edge
 # counts L2 prompts stay near 5,600 characters (weighted_exclusion spends more
 # per edge because every entity also gets a weight sentence).

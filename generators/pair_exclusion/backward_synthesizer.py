@@ -1449,7 +1449,8 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
         )
 
     # -- Catalog path (automatic when catalog exists) -------------------------
-    # Skip when vector_sample=True, varied_degrees=True or non-default slack/deficit/nontriviality is requested.
+    # Skip when vector_sample=True, varied_degrees=True or non-default
+    # slack/deficit/nontriviality is requested.
     if (not vector_sample and slack == 0 and deficit == 1 and not check_nontriviality
             and not varied_degrees):
         cat_result = _synthesize_from_catalog(
