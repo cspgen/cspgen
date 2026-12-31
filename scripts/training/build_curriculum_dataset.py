@@ -481,8 +481,7 @@ def _synthesize_structural_theory_pair(
             budget=500,
             seed=seed_val,
             balanced_twin=True,
-            paired_decoys=True,
-            shared_decoy_antecedent=True,
+            mirrored_twins=True,
         )
     raise ValueError(f"Unknown structural theory: {theory_name!r}")
 
