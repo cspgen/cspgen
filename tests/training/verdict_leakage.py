@@ -654,7 +654,7 @@ def pair_exclusion_without_search() -> Iterator[None]:
     generator. The puzzle here differs from the built one only when the builder rejects a
     graph for having more than 1.25 million shortest plans and draws another one with the
     same number of objects, tau, slack and deficit. Only the search can tell. It happened to
-    none of 60 graphs at 14 or 15 objects, so the accuracies hardly change.
+    5 of 70 pairs; the other 65 were identical.
     """
     with (
         mock.patch.object(
