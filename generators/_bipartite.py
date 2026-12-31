@@ -255,6 +255,50 @@ def match_degrees(
         add(*old)
 
 
+def _sized_cover_split(
+    cover_size: int,
+    n_vertices: int,
+    surplus: int,
+    bridges: int,
+    min_degree: int,
+    matched: bool,
+) -> tuple[int, int, int]:
+    """Return the fewest cover vertices per side, and the fewest and spare outside it."""
+    half = max(1, min_degree, bridges)
+    least = cover_size + 2 * surplus if matched else 2 * max(1, min_degree)
+    spare = n_vertices - cover_size - least
+    if cover_size < 2 * half or spare < 0:
+        raise ValueError(
+            f"no graph with cover_size={cover_size}, n_vertices={n_vertices}, "
+            f"surplus={surplus}, bridges={bridges}, min_degree={min_degree}"
+        )
+    return half, least, spare
+
+
+def max_sized_cover_edges(
+    cover_size: int,
+    n_vertices: int,
+    *,
+    surplus: int,
+    bridges: int,
+    min_degree: int,
+    matched: bool = True,
+) -> int:
+    """Return the most edges sized_cover_graph can give any graph of this size."""
+    half, least, spare = _sized_cover_split(
+        cover_size, n_vertices, surplus, bridges, min_degree, matched
+    )
+    outside = n_vertices - cover_size
+    most = 0
+    for a in range(half, cover_size - half + 1):
+        b = cover_size - a
+        # The count is linear in the vertices opposite `a`, so it peaks at either extreme.
+        for extra in (0, spare):
+            n_right = extra + (a + surplus if matched else least // 2)
+            most = max(most, a * (n_right + b) + b * (outside - n_right))
+    return most
+
+
 def sized_cover_graph(
     cover_size: int,
     n_vertices: int,
@@ -278,14 +322,9 @@ def sized_cover_graph(
     puzzles, cover vertices can share a partner. At least `bridges` disjoint edges join
     two cover vertices, which keeps a greedy matching (Gate 4) below cover_size.
     """
-    half = max(1, min_degree, bridges)
-    least = cover_size + 2 * surplus if matched else 2 * max(1, min_degree)
-    spare = n_vertices - cover_size - least
-    if cover_size < 2 * half or spare < 0:
-        raise ValueError(
-            f"no graph with cover_size={cover_size}, n_vertices={n_vertices}, "
-            f"surplus={surplus}, bridges={bridges}, min_degree={min_degree}"
-        )
+    half, least, spare = _sized_cover_split(
+        cover_size, n_vertices, surplus, bridges, min_degree, matched
+    )
     a = rng.randint(half, cover_size - half)
     b = cover_size - a
     extra_right = rng.randint(0, spare)

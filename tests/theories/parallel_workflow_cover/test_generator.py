@@ -352,6 +352,9 @@ def test_randomized_trap_is_deterministic():
 def test_randomized_trap_rejects_impossible_requests():
     with pytest.raises(ValueError, match="requires target_antichain_size"):
         synthesize_pair(n=20, randomize_trap_shape=True)
+    for ignored in ("varied_ends", "prefer_general_small"):
+        with pytest.raises(ValueError, match="cannot be combined"):
+            _randomized_pair(20, 4, **{ignored: True})
     with pytest.raises(ValueError, match="fits in n=11"):
         _randomized_pair(11, 4, slack=1)
     with pytest.raises(ValueError, match="fits in n=40"):
