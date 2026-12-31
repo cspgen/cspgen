@@ -18,6 +18,8 @@ import pytest
 import scripts.training.build_curriculum_dataset as bcd
 from generators.pair_exclusion.backward_synthesizer import synthesize_pair
 from tests.training.verdict_leakage import (
+    BOUND_WITH_COUNTS,
+    BOUND_WITH_LIMITS,
     COUNTS,
     LIMITS,
     OWN_LIMITS,
@@ -37,6 +39,7 @@ from tests.training.verdict_leakage import (
     pair_exclusion_without_search,
     pairs_for,
     rule_accuracy,
+    rule_per_bound_accuracy,
     score_case,
 )
 
@@ -72,7 +75,8 @@ def test_no_simple_count_reveals_the_verdict(
 
 def test_every_theory_has_rules_and_a_limit() -> None:
     assert set(COUNTS) == set(LIMITS) == set(bcd.ALL_SINGLE_THEORIES)
-    for limits in (*LIMITS.values(), *OWN_LIMITS.values()):
+    assert set(BOUND_WITH_COUNTS) == set(BOUND_WITH_LIMITS)
+    for limits in (*LIMITS.values(), *OWN_LIMITS.values(), *BOUND_WITH_LIMITS.values()):
         assert set(limits) == set(SIZE_PROFILES)
 
 
@@ -166,6 +170,30 @@ def test_cut_off_is_not_scored_on_the_pairs_it_was_fitted_on() -> None:
     # Each half separates perfectly, but in opposite directions.
     pairs = [(1.0, 0.0) if i % 2 else (0.0, 1.0) for i in range(20)]
     assert rule_accuracy(pairs)[0] == 0.0
+
+
+def test_a_count_with_another_cut_off_at_every_bound_is_found() -> None:
+    # Bound 4 needs a count of 1 or less for SAT, bound 5 a count of 3 or more, and bound 6
+    # is always SAT.
+    pairs = [
+        [((4.0, 1.0), (4.0, 2.0)), ((5.0, 3.0), (5.0, 2.0)), ((6.0, 2.0), (4.0, 2.0))][i // 2 % 3]
+        for i in range(60)
+    ]
+    assert rule_per_bound_accuracy(pairs) == (1.0, 0.0, "cut-offs")
+    for position in (0, 1):
+        assert rule_accuracy([(sat[position], unsat[position]) for sat, unsat in pairs])[0] < 0.9
+
+
+def test_cut_offs_per_bound_are_not_scored_on_the_pairs_they_were_fitted_on() -> None:
+    # Each half separates perfectly, but in opposite directions.
+    pairs = [((4.0, i % 2 + 0.0), (4.0, 1.0 - i % 2)) for i in range(20)]
+    assert rule_per_bound_accuracy(pairs)[0] == 0.0
+
+
+def test_a_bound_that_was_not_fitted_is_called_sat() -> None:
+    # The halves share no bound, so every puzzle is called SAT and half the answers are right.
+    pairs = [((i % 2 + 4.0, 1.0), (i % 2 + 4.0, 0.0)) for i in range(20)]
+    assert rule_per_bound_accuracy(pairs)[0] == 0.5
 
 
 def test_loops_diamonds_and_triangles_are_counted_once() -> None:

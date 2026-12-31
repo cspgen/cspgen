@@ -368,14 +368,18 @@ def _synthesize_sized_pair_exclusion_pair(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Synthesize a pair_exclusion pair whose capacity says little about its verdict.
 
-    The SAT capacity is tau + slack and the UNSAT capacity tau - deficit. Taking tau from
-    either end of its range makes small and large capacities occur in both twins; values
-    in between would put most cut-offs between a pair's two capacities.
+    The SAT capacity is tau + slack and the UNSAT capacity tau - deficit. A deficit of 1
+    usually gets the largest tau that Gate 4 allows, and other deficits the smallest. The
+    capacities 4 and 5 then occur in both twins. At the default ranges no other choice of
+    tau lets the capacity alone guess fewer verdicts. A quarter of the pairs take any tau,
+    because few graphs with tau 4 pass Gate 4 at a deficit of 2.
     """
     n_objects = rng.randint(*object_range)
     min_tau = _pair_exclusion_min_tau(deficit)
     max_tau = max(min_tau, (n_objects - 2) // 2 - slack)
-    target_tau = rng.choice((min_tau, max_tau))
+    target_tau = max_tau if deficit == 1 else min_tau
+    if rng.random() < 0.25:
+        target_tau = rng.randint(min_tau, max_tau)
     # Large user-supplied slack or deficit needs more objects than the profile draws. Each
     # solve is then too slow to throw away a pair for its number of plans.
     required_objects = 2 * (target_tau + slack) + 2
