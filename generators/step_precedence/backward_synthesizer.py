@@ -296,14 +296,19 @@ def _loop_counts(succ: list[int], pred: list[int], length: int) -> Counter[tuple
     return counts
 
 
+def _walk_count(succ: list[int], length: int) -> int:
+    """Return the number of directed walks of `length` edges."""
+    walks = [1] * len(succ)
+    for _ in range(length):
+        walks = [sum(walks[y] for y in _bits(targets)) for targets in succ]
+    return sum(walks)
+
+
 def _pattern_counts(succ: list[int], pred: list[int]) -> tuple[Any, ...]:
     """Return the number of components, of 4-edge walks, and of 4- and 5-step loops by kind."""
-    walks = [1] * len(succ)
-    for _ in range(4):
-        walks = [sum(walks[y] for y in _bits(targets)) for targets in succ]
     return (
         _component_count(succ, pred),
-        sum(walks),
+        _walk_count(succ, 4),
         _loop_counts(succ, pred, 4),
         _loop_counts(succ, pred, 5),
     )
@@ -351,9 +356,10 @@ def _matched_cyclic_rewiring(
     succ, pred = _neighbour_masks(n, edges)
     degrees = [(a.bit_count(), b.bit_count()) for a, b in zip(pred, succ, strict=True)]
     counts = _pattern_counts(succ, pred)
+    long_walks = _walk_count(succ, 5)
     base = frozenset(edges)
     seen = {base}
-    by_length: dict[int, list[list[Edge]]] = {}
+    matched: list[tuple[int, int, list[Edge]]] = []
     once = list(_rewirings(edges, degrees))
     rng.shuffle(once)
     twice = (rewired for first in once for rewired in _rewirings(first, degrees))
@@ -369,9 +375,15 @@ def _matched_cyclic_rewiring(
         if not cycles or min(cycles) < _MIN_MATCHED_CYCLE:
             continue
         if not _has_shortcut_edge(succ) and _pattern_counts(succ, pred) == counts:
-            by_length.setdefault(min(cycles), []).append(rewired)
-    if not by_length:
+            matched.append((abs(_walk_count(succ, 5) - long_walks), min(cycles), rewired))
+    if not matched:
         return None
+    # Small graphs rarely allow equal numbers of 5-edge walks, so those are only preferred.
+    closest = min(gap for gap, _, _ in matched)
+    by_length: dict[int, list[list[Edge]]] = {}
+    for gap, cycle_length, rewired in matched:
+        if gap == closest:
+            by_length.setdefault(cycle_length, []).append(rewired)
     # A directed 6-cycle adds a 6-step loop, so take a longer cycle where there is one.
     if len(by_length) > 1:
         by_length.pop(_MIN_MATCHED_CYCLE, None)
