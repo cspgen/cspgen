@@ -7,8 +7,10 @@ the observed accuracies as a table, run ``python -m tests.training.verdict_leaka
 from __future__ import annotations
 
 import random
+import statistics
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
+from math import inf
 from typing import Any
 
 import pytest
@@ -18,7 +20,9 @@ from generators.pair_exclusion.backward_synthesizer import synthesize_pair
 from tests.training.verdict_leakage import (
     COUNTS,
     LIMITS,
+    OWN_LIMITS,
     SIZE_PROFILES,
+    Rule,
     _chains_of_length,
     _diamonds,
     _implication_triangles,
@@ -27,6 +31,7 @@ from tests.training.verdict_leakage import (
     _neighbours,
     _shortest_start_to_end,
     _slots_beside_a_chain_end,
+    fit_rules,
     fixed_hash_pool,
     limit_for,
     pair_exclusion_without_search,
@@ -49,11 +54,13 @@ def test_no_simple_count_reveals_the_verdict(
 ) -> None:
     n_pairs = pairs_for(theory, profile)
     scores = pool.submit(score_case, theory, profile, n_pairs).result()
-    leaks = [score for score in scores if score.accuracy > limit_for(theory, score.rule)]
+    leaks = [
+        score for score in scores if score.accuracy > limit_for(theory, profile, score.rule)
+    ]
     if leaks:
         lines = [
             f"  {score.accuracy:.3f} +/- {score.standard_error:.3f}  "
-            f"(limit {limit_for(theory, score.rule):.2f})  {score.rule}"
+            f"(limit {limit_for(theory, profile, score.rule):.2f})  {score.rule} [{score.kind}]"
             for score in leaks
         ]
         pytest.fail(
@@ -65,22 +72,28 @@ def test_no_simple_count_reveals_the_verdict(
 
 def test_every_theory_has_rules_and_a_limit() -> None:
     assert set(COUNTS) == set(LIMITS) == set(bcd.ALL_SINGLE_THEORIES)
+    for limits in (*LIMITS.values(), *OWN_LIMITS.values()):
+        assert set(limits) == set(SIZE_PROFILES)
 
 
+@pytest.mark.parametrize("tau", [2, 3])
 @pytest.mark.parametrize("slack", [0, 1, 2])
-def test_skipping_the_plan_search_keeps_the_pair_exclusion_puzzle(slack: int) -> None:
+def test_skipping_the_plan_search_keeps_the_pair_exclusion_puzzle(slack: int, tau: int) -> None:
     # The leak test skips the exponential plan search. On small puzzles, where the search
-    # is cheap, it must accept the same graphs and confirm both verdicts.
-    for seed in range(2):
+    # is cheap, it must accept the same graphs and confirm both verdicts. The options are
+    # those that the builder passes.
+    for seed in range(2 if tau + slack < 5 else 1):
 
         def synthesize(seed: int = seed) -> tuple[dict, dict]:
             return synthesize_pair(
-                target_tau=2,
-                n_objects=2 * (2 + slack) + 2,
+                target_tau=tau,
+                n_objects=2 * (tau + slack) + 2,
+                target_N_paths=(1, bcd._PAIR_EXCLUSION_MAX_SHORTEST_PLANS),
                 budget=50,
                 seed=seed,
                 slack=slack,
                 check_nontriviality=True,
+                varied_degrees=True,
             )
 
         solved_twins = synthesize()
@@ -95,11 +108,42 @@ def test_skipping_the_plan_search_keeps_the_pair_exclusion_puzzle(slack: int) ->
 @pytest.mark.parametrize("sign", [1, -1])
 def test_a_perfect_rule_scores_one_in_either_direction(sign: int) -> None:
     pairs = [(sign * (10.0 + i % 7), sign * (i % 7 + 1.0)) for i in range(50)]
-    assert rule_accuracy(pairs) == (1.0, 0.0)
+    assert rule_accuracy(pairs)[:2] == (1.0, 0.0)
 
 
 def test_equal_twins_score_exactly_one_half() -> None:
-    assert rule_accuracy([(float(i % 9),) * 2 for i in range(50)]) == (0.5, 0.0)
+    assert rule_accuracy([(float(i % 9),) * 2 for i in range(50)])[:2] == (0.5, 0.0)
+
+
+@pytest.mark.parametrize("sat_in_the_middle", [True, False])
+def test_a_count_with_one_verdict_in_the_middle_is_found(sat_in_the_middle: bool) -> None:
+    # One twin always takes 5 and the other 1 or 9, so the count decides every puzzle, yet
+    # any single cut-off gets only half of the pairs fully right.
+    twins = [(5.0, 9.0 if i // 2 % 2 else 1.0) for i in range(40)]
+    pairs = twins if sat_in_the_middle else [(other, middle) for middle, other in twins]
+    assert rule_accuracy(pairs) == (1.0, 0.0, "range")
+    cut_off, middle_range = fit_rules(pairs)
+    assert middle_range == Rule(3.0, 7.0, sat_in_the_middle)
+    assert statistics.fmean(cut_off.score(*pair) for pair in pairs) == 0.75
+
+
+def test_fitted_rules_are_the_most_accurate_ones() -> None:
+    # Compare with trying every cut-off and every range.
+    rng = random.Random(3)
+    for _ in range(200):
+        pairs = [(float(rng.randint(0, 6)), float(rng.randint(0, 6))) for _ in range(9)]
+        edges = [-inf, *(i + 0.5 for i in range(6)), inf]
+        rules = [
+            Rule(low, high, inside_is_sat)
+            for low in edges for high in edges if low < high for inside_is_sat in (True, False)
+        ]
+
+        def accuracy(rule: Rule, pairs: list[tuple[float, float]] = pairs) -> float:
+            return sum(rule.score(*pair) for pair in pairs)
+
+        cut_off, value_range = map(accuracy, fit_rules(pairs))
+        assert cut_off == max(accuracy(rule) for rule in rules if rule.high == inf)
+        assert value_range == max(map(accuracy, rules))
 
 
 def test_a_partly_informative_rule_scores_its_expected_accuracy() -> None:

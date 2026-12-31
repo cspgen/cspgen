@@ -157,6 +157,7 @@ _COVER_SIZES = {
     "eval_matched": ((20, 22), (6, 10)),
     "default": ((21, 23), (6, 10)),
 }
+_FRONTIER_COVER_VERTICES = (24, 26)
 _WEIGHTED_ENTITIES = {"eval_matched": (7, 9), "default": (8, 10), "frontier": (16, 18)}
 # Minimum degree 3 makes edge count, not tau, drive prompt length: at these edge counts
 # L2 prompts stay near 6,800 characters or below (weighted_exclusion: 5,600; it spends
@@ -172,6 +173,24 @@ _PWC_SIZES: dict[str, tuple[int, int, int, int]] = {
     "default": (16, 2, 5, 10),
     "frontier": (22, 3, 6, 12),
 }
+# Task, step, proposition counts of the theories whose size ignores slack and deficit.
+# Below 14 steps too few step_precedence graphs have a cyclic twin with the same small
+# patterns. Frontier temporal_clause_logic, with horizon 4, stays under the synthesizer's
+# 60-effective-clause cap: 8 * (4 + 1) = 40.
+_FIXED_SIZES: dict[str, dict[str, tuple[int, int]]] = {
+    "critical_path_scheduling": {
+        "eval_matched": (5, 7), "default": (6, 9), "frontier": (12, 16)
+    },
+    "step_precedence": {
+        "eval_matched": (14, 14), "default": (14, 14), "frontier": (15, 16)
+    },
+    "binary_clause_logic": {
+        "eval_matched": (7, 8), "default": (7, 8), "frontier": (12, 16)
+    },
+    "temporal_clause_logic": {
+        "eval_matched": (4, 4), "default": (4, 4), "frontier": (7, 8)
+    },
+}
 PROMPT_STYLE_SYSTEM_PROMPTS: dict[str, str] = {
     "json_only": DEFAULT_SYSTEM_PROMPT,
     "reasoning_json": (
@@ -180,6 +199,71 @@ PROMPT_STYLE_SYSTEM_PROMPTS: dict[str, str] = {
         "code block with no trailing text after the block."
     ),
 }
+
+
+def _cover_min_tau(deficit: int, size_profile: str) -> int:
+    """Return the smallest bipartite_vertex_cover optimum a profile draws."""
+    # tau = 2 * deficit leaves one rigid family of graphs, recognisable by its hubs. The
+    # same holds at tau = 6 with minimum degree 3, where both halves are complete K(3, m).
+    return max(7 if size_profile == "frontier" else 5, 2 * deficit + 1)
+
+
+def _weighted_min_cut(deficit: int, size_profile: str) -> int:
+    """Return the smallest weighted_exclusion optimum a profile draws."""
+    if size_profile == "frontier":
+        return max(14, 2 * deficit + 8)
+    return max(4, 2 * deficit + 2)
+
+
+def _pair_exclusion_min_tau(deficit: int) -> int:
+    """Return the smallest pair_exclusion optimum: Gate 4 needs tau - deficit >= tau / 2."""
+    return max(_PAIR_EXCLUSION_MIN_TAU, 2 * deficit)
+
+
+def _size_range(
+    theory_name: str, slack: int, deficit: int, size_profile: str
+) -> tuple[int, int]:
+    """Return the fewest and most nodes a profile requests at this slack and deficit.
+
+    Nodes are vertices, entities, objects or propositions. Every size below is drawn from
+    this range, and calibrate-batch uses it to skip profiles that would change nothing.
+    """
+    if theory_name in _FIXED_SIZES:
+        return _FIXED_SIZES[theory_name][size_profile]
+    if theory_name == "bipartite_vertex_cover":
+        n_min, n_max = (
+            _FRONTIER_COVER_VERTICES
+            if size_profile == "frontier"
+            else _COVER_SIZES[size_profile][0]
+        )
+        # Large slack or deficit values raise every profile; the offsets keep their order.
+        needed = 2 * (_cover_min_tau(deficit, size_profile) + slack + 1)
+        needed += {"default": 1, "frontier": 4}.get(size_profile, 0)
+        return max(n_min, needed), max(n_max, needed + n_max - n_min)
+    if theory_name == "weighted_exclusion":
+        n_min, n_max = _WEIGHTED_ENTITIES[size_profile]
+        # Keep at least 8 possible optima when a large slack or deficit raises the floor.
+        needed = -(-2 * (_weighted_min_cut(deficit, size_profile) + slack + 9) // 5)
+        n_min = max(n_min, needed)
+        return n_min, max(n_max, n_min + 2)
+    if theory_name == "pair_exclusion":
+        n_min, n_max = (
+            _FRONTIER_PAIR_EXCLUSION_OBJECTS
+            if size_profile == "frontier"
+            else _PAIR_EXCLUSION_OBJECTS
+        )
+        # Large user-supplied slack or deficit needs more objects than the profile draws.
+        needed = 2 * (_pair_exclusion_min_tau(deficit) + slack) + 2
+        return max(n_min, needed), max(n_max, needed)
+    if theory_name == "parallel_workflow_cover":
+        min_tasks, spare_tasks, spread, _ = _PWC_SIZES[size_profile]
+        trap_tasks = max(
+            _min_pwc_trap_nodes(width, slack + 1, add_bottleneck=False) or 0
+            for width in _parallel_workflow_cover_widths(slack, deficit, size_profile)
+        )
+        n_min = max(min_tasks, trap_tasks + spare_tasks)
+        return n_min, n_min + spread
+    raise ValueError(f"Unknown single theory: {theory_name!r}")
 
 
 def _draw_optimum(rng: random.Random, low: int, high: int, top: int) -> int:
@@ -206,13 +290,10 @@ def _synthesize_cover_pair(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Synthesize a bipartite_vertex_cover pair whose size does not depend on tau or k."""
     frontier = size_profile == "frontier"
-    # tau = 2 * deficit leaves one rigid family of graphs, recognisable by its hubs. The
-    # same holds at tau = 6 with minimum degree 3, where both halves are complete K(3, m).
-    low = max(7 if frontier else 5, 2 * deficit + 1)
-    (n_min, n_max), extra_edges = _COVER_SIZES.get(size_profile, ((24, 26), (0, 0)))
-    # Large slack or deficit values raise every profile; the offsets keep their order.
-    needed = 2 * (low + slack + 1) + {"default": 1, "frontier": 4}.get(size_profile, 0)
-    n_vertices = rng.randint(max(n_min, needed), max(n_max, needed + n_max - n_min))
+    low = _cover_min_tau(deficit, size_profile)
+    n_vertices = rng.randint(
+        *_size_range("bipartite_vertex_cover", slack, deficit, size_profile)
+    )
     top = n_vertices // 2 - 1
     if frontier:
         max_edges = _FRONTIER_MAX_EDGES["bipartite_vertex_cover"]
@@ -221,13 +302,13 @@ def _synthesize_cover_pair(
     target_tau = _draw_optimum(rng, low, top - slack, top)
     if frontier:
         least = 3 * (n_vertices - target_tau) + deficit + 2
-        if n_vertices > n_max or deficit > 2:
+        if n_vertices > _FRONTIER_COVER_VERTICES[1] or deficit > 2:
             # Outside the default ranges the limit does not leave enough edges for the
             # degree floor and the `deficit` disjoint edges that Gate 4 needs in the cover.
             least += 6 + 4 * max(0, deficit - 2)
         n_edges = max(rng.randint(max_edges - 2, max_edges), least)
     else:
-        n_edges = n_vertices + rng.randint(*extra_edges)
+        n_edges = n_vertices + rng.randint(*_COVER_SIZES[size_profile][1])
     return synthesize_bipartite_vertex_cover_pair(
         target_tau=target_tau,
         seed=seed_val,
@@ -252,11 +333,10 @@ def _synthesize_weighted_pair(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Synthesize a weighted_exclusion pair whose optimum is a widely varying weight share."""
     frontier = size_profile == "frontier"
-    low = max(14, 2 * deficit + 8) if frontier else max(4, 2 * deficit + 2)
-    n_min, n_max = _WEIGHTED_ENTITIES[size_profile]
-    # Keep at least 8 possible optima when a large slack or deficit raises the floor.
-    n_min = max(n_min, -(-2 * (low + slack + 9) // 5))
-    n_entities = rng.randint(n_min, max(n_max, n_min + 2))
+    low = _weighted_min_cut(deficit, size_profile)
+    n_entities = rng.randint(
+        *_size_range("weighted_exclusion", slack, deficit, size_profile)
+    )
     total_weight = rng.randint(5 * n_entities, 6 * n_entities)
     if frontier:
         max_conflicts = _FRONTIER_MAX_EDGES["weighted_exclusion"]
@@ -293,8 +373,7 @@ def _synthesize_sized_pair_exclusion_pair(
     in between would put most cut-offs between a pair's two capacities.
     """
     n_objects = rng.randint(*object_range)
-    # Gate 4 needs tau - deficit >= tau / 2.
-    min_tau = max(_PAIR_EXCLUSION_MIN_TAU, 2 * deficit)
+    min_tau = _pair_exclusion_min_tau(deficit)
     max_tau = max(min_tau, (n_objects - 2) // 2 - slack)
     target_tau = rng.choice((min_tau, max_tau))
     # Large user-supplied slack or deficit needs more objects than the profile draws. Each
@@ -333,7 +412,7 @@ def _synthesize_frontier_scalar_theory_pair(
         # Gate 4 needs critical_path - deficit >= max(durations), here up to 8.
         critical_path_min = max(20, 12 + deficit)
         return synthesize_critical_path_scheduling_pair(
-            target_n=rng.randint(12, 16),
+            target_n=rng.randint(*_FIXED_SIZES[theory_name]["frontier"]),
             target_critical_path_min=critical_path_min,
             target_critical_path_max=critical_path_min + 16,
             duration_range=(1, 8),
@@ -371,21 +450,21 @@ def _staggered_optima(min_bound: int, max_bound: int, slack: int, deficit: int) 
     ]
 
 
+def _parallel_workflow_cover_widths(slack: int, deficit: int, size_profile: str) -> list[int]:
+    """Return the widths a profile draws from."""
+    # Gate 4b needs an UNSAT budget of 2. Gate 4a needs a greedy gap of slack + 1, and a
+    # trap of width w reaches at most 2 * (w // 2).
+    min_workers = max(2, 2 * ((slack + 2) // 2) - deficit)
+    max_workers = max(_PWC_SIZES[size_profile][3], min_workers + 2 * (slack + deficit))
+    return _staggered_optima(min_workers, max_workers, slack, deficit)
+
+
 def _parallel_workflow_cover_size(
     rng: random.Random, slack: int, deficit: int, size_profile: str
 ) -> tuple[int, int]:
     """Draw a task count and, independently of it, a width."""
-    min_tasks, spare_tasks, spread, max_workers = _PWC_SIZES[size_profile]
-    # Gate 4b needs an UNSAT budget of 2. Gate 4a needs a greedy gap of slack + 1, and a
-    # trap of width w reaches at most 2 * (w // 2).
-    min_workers = max(2, 2 * ((slack + 2) // 2) - deficit)
-    max_workers = max(max_workers, min_workers + 2 * (slack + deficit))
-    widths = _staggered_optima(min_workers, max_workers, slack, deficit)
-    trap_tasks = max(
-        _min_pwc_trap_nodes(width, slack + 1, add_bottleneck=False) or 0 for width in widths
-    )
-    n = max(min_tasks, trap_tasks + spare_tasks) + rng.randint(0, spread)
-    return n, rng.choice(widths)
+    n = rng.randint(*_size_range("parallel_workflow_cover", slack, deficit, size_profile))
+    return n, rng.choice(_parallel_workflow_cover_widths(slack, deficit, size_profile))
 
 
 def _synthesize_scalar_theory_pair(
@@ -433,12 +512,9 @@ def _synthesize_scalar_theory_pair(
             check_nontriviality=check_nontriviality,
             seed_val=seed_val,
         )
-    eval_matched = size_profile == "eval_matched"
     if theory_name == "critical_path_scheduling":
-        if eval_matched:
-            target_n, max_deadline = rng.randint(5, 7), 14
-        else:
-            target_n, max_deadline = rng.randint(6, 9), 18
+        target_n = rng.randint(*_FIXED_SIZES[theory_name][size_profile])
+        max_deadline = 14 if size_profile == "eval_matched" else 18
         # 4 is the longest duration, which Gate 4 requires as the shortest deadline.
         critical_path = rng.choice(_staggered_optima(4, max_deadline, slack, deficit))
         return synthesize_critical_path_scheduling_pair(
@@ -473,12 +549,10 @@ def _synthesize_structural_theory_pair(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Synthesize one SAT+UNSAT pair for a structural single theory."""
     seed_val = rng.randint(0, 2**31 - 1) if sub_seed is None else sub_seed
-    frontier = size_profile == "frontier"
+    n = rng.randint(*_size_range(theory_name, 0, 1, size_profile))
     if theory_name == "step_precedence":
-        # Below 14 steps too few graphs have a cyclic twin with the same small patterns.
-        target_n = rng.randint(15, 16) if frontier else 14
         return synthesize_step_precedence_pair(
-            target_n=target_n,
+            target_n=n,
             target_N_ord=(2, 1000),
             budget=500,
             seed=seed_val,
@@ -486,7 +560,6 @@ def _synthesize_structural_theory_pair(
             degree_matched_twin=True,
         )
     if theory_name == "binary_clause_logic":
-        n = rng.randint(12, 16) if frontier else rng.randint(7, 8)
         return synthesize_binary_clause_logic_pair(
             n=n,
             budget=500,
@@ -495,9 +568,7 @@ def _synthesize_structural_theory_pair(
             mirrored_twins=True,
         )
     if theory_name == "temporal_clause_logic":
-        # Frontier stays under the synthesizer's 60-effective-clause cap: 8 * (4 + 1) = 40.
-        n = rng.randint(7, 8) if frontier else 4
-        horizon = 4 if frontier else rng.randint(2, 3)
+        horizon = 4 if size_profile == "frontier" else rng.randint(2, 3)
         return synthesize_temporal_clause_logic_pair(
             n=n,
             horizon=horizon,
@@ -814,7 +885,7 @@ def _shuffle_without_adjacent_twins(
     return result
 
 
-def _render_single_pair_if_within_cap(
+def _render_single_pair(
     sat_spec: dict[str, Any],
     unsat_spec: dict[str, Any],
     *,
@@ -824,9 +895,9 @@ def _render_single_pair_if_within_cap(
     theme: str,
     require_unsat_cert: bool,
     prompt_style: str,
-    max_prompt_chars: int,
-) -> list[tuple[bool, dict[str, Any], str, str | None, dict[str, str]]] | None:
-    """Render both twins and return None if either rendered prompt exceeds max_prompt_chars."""
+) -> tuple[list[tuple[bool, dict[str, Any], str, str | None, dict[str, str]]], int]:
+    """Render both twins and return them with the length of the longer user prompt."""
+    longest = 0
     rendered: list[tuple[bool, dict[str, Any], str, str | None, dict[str, str]]] = []
     for is_sat, spec in ((True, sat_spec), (False, unsat_spec)):
         prose, theme_used, name_map = _render_single_theory_prose(
@@ -846,10 +917,9 @@ def _render_single_pair_if_within_cap(
             require_unsat_cert=require_unsat_cert,
             prompt_style=prompt_style,
         )
-        if len(prompt_text) > max_prompt_chars:
-            return None
+        longest = max(longest, len(prompt_text))
         rendered.append((is_sat, spec, prose, theme_used, name_map))
-    return rendered
+    return rendered, longest
 
 
 def _generate_single_theory_slice(
@@ -892,6 +962,7 @@ def _generate_single_theory_slice(
             int | None,
             list[tuple[bool, dict[str, Any], str, str | None, dict[str, str]]] | None,
         ] | None = None
+        too_long: list[int] = []
         for _attempt in range(max_attempts_per_pair):
             sub_seed = rng.randint(0, 2**31 - 1)
             slack = rng.randint(slack_range[0], slack_range[1]) if has_scalar_bound else None
@@ -919,7 +990,7 @@ def _generate_single_theory_slice(
 
             pre_rendered = None
             if max_prompt_chars is not None:
-                pre_rendered = _render_single_pair_if_within_cap(
+                pre_rendered, longest = _render_single_pair(
                     sat_spec,
                     unsat_spec,
                     pair_id=pair_id,
@@ -928,9 +999,9 @@ def _generate_single_theory_slice(
                     theme=theme,
                     require_unsat_cert=require_unsat_cert,
                     prompt_style=prompt_style,
-                    max_prompt_chars=max_prompt_chars,
                 )
-                if pre_rendered is None:
+                if longest > max_prompt_chars:
+                    too_long.append(longest)
                     continue
 
             accepted, sat_fp, unsat_fp = dedup_index.register_pair(sat_spec, unsat_spec)
@@ -949,10 +1020,18 @@ def _generate_single_theory_slice(
             break
 
         if chosen is None:
-            raise RuntimeError(
+            message = (
                 f"Failed to synthesize unique pair {pair_idx} for theory {theory_name!r} "
                 f"within max_attempts_per_pair={max_attempts_per_pair}"
             )
+            if too_long:
+                message += (
+                    f": {len(too_long)} attempts were rejected because a level {level} prompt "
+                    f"was longer than max_prompt_chars={max_prompt_chars}. The shortest of "
+                    f"these pairs needs {min(too_long)} characters. Raise the limit, or choose "
+                    f"a smaller size_profile or a lower level"
+                )
+            raise RuntimeError(message)
 
         sat_spec, unsat_spec, sat_fp, unsat_fp, sub_seed, slack, deficit, pre_rendered = chosen
         pair_items = (

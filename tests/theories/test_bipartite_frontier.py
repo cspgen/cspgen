@@ -10,7 +10,7 @@ from typing import Any
 import networkx as nx
 import pytest
 
-from generators._bipartite import neutralize
+from generators._bipartite import max_sized_cover_edges, neutralize, sized_cover_graph
 from generators.bipartite_vertex_cover.backward_synthesizer import (
     synthesize_pair as bipartite_vertex_cover_pair,
 )
@@ -421,16 +421,39 @@ def test_sized_weighted_pair_has_the_requested_size(
     assert weighted_pair(**kwargs) == (sat, unsat)
 
 
+@pytest.mark.parametrize("matched", [True, False])
+def test_largest_edge_count_is_reached_and_never_passed(matched: bool) -> None:
+    for cover, vertices, bridges, degree in ((2, 7, 0, 0), (4, 11, 2, 0), (6, 15, 1, 3)):
+        kwargs: dict[str, Any] = dict(
+            surplus=int(matched), bridges=bridges, min_degree=degree, matched=matched
+        )
+        most = max_sized_cover_edges(cover, vertices, **kwargs)
+
+        def drawn(
+            edges: int, size: tuple[int, int] = (cover, vertices), kwargs: dict = kwargs
+        ) -> bool:
+            return any(
+                sized_cover_graph(*size, edges, rng=random.Random(seed), **kwargs)
+                for seed in range(200)
+            )
+
+        assert drawn(most)
+        assert not drawn(most + 1)
+
+
 @pytest.mark.parametrize("theory,kwargs,error,match", [
     ("cover", {"n_vertices": 20}, ValueError, "together"),
     ("cover", {"n_vertices": 20, "n_edges": True}, TypeError, "n_edges"),
     ("cover", {"n_vertices": 13, "n_edges": 20, "slack": 1}, ValueError, "n_vertices"),
     ("cover", {"n_vertices": 20, "n_edges": 18}, ValueError, "n_edges"),
+    ("cover", {"n_vertices": 20, "n_edges": 1000}, ValueError, r"n_edges must be <= 67\b"),
     ("cover", {"n_vertices": 20, "n_edges": 25, "unique_cover": True}, ValueError, "combined"),
     ("weighted", {"n_entities": 8}, ValueError, "together"),
     ("weighted", {"n_entities": 8, "n_conflicts": 9, "total_weight": 40.0}, TypeError, "total"),
     ("weighted", {"n_entities": 3, "n_conflicts": 9, "total_weight": 20}, ValueError, "entities"),
     ("weighted", {"n_entities": 8, "n_conflicts": 6, "total_weight": 40}, ValueError, "conflicts"),
+    ("weighted", {"n_entities": 8, "n_conflicts": 60, "total_weight": 40}, ValueError,
+     r"n_conflicts must be <= 14\b"),
     ("weighted", {"n_entities": 8, "n_conflicts": 9, "total_weight": 11}, ValueError, "total"),
     ("weighted", {"n_entities": 8, "n_conflicts": 9, "total_weight": 73}, ValueError, "total"),
 ])
