@@ -231,7 +231,12 @@ def _return_length(succ: list[int], start: int) -> int:
     while layer:
         if layer >> start & 1:
             return length
-        layer = _union(succ, layer) & ~seen
+        reached = 0
+        while layer:  # _union(succ, layer), written out because this loop dominates the search
+            low = layer & -layer
+            reached |= succ[low.bit_length() - 1]
+            layer ^= low
+        layer = reached & ~seen
         seen |= layer
         length += 1
     return 0
@@ -358,7 +363,8 @@ def _matched_cyclic_rewiring(
         seen.add(key)
         succ, pred = _neighbour_masks(n, rewired)
         # The base graph is acyclic, so every cycle uses an added edge.
-        cycles = [k for a, _ in key - base if (k := _return_length(succ, a))]
+        starts = {a for a, _ in key - base}
+        cycles = [k for a in starts if (k := _return_length(succ, a))]
         if not cycles or min(cycles) < _MIN_MATCHED_CYCLE:
             continue
         if not _has_shortcut_edge(succ) and _pattern_counts(succ, pred) == counts:
