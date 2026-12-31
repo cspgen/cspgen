@@ -27,6 +27,7 @@ from generators.step_precedence.backward_synthesizer import (
 from generators.temporal_clause_logic.backward_synthesizer import (
     synthesize_pair as synthesize_temporal_clause_logic_pair,
 )
+from prose.certify_prose import load_theme_data
 from scripts.training._macro_dag_training_adapters import prepare_training_skeleton
 from scripts.training.audit_dataset import audit_dataset
 from scripts.training.build_curriculum_dataset import (
@@ -1269,6 +1270,26 @@ def test_parallel_workflow_cover_draws_width_and_task_count_independently(
             assert len(tasks) >= 2
             assert min(tasks) >= deficit + 2
             assert len({(min(ns), max(ns)) for ns in tasks.values()}) == 1
+
+
+@pytest.mark.parametrize("profile", ["eval_matched", "default", "frontier"])
+@pytest.mark.parametrize("theory", ALL_SINGLE_THEORIES)
+def test_theme_names_cover_the_largest_puzzle_at_default_ranges(
+    capture_request: Callable[..., dict[str, Any]], theory: str, profile: str
+) -> None:
+    # A theme that runs out of names repeats them with a suffix, as in OpticBench_2.
+    size_key = "n_objects" if theory == "pair_exclusion" else _SIZE_REQUEST[theory][1]
+    size = max(
+        capture_request(theory, profile, seed, slack, deficit)[size_key]
+        for seed in range(60)
+        for slack in (0, 1, 2)
+        for deficit in (1, 2)
+    )
+    spec = {"theory": theory, "entities": [f"e{i}" for i in range(size)]}
+    for theme in ("lab_protocol", "logistics", "server_ops"):
+        names = load_theme_data(theory, theme, spec, strict=True)["name_map"].values()
+        assert len(names) == size
+        assert not [name for name in names if "_" in name]
 
 
 def test_staggered_optima_chain_sat_bounds_to_unsat_bounds() -> None:

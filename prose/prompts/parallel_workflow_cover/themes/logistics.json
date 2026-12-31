@@ -23,6 +23,22 @@
     "BulkTrack",
     "ExpressBelt",
     "ReturnBay",
-    "OverflowRow"
+    "OverflowRow",
+    "PalletJack",
+    "CraneHook",
+    "ForkliftPool",
+    "CrateStacker",
+    "ParcelSorter",
+    "CartonErector",
+    "StrapMachine",
+    "MailRoom",
+    "KittingCell",
+    "DockLeveler",
+    "YardTractor",
+    "ToteShelf",
+    "PickTower",
+    "InvoiceBooth",
+    "CustomsCage",
+    "BinRotator"
   ]
 }

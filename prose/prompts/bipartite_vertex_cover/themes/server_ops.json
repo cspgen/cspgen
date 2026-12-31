@@ -23,6 +23,22 @@
     "FlowCollector",
     "FilterBridge",
     "ZoneRouter",
-    "LinkAnchor"
+    "LinkAnchor",
+    "PatchPanel",
+    "FiberSplice",
+    "RadioMast",
+    "SatDish",
+    "ModemBank",
+    "WanOptimizer",
+    "PacketShaper",
+    "HoneyPot",
+    "TimeServer",
+    "SyslogSink",
+    "KvmConsole",
+    "WifiBeacon",
+    "OpticCoupler",
+    "VlanTag",
+    "QosMarker",
+    "RouteReflector"
   ]
 }
