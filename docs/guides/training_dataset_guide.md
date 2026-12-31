@@ -134,15 +134,17 @@ Every pair slot generates one SAT twin (`sat: true`) and one UNSAT twin (`sat: f
 
 ### Scalar-Bounded Single Theories (`5`)
 
-`slack` is sampled uniformly from `--slack-range` and `deficit` from `--deficit-range` per pair attempt, with `check_nontriviality=True` enforced by default. The CLI defaults to `--size-profile eval_matched` (compact graphs matched to evaluation sizes); `--size-profile default` selects the wider legacy ranges, and `--size-profile frontier` selects larger instances for models that saturate the other two (see [Frontier profile](#frontier-profile)):
+`slack` is sampled uniformly from `--slack-range` and `deficit` from `--deficit-range` per pair attempt, with `check_nontriviality=True` enforced by default. The CLI defaults to `--size-profile eval_matched` (the smallest sizes); `--size-profile default` selects slightly larger ones, and `--size-profile frontier` selects larger instances for models that saturate the other two (see [Frontier profile](#frontier-profile)). Sizes are drawn without looking at the verdict, `slack` or `deficit` wherever possible, so that they do not reveal it (see [Verdict leakage](#verdict-leakage)). The table shows the sizes at the default ranges:
 
 | Theory | `--size-profile eval_matched` (default) | `--size-profile default` | `--size-profile frontier` |
 |---|---|---|---|
-| `critical_path_scheduling` | `target_n in [5, 7]`, `duration_range=(1, 4)`, `target_critical_path_min = max(3 + deficit, 4)`, `max = min + 5` | `target_n in [6, 9]`, `duration_range=(1, 4)`, `target_critical_path_min = max(4 + deficit, 6)`, `max = min + 6` | `target_n in [12, 16]`, `duration_range=(1, 8)`, `target_critical_path_min = max(20, 12 + deficit)`, `max = min + 16` |
-| `weighted_exclusion` | `target_cut_weight = float(max(3, 2 * deficit + 1) + randint(0, 2))` | `target_cut_weight = float(max(4, 2 * deficit + 2) + randint(0, 3))` | `target_cut_weight = float(max(10, 2 * deficit + 6) + randint(0, 4))`, `frontier=True` (mixed-side cover, minimum degree `3`), at most `41` conflicts preferred |
-| `parallel_workflow_cover` | `target_antichain_size=None` (chosen via `_feasible_pwc_trap_alphas()`); `n in [5, 8]` (`slack == 0`, no Gate 4 [`nontriviality-cliff`]), `[6, 9]` with `prefer_general_small=True` (`slack == 0`, Gate 4 [`nontriviality-cliff`]), else `[min_n, min_n + 7]` scanning `cand in 6..27` | `target_antichain_size=None`; `n in [7, 13]` (`slack == 0`, no Gate 4 [`nontriviality-cliff`]), else `[min_n, max(min_n + 6, 18)]` scanning `cand in 9..27` | `slack <= 2` and `deficit <= 2`: random DAGs with `varied_ends=True` and `n in [16 + 2 * slack, 24]` (`[24, 28]` at `slack == 2`); otherwise, or if no random DAG qualifies within `3000` samples, planted traps with `n = max(16, min_n + 4) + randint(0, 8)` (`24..32` at `slack == 2`), width at most `8` preferred |
-| `bipartite_vertex_cover` | `min_tau = max(2, 2 * deficit)`, `target_tau in [min_tau, min_tau + 1]`, `prefer_general_small=True` | `target_tau = max(3, 2 * deficit) + randint(0, 1)` | `target_tau = max(7, 2 * deficit + 2) + (randint(0, 1) if slack < 2 else 0)`, `frontier=True` (mixed-side cover, minimum degree `3`), at most `46` edges preferred |
-| `pair_exclusion` | `target_tau = max(2, 2 * deficit) + (randint(0, 1) if deficit == 1 else 0)`, `n_objects = 2 * (target_tau + slack) + 2 + randint(0, 1)`, `budget=400` | Same as `eval_matched` | `min_tau = max(3, 2 * deficit)`, `max_tau = max(min_tau, min(min_tau + 1, 6 - slack))`; `target_tau in [min_tau, max_tau]` if `deficit == 1`, else `max_tau`; same `n_objects` formula and `budget` |
+| `critical_path_scheduling` | `target_n in [5, 7]`, `duration_range=(1, 4)`, critical path from `_staggered_optima()` with deadlines in `[4, 14]` | `target_n in [6, 9]`, `duration_range=(1, 4)`, deadlines in `[4, 18]` | `target_n in [12, 16]`, `duration_range=(1, 8)`, `target_critical_path_min = max(20, 12 + deficit)`, `max = min + 16` |
+| `weighted_exclusion` | `7`-`9` entities, total weight `5`-`6` per entity, `target_cut_weight` from `max(4, 2 * deficit + 2)` to just under half the total weight | `8`-`10` entities, otherwise the same | `16`-`18` entities, `39`-`41` conflicts, `target_cut_weight` from `max(14, 2 * deficit + 8)`, `frontier=True` (mixed-side cover, minimum degree `3`) |
+| `parallel_workflow_cover` | `14`-`25` tasks, worker budgets `2`-`8` | `16`-`28` tasks, worker budgets `2`-`10` | `22`-`31` tasks, worker budgets `2`-`12`. All profiles use planted traps with `randomize_trap_shape=True`, and widths from `_staggered_optima()` drawn independently of the task count |
+| `bipartite_vertex_cover` | `20`-`22` vertices, `26`-`32` edges, `target_tau` from `max(5, 2 * deficit + 1)` to `vertices // 2 - 1 - slack` | `21`-`23` vertices, `27`-`33` edges, same `target_tau` rule | `24`-`26` vertices, `56`-`58` edges, `target_tau` from `max(7, 2 * deficit + 1)`, `frontier=True` (mixed-side cover, minimum degree `3`) |
+| `pair_exclusion` | `14` objects; `target_tau` is `max(3, 2 * deficit)` or `(n_objects - 2) // 2 - slack`, with equal chance; `varied_degrees=True`; at most `1,250,000` shortest plans | Same as `eval_matched` | `14`-`15` objects, otherwise the same |
+
+Larger slack or deficit values raise these sizes to what Gate 4 [`nontriviality-cliff`] needs.
 
 ### Structural Single Theories (`3`)
 
@@ -159,15 +161,37 @@ These theories have `has_scalar_bound() == False` (`slack` and `deficit` in `cur
 `--size-profile frontier` enlarges single-theory instances only:
 
 - **MacroDAG units keep their sizes.** Stacking frontier-sized units, plus `latent` distractor supergraphs, would multiply prompt length far beyond typical `max_prompt_length` settings. Use `--pairs-per-motif 0` for a purely single-theory frontier batch.
-- **Prompt length.** At the default `--slack-range` and `--deficit-range`, `L2` user prompts stay near or below `5,600` characters. `bipartite_vertex_cover` and `weighted_exclusion` redraw up to `32` times to meet the edge limits in the table, then keep the sparsest graph drawn. Larger slack or deficit values can therefore exceed that length; add `--max-prompt-chars` for a hard limit.
+- **Prompt length.** At the default `--slack-range` and `--deficit-range`, `L2` user prompts stay near or below `5,600` characters, except `bipartite_vertex_cover` (about `6,200`-`6,800`). Larger slack or deficit values can exceed that; add `--max-prompt-chars` for a hard limit. In the other two profiles `bipartite_vertex_cover` prompts take about `3,200`-`3,900` characters and `parallel_workflow_cover` `2,400`-`3,500`, so a limit of `2000` leaves no usable draws for them.
 - **Gate 4 [`nontriviality-cliff`].** `bipartite_vertex_cover`, `weighted_exclusion`, and `pair_exclusion` always satisfy the cliffs, even under `--no-check-nontriviality`.
 - **What gets harder.** Larger is not always harder to decide:
-  - `bipartite_vertex_cover` and `weighted_exclusion` can no longer be solved by peeling degree-1 vertices, but a greedy cover and a greedy matching or flow still settle nearly every instance.
+  - `bipartite_vertex_cover` and `weighted_exclusion` can no longer be solved by peeling degree-1 vertices, but a max-degree greedy cover and a greedy lower bound still settle about `83%` and `57%` of the instances.
   - `binary_clause_logic` and `temporal_clause_logic` need longer unit-propagation chains, not search.
-  - `parallel_workflow_cover` random DAGs (`slack <= 2`, `deficit <= 2`): counting the widest dependency level proves about half of the UNSAT twins, versus all of them in the other profiles. Planted traps (larger slack or deficit) are bigger, but that count still proves every UNSAT twin.
-- **`parallel_workflow_cover` cost.** At `slack=2`, roughly one random DAG in `1,000` meets Gate 4 [`nontriviality-cliff`], so a pair takes about `2` seconds on average and up to about `10`.
-- **`pair_exclusion` cost.** Exact search grows exponentially with `n_objects`, so `target_tau + slack` stops at `6` unless the deficit floor needs more. At `slack=2`, `deficit=2` this leaves the same `target_tau=4` as the other profiles, at up to about `15` seconds per pair. At every `deficit >= 3`, `target_tau` is `2 * deficit`, also the same as `default`.
-- **Fewer independent cross-checks.** Most frontier instances exceed the brute-force solvers' size caps (`BF_CAP`), so verification relies on the primary solvers and certificates.
+  - `parallel_workflow_cover`: counting the widest dependency level proves about a third of the UNSAT twins, versus about half under `eval_matched`.
+- **`parallel_workflow_cover` cost.** A pair takes about half a second on average and up to about `3` seconds.
+- **`pair_exclusion` cost.** Exact search grows exponentially with `n_objects`, so every profile stays at `14` or `15` objects at the default ranges. A pair takes about `5` CPU seconds at `14` objects and `7`-`9` at `15`, with a worst case of about `20`. Values with `max(3, 2 * deficit) + slack > 6` need more objects and can take minutes per pair.
+- **Fewer independent cross-checks.** Most frontier instances, and `bipartite_vertex_cover` in every profile, exceed the brute-force solvers' size caps (`BF_CAP`), so verification relies on the primary solvers and certificates.
+
+### Verdict leakage
+
+A model should not be able to guess `sat` from numbers it can count in the prompt, such as the bound divided by the number of vertices. `tests/training/test_verdict_leakage.py` draws a fixed-seed sample per theory and size profile, scores each count or ratio as a single cut-off on pairs it was not fitted on, and fails above these limits:
+
+| Theory | Limit | Lowest reachable |
+|---|---|---|
+| `step_precedence`, `binary_clause_logic`, `temporal_clause_logic` | `0.60` | `0.50`: both twins can share every count |
+| `weighted_exclusion` | `0.70` | Above `0.50`. Scalar twins share one graph and differ only in the bound, so a high bound always hints at SAT. The wider the range of bounds, the weaker the hint |
+| `critical_path_scheduling` | `0.74` | as above |
+| `bipartite_vertex_cover` | `0.82` | as above |
+| `parallel_workflow_cover` | `0.90` | as above; small samples need a wide margin |
+| `pair_exclusion` | `0.92` | about `0.83` for the capacity alone at `14`-`15` objects, the most that exact search can afford |
+
+Print the measured accuracies with:
+
+```bash
+python3 -m tests.training.verdict_leakage --theory bipartite_vertex_cover --pairs 400 --seed 1
+```
+
+- **Keep the slack and deficit ranges wide.** The bounds of different pairs overlap only if `slack` and `deficit` vary. With a single value for each, `k / len(vertices)` decides `bipartite_vertex_cover` twins with an accuracy of about `0.82` at slack `1`, deficit `2`, `0.90`-`1.00` at slack `2`, deficit `1`, and `1.00` at slack `2`, deficit `2`. The same applies to slack or deficit values large enough to set the size of `pair_exclusion` puzzles.
+- **When adding a generator option or theory,** add its counts to `tests/training/verdict_leakage.py`.
 
 ### MacroDAG Motifs (`10` Active + `2` Legacy Aliases across `22` Skeletons)
 
@@ -404,11 +428,11 @@ A move takes one rung on each knob in the order below before returning to the fi
 
 | Knob | Easier to harder | Applies to |
 |---|---|---|
-| `size_profile` | `eval_matched`, `default`, `frontier` | Single theories. The first two profiles build about the same sizes, and count as one rung, for `pair_exclusion`, `binary_clause_logic` and `temporal_clause_logic`; for `parallel_workflow_cover` unless the slack range is `0,0`; and for `bipartite_vertex_cover` when the deficit range starts at `2` or more. `frontier` adds nothing to `pair_exclusion` when the deficit range starts at `3`, or at `2` with slack starting at `2` |
+| `size_profile` | `eval_matched`, `default`, `frontier` | Single theories. The first two profiles build the same sizes, and count as one rung, for `pair_exclusion`, `binary_clause_logic` and `temporal_clause_logic`. `frontier` adds nothing to `pair_exclusion` when `max(3, 2 * deficit) + slack` exceeds `6` at the lower ends of the ranges |
 | `slack_range`, then `deficit_range` | larger to smaller | `critical_path_scheduling` only |
 | `bridge_modes` | `explicit`, both, `latent` | MacroDAG motifs. `latent` makes the solver compute upstream values, which is reasoning dependency rather than wording |
 
-Bounds are left alone elsewhere because the builder sizes the instance from the same `slack` / `deficit` draw, so a tighter bound also builds a smaller puzzle. Moving slack from `2` to `0` cuts `parallel_workflow_cover` from about `24` to `8` entities and `bipartite_vertex_cover` from about `13` to `10` vertices.
+Bounds are left alone elsewhere because narrow ranges let simple counts reveal the verdict (see [Verdict leakage](#verdict-leakage)), and because a tighter bound can also build a smaller puzzle. Moving slack from `2` to `0` cuts `parallel_workflow_cover` from about `24` to `16` tasks.
 
 - **API errors:** trials failing with `receiver_error`, `missing_response` or `invalid_response_entry` are excluded from pass rates. Reports without `trials`, and `--oracle` reports, are refused.
 - **Output problems:** a slice is held, not eased, when at least half of its failures were truncated or did not parse. Raise `eval-pilot --max-tokens` or fix the answer format, then re-measure.
