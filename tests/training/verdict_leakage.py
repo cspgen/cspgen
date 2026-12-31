@@ -3,18 +3,22 @@
 A model trained on ``build-training-batch`` output should not be able to guess the
 verdict from numbers it can count in the prompt. This module draws twin pairs the way
 the builder draws them, reads simple counts and ratios from each puzzle, and scores
-every count as a one-threshold classifier. ``test_verdict_leakage.py`` asserts on the
+how well each of them guesses the verdict on its own. ``test_verdict_leakage.py`` asserts on the
 result; run this module directly to print the observed accuracies:
 
     python -m tests.training.verdict_leakage [--theory T] [--profile P] [--pairs N] [--seed S]
 
 How one rule is scored
-    A rule is one number per puzzle plus a cut-off: "UNSAT below the cut-off, SAT from
-    it up", or the reverse. Fitting the cut-off and measuring it on the same sample is
-    too optimistic, so the cut-off and the direction are fitted on one half of the
-    pairs and scored on the other half, then the halves swap roles (`rule_accuracy`).
-    Twins always stay in the same half. Accuracy is per puzzle; guessing scores 0.5,
-    and so does a count that is equal in both twins.
+    A rule is one number per puzzle plus a fitted decision, of two kinds:
+      cut-off  UNSAT below the cut-off and SAT from it up, or the reverse;
+      range    SAT if the number lies between two values, or the reverse. This finds
+               counts where one verdict takes the middle values and the other takes both
+               ends, which no single cut-off can use.
+    Fitting a rule and measuring it on the same sample is too optimistic, so the rule is
+    fitted on one half of the pairs and scored on the other half, then the halves swap
+    roles (`rule_accuracy`). Twins always stay in the same half. The better kind counts.
+    Accuracy is per puzzle; guessing scores 0.5, and so does a count that is equal in
+    both twins. Rules that combine several counts are not searched for.
 
 What counts as a rule
     Only counts that need no reasoning about the puzzle. Finding the contradiction
@@ -35,8 +39,8 @@ from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
-from itertools import product
-from math import comb
+from itertools import accumulate, product
+from math import comb, inf
 from typing import Any
 from unittest import mock
 
@@ -56,16 +60,14 @@ COVER_ESTIMATE = "k - estimated cover (hubs + half the other edges)"
 SIZE_PROFILES: tuple[str, ...] = tuple(sorted(bcd._VALID_SIZE_PROFILES))
 DEFAULT_SEED = 77
 
-# Highest held-out accuracy allowed for any single rule, per theory, in every profile.
+# Highest held-out accuracy allowed for any single rule, per theory and size profile.
 #
-# The test looks at the best of 13 to 23 rules, so sampling noise alone lifts it above
-# the true score of any one rule. Each limit is the average best rule over 100 random
-# samples of the size used here, in the profile that scores highest, plus 2.5 or more
-# standard deviations. Changing the random draws alone then fails a case less than 1% of
-# the time.
+# The test looks at the best of 13 to 25 rules, so sampling noise alone lifts it above the
+# true score of any one rule. Each limit is the average best rule over many random samples
+# of the size used here, plus about 2.5 standard deviations. Changing the random draws
+# alone then fails a case about 1% of the time.
 #
-# Structural theories: both twins can share every count, so the target is 0.50. Where
-# they do, the best rule averages 0.51 to 0.55 from noise and small differences.
+# Structural theories: both twins can share every count, so the target is 0.50.
 #
 # Scalar theories: the twins differ only in the bound (SAT = optimum + slack, UNSAT =
 # optimum - deficit), so 0.50 is impossible. If the bound is spread evenly over R
@@ -74,45 +76,48 @@ DEFAULT_SEED = 77
 # widest range. pair_exclusion has the narrowest, because its search cost is exponential
 # in the object count: at 14 or 15 objects no generator can bring the capacity alone below
 # about 0.83. Its best rules, at 0.89, compare the capacity with the busiest objects.
-LIMITS: dict[str, float] = {
-    "pair_exclusion": 0.92,
-    "bipartite_vertex_cover": 0.82,
-    "weighted_exclusion": 0.70,
-    "critical_path_scheduling": 0.74,
-    "parallel_workflow_cover": 0.90,
-    "step_precedence": 0.60,
-    "binary_clause_logic": 0.60,
-    "temporal_clause_logic": 0.60,
+LIMITS: dict[str, dict[str, float]] = {
+    "pair_exclusion": {"eval_matched": 0.92, "default": 0.92, "frontier": 0.92},
+    "bipartite_vertex_cover": {"eval_matched": 0.80, "default": 0.78, "frontier": 0.79},
+    "weighted_exclusion": {"eval_matched": 0.64, "default": 0.63, "frontier": 0.59},
+    "critical_path_scheduling": {"eval_matched": 0.72, "default": 0.65, "frontier": 0.64},
+    "parallel_workflow_cover": {"eval_matched": 0.89, "default": 0.86, "frontier": 0.78},
+    "step_precedence": {"eval_matched": 0.58, "default": 0.58, "frontier": 0.58},
+    "binary_clause_logic": {"eval_matched": 0.56, "default": 0.56, "frontier": 0.56},
+    "temporal_clause_logic": {"eval_matched": 0.55, "default": 0.55, "frontier": 0.55},
 }
 
 # Rules that estimate the optimum itself, with their own limits. They combine several
 # counts into a rough solution of the puzzle, so a high score is not a shortcut around
 # the reasoning. A limit still keeps them from silently getting better.
-ESTIMATE_LIMITS: dict[tuple[str, str], float] = {
-    ("bipartite_vertex_cover", COVER_ESTIMATE): 0.97,
+ESTIMATE_LIMITS: dict[tuple[str, str], dict[str, float]] = {
+    ("bipartite_vertex_cover", COVER_ESTIMATE): {
+        "eval_matched": 0.88, "default": 0.86, "frontier": 0.97
+    },
 }
 
 # Pairs per case. The unit is the pair, not the puzzle, because twins are not
 # independent: a pair scores 0, 0.5 or 1, so the standard error is at most
 # 0.5 / sqrt(pairs). For "high bound means SAT" a pair scores 0.5 or 1, so it is at most
-# 0.25 / sqrt(pairs): 0.018 at 200 pairs, 0.032 at 60. parallel_workflow_cover takes about
-# 0.2-0.3 s per pair and frontier step_precedence 0.13 s; the others 0.02 s or less. Use
-# --pairs for a precise figure.
+# 0.25 / sqrt(pairs): 0.018 at 200 pairs, 0.046 at 30. parallel_workflow_cover takes about
+# 0.2 s per pair and step_precedence 0.06-0.1 s; the others 0.02 s or less. Use --pairs
+# for a precise figure. The frontier parallel_workflow_cover sample is larger because the
+# leak it must detect, 0.87 for "workers - widest level", is closer to today's 0.70.
 _DEFAULT_PAIRS = 200
 _PAIRS: dict[tuple[str, str], int] = {
     **{("pair_exclusion", profile): 400 for profile in SIZE_PROFILES},
     **{("bipartite_vertex_cover", profile): 400 for profile in SIZE_PROFILES},
     **{("critical_path_scheduling", profile): 400 for profile in SIZE_PROFILES},
-    ("parallel_workflow_cover", "default"): 40,
-    ("parallel_workflow_cover", "eval_matched"): 60,
-    ("parallel_workflow_cover", "frontier"): 30,
-    ("step_precedence", "frontier"): 100,
+    ("parallel_workflow_cover", "default"): 30,
+    ("parallel_workflow_cover", "eval_matched"): 50,
+    ("parallel_workflow_cover", "frontier"): 70,
+    **{("step_precedence", profile): 60 for profile in SIZE_PROFILES},
 }
 
 
-def limit_for(theory: str, rule: str) -> float:
+def limit_for(theory: str, profile: str, rule: str) -> float:
     """Return the highest accuracy allowed for one rule."""
-    return ESTIMATE_LIMITS.get((theory, rule), LIMITS[theory])
+    return ESTIMATE_LIMITS.get((theory, rule), LIMITS[theory])[profile]
 
 
 def pairs_for(theory: str, profile: str) -> int:
@@ -481,42 +486,56 @@ COUNTS: dict[str, Callable[[Spec], Counts]] = {
 # --- Scoring ----------------------------------------------------------------------
 
 
-def _pair_score(sat: float, unsat: float, cut: float, high_is_sat: bool) -> float:
-    """Share of the two twins that the rule classifies correctly: 0, 0.5 or 1."""
-    return (((sat >= cut) == high_is_sat) + ((unsat >= cut) != high_is_sat)) / 2
+@dataclass(frozen=True)
+class Rule:
+    """Give one verdict from `low` up to but not including `high`, the other elsewhere."""
+
+    low: float
+    high: float
+    inside_is_sat: bool
+
+    def score(self, sat: float, unsat: float) -> float:
+        """Share of the two twins that this rule classifies correctly: 0, 0.5 or 1."""
+        sat_inside, unsat_inside = (self.low <= v < self.high for v in (sat, unsat))
+        return ((sat_inside == self.inside_is_sat) + (unsat_inside != self.inside_is_sat)) / 2
 
 
-def fit_rule(pairs: Sequence[tuple[float, float]]) -> tuple[float, bool]:
-    """Return the (cut-off, high_is_sat) with the best accuracy on (sat, unsat) pairs."""
+def fit_rules(pairs: Sequence[tuple[float, float]]) -> tuple[Rule, Rule]:
+    """Return the most accurate cut-off and the most accurate range on (sat, unsat) pairs."""
     values = sorted({value for pair in pairs for value in pair})
-    cuts = [values[0]] + [(a + b) / 2 for a, b in zip(values, values[1:], strict=False)]
-    n_sat = Counter(sat for sat, _ in pairs)
-    n_unsat = Counter(unsat for _, unsat in pairs)
-    best = (-1, cuts[0], True)
-    sat_below = unsat_below = 0
-    for value, cut in zip(values, cuts, strict=True):
-        # Correct answers minus the number of pairs, when high values mean SAT.
-        margin = unsat_below - sat_below
-        if abs(margin) > best[0]:
-            best = (abs(margin), cut, margin >= 0)
-        sat_below += n_sat[value]
-        unsat_below += n_unsat[value]
-    return best[1], best[2]
+    # edges[i] is the boundary just below values[i].
+    edges = [-inf, *((a + b) / 2 for a, b in zip(values, values[1:], strict=False)), inf]
+    n_sat, n_unsat = Counter(sat for sat, _ in pairs), Counter(unsat for _, unsat in pairs)
+    # excess[i] counts SAT minus UNSAT puzzles below edges[i]. A rule gets
+    # abs(excess[high] - excess[low]) more puzzles right than guessing does.
+    excess = [0, *accumulate(n_sat[value] - n_unsat[value] for value in values)]
+    cut = max(range(len(values)), key=lambda i: abs(excess[i]))
+    lowest, highest = min(excess), max(excess)
+    low, high = sorted((excess.index(lowest), excess.index(highest)))
+    return (
+        Rule(edges[cut], inf, excess[cut] <= 0),
+        Rule(edges[low], edges[high], excess[high] >= excess[low]),
+    )
 
 
-def rule_accuracy(pairs: Sequence[tuple[float, float]]) -> tuple[float, float]:
-    """Return (accuracy, standard error) of the best cut-off on held-out pairs.
+def rule_accuracy(pairs: Sequence[tuple[float, float]]) -> tuple[float, float, str]:
+    """Return (accuracy, standard error, kind) of the better kind of rule on held-out pairs.
 
     Each half is scored with the rule fitted on the other half. The standard error is
     taken over pairs, not puzzles, because the two twins are not independent.
     """
     halves = pairs[::2], pairs[1::2]
-    scores = [
-        _pair_score(sat, unsat, *rule)
-        for held_out, rule in zip(halves, map(fit_rule, reversed(halves)), strict=True)
-        for sat, unsat in held_out
-    ]
-    return statistics.fmean(scores), statistics.stdev(scores) / len(scores) ** 0.5
+    fitted = [fit_rules(half) for half in reversed(halves)]
+    results = []
+    for index, kind in enumerate(("cut-off", "range")):
+        scores = [
+            rules[index].score(sat, unsat)
+            for held_out, rules in zip(halves, fitted, strict=True)
+            for sat, unsat in held_out
+        ]
+        error = statistics.stdev(scores) / len(scores) ** 0.5
+        results.append((statistics.fmean(scores), error, kind))
+    return max(results, key=lambda result: result[0])
 
 
 @dataclass(frozen=True)
@@ -526,6 +545,7 @@ class RuleScore:
     rule: str
     accuracy: float
     standard_error: float
+    kind: str
 
 
 def score_rules(theory: str, twins: Sequence[tuple[Spec, Spec]]) -> list[RuleScore]:
@@ -573,9 +593,10 @@ def pair_exclusion_without_search() -> Iterator[None]:
     """Skip the pair_exclusion plan search (0.1 to 15 s per pair).
 
     The graph, sizes and capacities are drawn and pre-filtered (Gate 4 included) before
-    the search. The search accepted 105 of 105 pre-filtered graphs under the original
-    generator. The builder may also limit the number of shortest plans, which is not
-    checked here: a limit of 1.25 million rejected 5 of 158 graphs with 14 or 15 objects.
+    the search, so skipping it changes the sample only where the search rejects a graph.
+    With the options that the builder passes, it rejected none of 96 graphs with 6 to 12
+    objects. With 14 or 15 objects it rejects a few percent, for having more than 1.25
+    million shortest plans; the builder then draws another puzzle, this module does not.
     """
     with (
         mock.patch.object(
@@ -629,8 +650,10 @@ def score_case(
 def fixed_hash_pool(jobs: int = 1) -> Iterator[ProcessPoolExecutor]:
     """Yield worker processes that run with PYTHONHASHSEED=0.
 
-    step_precedence twins depend on set iteration order (networkx's
-    transitive_reduction), so a fixed random seed alone does not fix the sample.
+    A generator whose result depends on set iteration order gives another sample in every
+    process, even for a fixed random seed. The twins that step_precedence built before
+    issue #77 did, through networkx's transitive_reduction. The current generators should
+    not, but this keeps the scores repeatable if one ever does.
     """
     with (
         mock.patch.dict(os.environ, PYTHONHASHSEED="0"),
@@ -650,7 +673,7 @@ def main() -> None:
     args = parser.parse_args()
     print(
         f"{'profile':<13}{'theory':<26}{'seed':>5}{'pairs':>6}{'secs':>6}{'limit':>7}"
-        f"{'acc':>7}{'+/-':>7}        rule"
+        f"{'acc':>7}{'+/-':>7}         kind     rule"
     )
     cases = product(
         args.profile or SIZE_PROFILES,
@@ -666,12 +689,12 @@ def main() -> None:
             plain = [s for s in scores if (theory, s.rule) not in ESTIMATE_LIMITS]
             estimates = [s for s in scores if (theory, s.rule) in ESTIMATE_LIMITS]
             for score in plain[: args.top] + estimates:
-                limit = limit_for(theory, score.rule)
+                limit = limit_for(theory, profile, score.rule)
                 verdict = "ABOVE" if score.accuracy > limit else "ok"
                 print(
                     f"{profile:<13}{theory:<26}{seed:>5}{n_pairs:>6}{seconds:>6.1f}"
                     f"{limit:>7.2f}{score.accuracy:>7.3f}{score.standard_error:>7.3f}"
-                    f"  {verdict:<6}{score.rule}",
+                    f"  {verdict:<7}{score.kind:<9}{score.rule}",
                     flush=True,
                 )
 

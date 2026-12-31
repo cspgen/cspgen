@@ -177,16 +177,20 @@ These sizes are larger than those of the held-out pairs in `catalogs/`, because 
 
 ### Verdict leakage
 
-A model should not be able to guess `sat` from numbers it can count in the prompt, such as the bound divided by the number of vertices. `tests/training/test_verdict_leakage.py` draws a fixed-seed sample per theory and size profile, scores each count or ratio as a single cut-off on pairs it was not fitted on, and fails above these limits:
+A model should not be able to guess `sat` from numbers it can count in the prompt, such as the bound divided by the number of vertices. `tests/training/test_verdict_leakage.py` draws a fixed-seed sample per theory and size profile. It scores each count or ratio with a single cut-off and with a range (one verdict between two values, the other outside), always on pairs the rule was not fitted on, and fails above these limits:
 
-| Theory | Limit | Lowest reachable |
-|---|---|---|
-| `step_precedence`, `binary_clause_logic`, `temporal_clause_logic` | `0.60` | `0.50`: both twins can share every count |
-| `weighted_exclusion` | `0.70` | Above `0.50`. Scalar twins share one graph and differ only in the bound, so a high bound always hints at SAT. The wider the range of bounds, the weaker the hint |
-| `critical_path_scheduling` | `0.74` | as above |
-| `bipartite_vertex_cover` | `0.82` | as above |
-| `parallel_workflow_cover` | `0.90` | as above; small samples need a wide margin |
-| `pair_exclusion` | `0.92` | about `0.83` for the capacity alone at `14`-`15` objects, the most that exact search can afford |
+| Theory | `eval_matched` | `default` | `frontier` | Lowest reachable |
+|---|---|---|---|---|
+| `step_precedence` | `0.58` | `0.58` | `0.58` | `0.50`: both twins can share every count |
+| `binary_clause_logic` | `0.56` | `0.56` | `0.56` | as above |
+| `temporal_clause_logic` | `0.55` | `0.55` | `0.55` | as above |
+| `weighted_exclusion` | `0.64` | `0.63` | `0.59` | Above `0.50`. Scalar twins share one graph and differ only in the bound, so a high bound always hints at SAT. The wider the range of bounds, the weaker the hint |
+| `critical_path_scheduling` | `0.72` | `0.65` | `0.64` | as above |
+| `bipartite_vertex_cover` | `0.80` | `0.78` | `0.79` | as above |
+| `parallel_workflow_cover` | `0.89` | `0.86` | `0.78` | as above; small samples need a wide margin |
+| `pair_exclusion` | `0.92` | `0.92` | `0.92` | about `0.83` for the capacity alone at `14`-`15` objects, the most that exact search can afford |
+
+Each limit is the average best score over many samples plus about 2.5 standard deviations. The test tries one count at a time, so it cannot find a leak that needs two counts together.
 
 Print the measured accuracies with:
 
