@@ -15,7 +15,12 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
-from generators.step_precedence.backward_synthesizer import synthesize, synthesize_pair
+from generators.step_precedence.backward_synthesizer import (
+    _has_shortcut_edge,
+    _neighbour_masks,
+    synthesize,
+    synthesize_pair,
+)
 from theories.step_precedence.solver import StepPrecedenceTheory
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -158,6 +163,21 @@ def test_cli_vocab_preserves_unsat_twin_correspondence(tmp_path):
 def test_degree_matched_twin_rejects_unsupported_arguments(kwargs, match):
     with pytest.raises(ValueError, match=match):
         synthesize_pair(target_N_ord=(2, 30), seed=0, degree_matched_twin=True, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ([(4, 0)], False),  # An edge into the cycle, whose head the cycle returns to.
+        ([(0, 4)], False),  # An edge out of the cycle, whose tail the cycle returns to.
+        ([(4, 0), (4, 5), (5, 0)], True),
+        ([(0, 4), (1, 4)], True),
+    ],
+)
+def test_shortcut_edges_beside_a_cycle(extra: list[tuple[int, int]], expected: bool) -> None:
+    cycle = [(0, 1), (1, 2), (2, 3), (3, 0)]
+    succ, _ = _neighbour_masks(6, cycle + extra)
+    assert _has_shortcut_edge(succ) is expected
 
 
 def _step_graph(spec: dict) -> nx.DiGraph:

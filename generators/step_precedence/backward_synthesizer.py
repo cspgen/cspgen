@@ -244,15 +244,16 @@ def _return_length(succ: list[int], start: int) -> int:
 
 def _has_shortcut_edge(succ: list[int]) -> bool:
     """Return True if some edge a->b is implied by a longer path from a to b."""
-    for start, direct in enumerate(succ):
-        skip = ~(1 << start)
-        layer = _union(succ, direct) & skip
-        seen = 0
-        while layer:
-            if layer & direct:
+    for a, direct in enumerate(succ):
+        for b in _bits(direct):
+            # Going round a cycle and back to a or b does not count as a longer path.
+            layer = direct & ~(1 << b)
+            seen = layer | 1 << a
+            while layer:
+                layer = _union(succ, layer) & ~seen
+                seen |= layer
+            if seen >> b & 1:
                 return True
-            seen |= layer
-            layer = _union(succ, layer) & ~seen & skip
     return False
 
 
