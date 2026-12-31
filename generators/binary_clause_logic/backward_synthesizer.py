@@ -278,108 +278,92 @@ def _make_balanced_twin(spec: dict, rng: random.Random) -> dict:
     return twin
 
 
-def _unit_propagation_depths(clauses: list[dict]) -> dict[str, int]:
-    """Return, per proposition, the unit-propagation round (from 0) that first forces it."""
-    lits_by_clause: list[list[tuple[str, bool]]] = []
-    for c in clauses:
-        if c["type"] == "assertion":
-            lits_by_clause.append([(c["lit"]["var"], c["lit"]["negated"])])
-        elif c["type"] == "implication":
-            lits_by_clause.append([
-                (c["ante"]["var"], not c["ante"]["negated"]),
-                (c["cons"]["var"], c["cons"]["negated"]),
-            ])
-        else:
-            lits_by_clause.append([(lit["var"], lit["negated"]) for lit in c["literals"]])
-    falsified: set[tuple[str, bool]] = set()
-    depths: dict[str, int] = {}
-    depth = 0
-    while True:
-        units = {
-            open_lits[0]
-            for lits in lits_by_clause
-            if len(open_lits := [lit for lit in lits if lit not in falsified]) == 1
-            and open_lits[0][0] not in depths
-        }
-        if not units:
-            return depths
-        for var, negated in units:
-            depths[var] = depth
-            falsified.add((var, not negated))
-        depth += 1
-
-
-def _make_paired_decoy_twins(
+def _make_mirrored_twins(
     propositions: list[str],
     assignment: dict[str, bool],
-    base: list[dict],
     rng: random.Random,
 ) -> tuple[list[dict], list[dict]]:
     """
-    Add three clauses to a uniquely forced base and return (SAT clauses, UNSAT clauses).
+    Build a uniquely forced clause set and return (SAT clauses, UNSAT clauses).
 
     _make_balanced_twin replaces a clause with one that opposes a forced literal, so two
     clauses concluding X and not X, or a variable mentioned less often, give UNSAT away.
-    Here no base clause is dropped. Writing xT / xF for the literals of x that are true /
-    false under the forced assignment, the added clauses are
+    Adding decoys to a random base leaves other marks, such as triangles of implications
+    that only the consistent twin has. Here the two twins are mirror images instead. Write
+    xT / xF for the literals of x that are true / false under the forced assignment. Then
+    both twins contain, around a pivot u,
 
-        both:   xF -> uF   (redundant)
-        SAT:    uF -> vF   (vacuous)          uT -> wT  (redundant)
-        UNSAT:  uT -> vF   (contradiction)    uF -> wT  (vacuous)
+        a chain from the assertion:    a_kT (asserted), a_kT -> ... -> a_1T -> uT
+        a chain that nothing starts:   b_kF -> ... -> b_1F -> uF
+        for each other proposition t:  a_iT -> tT and b_iF -> tT, or t'T -> tT
 
-    Only the pairing of antecedents with consequents differs. Both twins share every clause
-    position and type, every literal's number of uses as antecedent and as consequent, and
-    every pair of variables that share a clause. The shared clause gives uF a supporting
-    clause too, so finding which of uT and uF holds takes propagation from the assertion.
-    x and w are forced no later than u and the round after u, so that neither redundant
-    clause shortens the propagation.
+    with t' another such proposition, and for two such propositions v and w
+
+        SAT:    uF -> vF  (vacuous)          uT -> wT  (redundant)
+        UNSAT:  uT -> vF  (contradiction)    uF -> wT  (vacuous)
+
+    Swapping a_iT with b_iF and uT with uF turns one twin into the other, except that the
+    assertion sits at the end of the other chain. So the twins have the same number of every
+    clause pattern that does not reach from the assertion to u, and only following a chain
+    to its end tells which of uT and uF holds. With 6 propositions the second chain is one
+    clause shorter than the first.
     """
-    depths = _unit_propagation_depths(base)
-    pairs = {frozenset(_clause_vars(c)) for c in base}
-    choices = [
-        (u, v, w, x)
-        for u in propositions
-        if depths[u] > 0
-        for v in propositions
-        if v != u and frozenset((u, v)) not in pairs
-        for w in propositions
-        if w not in (u, v) and frozenset((u, w)) not in pairs
-        if depths[w] <= depths[u] + 1
-        for x in propositions
-        if x not in (u, v, w) and depths[x] <= depths[u]
-    ]
-    if not choices:
-        raise ValueError("paired decoys: no proposition with two unlinked partners")
-    deep = [c for c in choices if depths[c[1]] >= depths[c[0]] - 1]
-    u, v, w, x = rng.choice(deep or choices)
+    n = len(propositions)
+    longest = max(2, (n - 3) // 2)
+    length = rng.randint(max(2, longest - 2), longest)
+    second = min(length, n - 3 - length)
+    order = rng.sample(propositions, n)
+    pivot, first_chain = order[0], order[1 : 1 + length]
+    second_chain = order[1 + length : 1 + length + second]
+    others = order[1 + length + second :]
 
-    def _shape(ante_var: str, cons_var: str, cons_true: bool) -> tuple[dict, dict]:
-        """Return the clause for a false and for a true antecedent, in one shared layout."""
-        cons = {"var": cons_var, "negated": assignment[cons_var] != cons_true}
-        as_disjunction = rng.random() < 0.5
-        reverse = rng.random() < 0.5
-        variants = []
-        for ante_true in (False, True):
-            ante = {"var": ante_var, "negated": assignment[ante_var] != ante_true}
-            if as_disjunction:
-                lits = [{**ante, "negated": not ante["negated"]}, dict(cons)]
-                if reverse:
-                    lits.reverse()
-                variants.append({"type": "disjunction", "literals": lits})
-            else:
-                variants.append({"type": "implication", "ante": ante, "cons": dict(cons)})
-        return variants[0], variants[1]
+    def _clause(ante: tuple[str, bool], cons: tuple[str, bool]) -> dict:
+        """Return ante -> cons, for (variable, holds in the forced assignment) literals."""
+        return _implied(ante, cons, rng.random() < 0.5, rng.random() < 0.5)
 
-    support, _ = _shape(x, u, False)
-    vacuous_v, contradiction = _shape(u, v, False)
-    vacuous_w, redundant = _shape(u, w, True)
+    def _implied(
+        ante: tuple[str, bool], cons: tuple[str, bool], as_disjunction: bool, reverse: bool
+    ) -> dict:
+        lits = [{"var": var, "negated": assignment[var] != holds} for var, holds in (ante, cons)]
+        if not as_disjunction:
+            return {"type": "implication", "ante": lits[0], "cons": lits[1]}
+        lits[0]["negated"] = not lits[0]["negated"]
+        return {"type": "disjunction", "literals": lits[::-1] if reverse else lits}
 
-    order = list(range(len(base) + 3))
-    rng.shuffle(order)
+    root = first_chain[-1]
+    shared = [{"type": "assertion", "lit": {"var": root, "negated": not assignment[root]}}]
+    for chain, holds in ((first_chain, True), (second_chain, False)):
+        links = [pivot, *chain]
+        shared += [
+            _clause((far, holds), (near, holds))
+            for near, far in zip(links, links[1:], strict=False)
+        ]
+    depths: dict[str, int] = {}
+    for idx, target in enumerate(others):
+        if idx and rng.random() < 0.5:
+            parent = rng.choice(others[:idx])
+            depths[target] = depths[parent] + 1
+            shared.append(_clause((parent, True), (target, True)))
+        else:
+            hop = rng.randrange(second) if idx else 0
+            depths[target] = length - hop
+            shared.append(_clause((first_chain[hop], True), (target, True)))
+            shared.append(_clause((second_chain[hop], False), (target, True)))
+
+    # v is forced no earlier than u, so that neither side of the contradiction is short.
+    v = rng.choice([t for t in others if depths[t] >= length])
+    w = rng.choice([t for t in others if t != v])
+    layouts = [(rng.random() < 0.5, rng.random() < 0.5) for _ in range(2)]
+    clause_order = list(range(len(shared) + 2))
+    rng.shuffle(clause_order)
     twins = []
-    for decoys in ([vacuous_v, redundant], [contradiction, vacuous_w]):
-        clauses = copy.deepcopy([*base, support, *decoys])
-        twins.append([clauses[i] for i in order])
+    for pivot_holds in (False, True):
+        decoys = [
+            _implied((pivot, pivot_holds), (v, False), *layouts[0]),
+            _implied((pivot, not pivot_holds), (w, True), *layouts[1]),
+        ]
+        clauses = copy.deepcopy([*shared, *decoys])
+        twins.append([clauses[k] for k in clause_order])
     return twins[0], twins[1]
 
 
@@ -443,7 +427,7 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     seed=None,
     *,
     balanced_twin: bool = False,
-    paired_decoys: bool = False,
+    mirrored_twins: bool = False,
     target_true_count: int | None = None,
 ):
     """
@@ -451,10 +435,10 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     Returns (candidate, result_sat, twin, result_unsat) or None if budget exhausted.
     """
     _validate_synth_params(n, budget, target_true_count)
-    if paired_decoys and not balanced_twin:
-        raise ValueError("paired_decoys requires balanced_twin=True")
-    if paired_decoys and n is not None and n < 4:
-        raise ValueError(f"paired_decoys requires n >= 4, got {n!r}")
+    if mirrored_twins and not balanced_twin:
+        raise ValueError("mirrored_twins requires balanced_twin=True")
+    if mirrored_twins and (n is None or n < 6):
+        raise ValueError(f"mirrored_twins requires n >= 6, got {n!r}")
 
     rng = random.Random(seed)
 
@@ -467,24 +451,20 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
         assignment = _sample_target_assignment(propositions, target_true_count, rng)
 
         # Step 3: build multi-step critical-path chain (assertion + disjunction + implications)
-        clauses = _build_critical_path_clauses(propositions, assignment, rng)
-        paired_twin: dict | None = None
-        if paired_decoys:
-            try:
-                clauses, unsat_clauses = _make_paired_decoy_twins(
-                    propositions, assignment, clauses, rng
-                )
-            except ValueError:
-                continue
+        mirrored_twin: dict | None = None
+        if mirrored_twins:
+            clauses, unsat_clauses = _make_mirrored_twins(propositions, assignment, rng)
             if not _preserves_critical_disjunction(propositions, clauses):
                 continue
-            paired_twin = {
+            mirrored_twin = {
                 "theory": "binary_clause_logic",
                 "propositions": list(propositions),
                 "clauses": unsat_clauses,
             }
-        elif balanced_twin:
-            clauses = _add_balanced_extra_clause(propositions, assignment, clauses, rng)
+        else:
+            clauses = _build_critical_path_clauses(propositions, assignment, rng)
+            if balanced_twin:
+                clauses = _add_balanced_extra_clause(propositions, assignment, clauses, rng)
 
         candidate = {
             "theory": "binary_clause_logic",
@@ -513,8 +493,8 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
 
         # Step 7: build UNSAT twin; solve it; verify it is UNSAT
         try:
-            if paired_twin is not None:
-                twin = paired_twin
+            if mirrored_twin is not None:
+                twin = mirrored_twin
             elif balanced_twin:
                 twin = _make_balanced_twin(candidate, rng)
             else:
@@ -577,7 +557,7 @@ def synthesize_pair(
     target_true_count: int | None = None,
     *,
     balanced_twin: bool = False,
-    paired_decoys: bool = False,
+    mirrored_twins: bool = False,
 ) -> tuple[dict, dict]:
     """
     Return (certified SAT dict, certified UNSAT dict) for a binary_clause_logic puzzle.
@@ -586,8 +566,8 @@ def synthesize_pair(
     and clause-type counts by replacing a binary clause with a contradicting clause
     of the same type over already-forced variables.
 
-    paired_decoys=True (requires balanced_twin=True and n >= 4 when n is given) also makes
-    both twins use every literal equally often; see _make_paired_decoy_twins.
+    mirrored_twins=True (requires balanced_twin=True and n >= 6) builds both twins as mirror
+    images that differ only in where the assertion sits; see _make_mirrored_twins.
 
     Raises RuntimeError if budget is exhausted.
     """
@@ -596,7 +576,7 @@ def synthesize_pair(
         budget,
         seed,
         balanced_twin=balanced_twin,
-        paired_decoys=paired_decoys,
+        mirrored_twins=mirrored_twins,
         target_true_count=target_true_count,
     )
     if result is None:

@@ -10,6 +10,7 @@ isolation, boundary validation, and the solver polarity guard regression.
 import random
 from collections import Counter
 
+import networkx as nx
 import pytest
 
 from generators.binary_clause_logic import backward_synthesizer
@@ -245,35 +246,43 @@ def test_generator_cli_target_true_count_roundtrip():
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"n": 5}, "requires balanced_twin=True"),
-        ({"n": 3, "balanced_twin": True}, "requires n >= 4"),
+        ({"n": 7}, "requires balanced_twin=True"),
+        ({"n": 5, "balanced_twin": True}, "requires n >= 6"),
+        ({"balanced_twin": True}, "requires n >= 6"),
     ],
 )
-def test_paired_decoys_rejects_unsupported_arguments(kwargs, match):
+def test_mirrored_twins_rejects_unsupported_arguments(kwargs, match):
     with pytest.raises(ValueError, match=match):
-        synthesize_pair(seed=0, paired_decoys=True, **kwargs)
+        synthesize_pair(seed=0, mirrored_twins=True, **kwargs)
 
 
-@pytest.mark.parametrize("n", [None, 4, 5, 7, 14])
-def test_paired_decoys_twins_use_every_literal_equally_often(n):
-    def mentions(spec: dict) -> Counter:
-        """Count 2-CNF literals, which reads implications and disjunctions alike."""
-        found: Counter = Counter()
-        for clause in spec["clauses"]:
-            if clause["type"] == "assertion":
-                found[clause["lit"]["var"], clause["lit"]["negated"]] += 1
-            elif clause["type"] == "implication":
-                found[clause["ante"]["var"], not clause["ante"]["negated"]] += 1
-                found[clause["cons"]["var"], clause["cons"]["negated"]] += 1
-            else:
-                for lit in clause["literals"]:
-                    found[lit["var"], lit["negated"]] += 1
-        return found
+def _clause_literals(clause: dict) -> list[tuple[str, bool]]:
+    """Return a clause as a list of 2-CNF literals (variable, negated)."""
+    if clause["type"] == "assertion":
+        return [(clause["lit"]["var"], clause["lit"]["negated"])]
+    if clause["type"] == "implication":
+        ante, cons = clause["ante"], clause["cons"]
+        return [(ante["var"], not ante["negated"]), (cons["var"], cons["negated"])]
+    return [(lit["var"], lit["negated"]) for lit in clause["literals"]]
 
+
+def _graph_without_assertion(spec: dict) -> nx.Graph:
+    """Join the literals of each clause, and each literal with its negation."""
+    graph = nx.Graph()
+    for name in spec["propositions"]:
+        graph.add_edge((name, True), (name, False), kind="negation")
+    for clause in spec["clauses"]:
+        if clause["type"] != "assertion":
+            graph.add_edge(*_clause_literals(clause), kind="clause")
+    return graph
+
+
+@pytest.mark.parametrize("n", [6, 7, 8, 14])
+def test_mirrored_twins_differ_only_in_two_antecedent_signs(n):
     theory = BinaryClauseLogicTheory()
     for seed in range(8):
         sat, unsat = synthesize_pair(
-            n=n, seed=seed, balanced_twin=True, paired_decoys=True
+            n=n, seed=seed, balanced_twin=True, mirrored_twins=True
         )
         assert theory.solve(sat).sat is True
         assert theory.solve(unsat).sat is False
@@ -281,6 +290,17 @@ def test_paired_decoys_twins_use_every_literal_equally_often(n):
             _build_implication_graph(sat["propositions"], sat["clauses"]), sat["propositions"]
         )
         assert _preserves_critical_disjunction(sat["propositions"], sat["clauses"])
-        assert sum(a != b for a, b in zip(sat["clauses"], unsat["clauses"], strict=True)) == 2
-        assert mentions(sat) == mentions(unsat)
         assert [c["type"] for c in sat["clauses"]] == [c["type"] for c in unsat["clauses"]]
+        assert sum(a != b for a, b in zip(sat["clauses"], unsat["clauses"], strict=True)) == 2
+        literals = [
+            Counter(lit for c in spec["clauses"] for lit in _clause_literals(c))
+            for spec in (sat, unsat)
+        ]
+        assert literals[0] == literals[1]
+        if n > 6:
+            # Every count of triangles, diamonds or longer patterns is therefore equal.
+            assert nx.is_isomorphic(
+                _graph_without_assertion(sat),
+                _graph_without_assertion(unsat),
+                edge_match=lambda a, b: a["kind"] == b["kind"],
+            )
