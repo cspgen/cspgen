@@ -55,6 +55,7 @@ from theories.pair_exclusion.solver import (
 Spec = dict[str, Any]
 Counts = dict[str, float]
 BOUND_WITH = "bound with "
+BUSY_PAIRS = "conflicts between two objects with 3+ conflicts"
 COVER_ESTIMATE = "k - estimated cover (hubs + half the other edges)"
 SIZE_PROFILES: tuple[str, ...] = tuple(sorted(bcd._VALID_SIZE_PROFILES))
 DEFAULT_SEED = 77
@@ -235,6 +236,7 @@ def _pair_exclusion_counts(spec: Spec) -> Counts:
         / (capacity - cover["bound - fewest degrees summing to edges"]),
         **_naming_order_counts(capacity, pairs),
         "capacity - (objects - 2) // 2": capacity - (len(objects) - 2) // 2,
+        f"capacity - {BUSY_PAIRS}": capacity - _conflict_counts(spec)[BUSY_PAIRS],
     }
 
 
@@ -250,6 +252,11 @@ def _conflict_counts(spec: Spec) -> Counts:
         counts[f"degree of number {k}"] = degrees[k - 1]
     for least in (2, 3, 4):
         counts[f"objects with {least}+ conflicts"] = sum(d >= least for d in degrees)
+    linked = _neighbours(pairs)
+    counts[BUSY_PAIRS] = sum(min(len(linked[a]), len(linked[b])) >= 3 for a, b in pairs)
+    counts["objects next to a one-conflict object"] = len(
+        {name for others in linked.values() if len(others) == 1 for name in others}
+    )
     return counts
 
 

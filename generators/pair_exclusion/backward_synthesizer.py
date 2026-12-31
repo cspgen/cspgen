@@ -41,7 +41,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import networkx as nx
 
@@ -230,15 +230,37 @@ def _sample_predation_split_cover(
     return edges
 
 
-def _varied_degree_target(n: int, rng: random.Random) -> list[int]:
-    """Draw how many conflicts each of n non-escort objects should have, without using tau.
+class _ConflictCounts(NamedTuple):
+    """Counts that a reader can take from the list of conflicts of a puzzle."""
+
+    degrees: list[int]  # Conflicts of each non-escort object, most first.
+    busy_pairs: int  # Conflicts between two objects that have three or more each.
+    leaf_partners: int  # Objects in conflict with an object that has no other conflict.
+
+
+def _count_conflicts(linked: dict[str, set[str]]) -> _ConflictCounts:
+    busy = {v for v, others in linked.items() if len(others) > 2}
+    return _ConflictCounts(
+        sorted(map(len, linked.values()), reverse=True),
+        sum(len(linked[v] & busy) for v in busy) // 2,
+        len({next(iter(others)) for others in linked.values() if len(others) == 1}),
+    )
+
+
+def _varied_conflict_target(n: int, rng: random.Random) -> _ConflictCounts:
+    """Draw the counts that a graph with n non-escort objects should have, without using tau.
 
     Few graphs with tau 4 pass Gate 4 at a deficit of 2: with 13 non-escort objects there
     are about 180. Their cover is two hubs on each side, no other object has more than two
     conflicts, and at least two conflicts join two hubs. So every tau aims at counts that
-    such a graph can have. Half the targets also fit tau 5 and 6 exactly. The other half
-    are the counts of a random graph of this kind, which keeps the puzzles diverse. tau 3
-    can only come close, because its cover of three objects holds every conflict.
+    such a graph can have. Half the degrees also fit tau 5 and 6 exactly. The other half
+    belong to a random graph of this kind, which keeps the puzzles diverse. tau 3 can only
+    come close, because its cover of three objects holds every conflict.
+
+    Graphs with equal degrees but another tau must differ in their busy pairs: the four
+    hubs cover everything at tau 4, but miss at least one conflict at tau 5 and two at
+    tau 6, and with equal degrees each missed conflict adds a busy pair. Drawing the busy
+    pairs separately spreads this difference over both counts.
     """
     if n < 11 or rng.random() < 0.5:
         # The three busiest objects hold all conflicts but one. The four busiest hold two
@@ -264,31 +286,32 @@ def _varied_degree_target(n: int, rng: random.Random) -> list[int]:
                 hubs[hub] += low + 1 + n_both
                 hubs[hub + 1] += high - low + 1 + n_both
                 n_shared += n_both
-            n_bridges = rng.randint(2, 3)
-            if n_bridges == 3:
-                hubs[0] += 1
-                hubs[2] += 1
+            n_bridges = rng.randint(2, 4)
+            for i in range(n_bridges - 2):
+                hubs[i] += 1
+                hubs[i + 2] += 1
             # Conflicts that the three busiest objects do not hold.
             left_over = n - 4 + n_shared + n_bridges - sum(sorted(hubs)[1:])
-            if n_shared >= 3 and 0 <= left_over <= 2:
+            if n_shared >= 3 and 0 <= left_over <= 3:
                 break
-    return sorted([*hubs, *[2] * n_shared, *[1] * (n - 4 - n_shared)], reverse=True)
+    degrees = sorted([*hubs, *[2] * n_shared, *[1] * (n - 4 - n_shared)], reverse=True)
+    return _ConflictCounts(degrees, rng.randint(2, 4), rng.randint(3, 5))
 
 
 def _sample_varied_cover(
     non_escort: list[str],
     target_tau: int,
     slack: int,
-    target_degrees: list[int],
+    target: _ConflictCounts,
     rng: random.Random,
 ) -> tuple[int, list[list[str]]] | None:
-    """Sample a connected bipartite graph with tau(G) = target_tau and given degrees.
+    """Sample a connected bipartite graph with tau(G) = target_tau and about the given counts.
 
     Unlike _sample_predation_split_cover, the cover may sit on either side in any split.
     Every edge has an end in the cover and each cover object keeps a partner of its own, so
     tau is exact. Both sides hold at least target_tau + slack objects, as Gate 4 needs.
     Simulated annealing adds and removes the other edges. Returns the graph and its distance
-    to target_degrees, which is 0 when every degree fits.
+    to the target, which is 0 when every count fits.
     """
     n = len(non_escort)
     capacity = target_tau + slack
@@ -326,11 +349,16 @@ def _sample_varied_cover(
             component = {w: new if part == old else part for w, part in component.items()}
 
     # Comparing running totals keeps the share of the busiest objects close to the target.
-    target_totals = list(itertools.accumulate(sorted(target_degrees, reverse=True)))
+    target_totals = list(itertools.accumulate(target.degrees))
 
     def distance() -> int:
-        totals = itertools.accumulate(sorted(map(len, linked.values()), reverse=True))
-        return sum(map(abs, map(operator.sub, totals, target_totals)))
+        counts = _count_conflicts(linked)
+        totals = itertools.accumulate(counts.degrees)
+        return (
+            sum(map(abs, map(operator.sub, totals, target_totals)))
+            + 3 * abs(counts.busy_pairs - target.busy_pairs)
+            + 2 * abs(counts.leaf_partners - target.leaf_partners)
+        )
 
     def flip(edges: set[tuple[str, str]]) -> None:
         for u, v in edges:
@@ -348,10 +376,12 @@ def _sample_varied_cover(
     def edge_list() -> list[tuple[str, str]]:
         return [(u, v) for u in left for v in right if v in linked[u]]
 
+    # Stopping early half the time reaches more different graphs.
+    close_enough = rng.choice((0, 3))
     current = distance()
     best = current, edge_list()
     for step in range(_VARIED_COVER_STEPS):
-        if best[0] == 0:
+        if best[0] <= close_enough:
             break
         temperature = 3 * (1 - step / _VARIED_COVER_STEPS) + 0.05
         change = {rng.choice(optional) for _ in range(rng.randint(1, 2))}
@@ -389,22 +419,22 @@ def _pick_varied_cover(
     rng: random.Random,
     is_admissible: Callable[[list[list[str]]], bool],
 ) -> list[list[str]] | None:
-    """Return the admissible sampled graph that is closest to random target degrees.
+    """Return the admissible sampled graph that is closest to random target counts.
 
     The number of conflicts, and how they spread over the objects, normally grows with
-    tau. The target does not depend on tau, so these counts do not reveal it. Graphs that
-    a max-degree greedy cover solves are marked down.
+    tau. The target does not depend on tau, so these counts say little about it. Graphs
+    that a max-degree greedy cover solves are marked down.
     """
-    target_degrees = _varied_degree_target(len(non_escort), rng)
+    target = _varied_conflict_target(len(non_escort), rng)
     best: list[list[str]] | None = None
     best_score = math.inf
     for _ in range(_VARIED_COVER_DRAWS):
-        sample = _sample_varied_cover(non_escort, target_tau, slack, target_degrees, rng)
+        sample = _sample_varied_cover(non_escort, target_tau, slack, target, rng)
         if sample is None:
             return None
         score, edges = sample
         if score < best_score and _greedy_cover_size(edges) == target_tau:
-            score += 8
+            score += 4
         if score < best_score and is_admissible(edges):
             best, best_score = edges, score
         if best_score == 0:

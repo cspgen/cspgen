@@ -11,7 +11,7 @@ import pytest
 
 from generators.pair_exclusion.backward_synthesizer import (
     _sample_varied_cover,
-    _varied_degree_target,
+    _varied_conflict_target,
     synthesize,
     synthesize_pair,
 )
@@ -435,7 +435,7 @@ def test_varied_cover_keeps_tau_exact_and_leaves_gate4_room(tau: int, slack: int
     nodes = [f"o{i}" for i in range(1, n + 1)]
     first_names = set()
     for _ in range(30):
-        target = _varied_degree_target(n, rng)
+        target = _varied_conflict_target(n, rng)
         sample = _sample_varied_cover(nodes, tau, slack, target, rng)
         assert sample is not None
         distance, edges = sample
@@ -446,7 +446,7 @@ def test_varied_cover_keeps_tau_exact_and_leaves_gate4_room(tau: int, slack: int
         assert min(map(len, nx.bipartite.sets(graph))) >= tau + slack
         assert len(nx.max_weight_matching(graph, maxcardinality=True)) == tau
         degrees = sorted((degree for _, degree in graph.degree()), reverse=True)
-        assert (distance == 0) == (degrees == target)
+        assert distance > 0 or degrees == target.degrees
         first_names.add(len({edge[0] for edge in edges}))
     # The split-cover sampler names a cover object first in every conflict.
     assert first_names != {tau}
@@ -455,35 +455,39 @@ def test_varied_cover_keeps_tau_exact_and_leaves_gate4_room(tau: int, slack: int
 
 
 @pytest.mark.parametrize("n", range(5, 21))
-def test_varied_degree_target_is_a_possible_list_of_degrees(n: int) -> None:
+def test_varied_conflict_target_has_possible_degrees(n: int) -> None:
     rng = random.Random(n)
     for _ in range(200):
-        target = _varied_degree_target(n, rng)
-        assert len(target) == n
-        assert min(target) >= 1
-        assert target == sorted(target, reverse=True)
+        degrees = _varied_conflict_target(n, rng).degrees
+        assert len(degrees) == n
+        assert min(degrees) >= 1
+        assert degrees == sorted(degrees, reverse=True)
         if n >= 10:
-            assert nx.is_graphical(target)
+            assert nx.is_graphical(degrees)
 
 
 @pytest.mark.parametrize("n", [13, 14])
-def test_conflict_counts_do_not_depend_on_tau(n: int) -> None:
-    # The degrees are the only thing that simple counts see. Every tau from 4 to 6 must be
-    # able to have the same ones; tau 3 cannot, because three objects hold every conflict.
+def test_conflict_counts_hardly_depend_on_tau(n: int) -> None:
     rng = random.Random(5)
     nodes = [f"o{i}" for i in range(1, n + 1)]
-    targets = []
-    while len(targets) < 10:
-        target = _varied_degree_target(n, rng)
-        if sum(target[:3]) == sum(target) // 2 - 1 and target[3] == 3:
-            targets.append(target)
-    exact: Counter[int] = Counter()
-    for tau in (3, 4, 5, 6):
-        for target in targets:
-            samples = [_sample_varied_cover(nodes, tau, 0, target, rng) for _ in range(6)]
-            exact[tau] += any(sample is not None and sample[0] == 0 for sample in samples)
-    assert exact[3] == 0
-    assert min(exact[tau] for tau in (4, 5, 6)) >= 5
+    means = {}
+    for tau in (4, 5, 6):
+        counts = []
+        for _ in range(60):
+            target = _varied_conflict_target(n, rng)
+            sample = _sample_varied_cover(nodes, tau, 0, target, rng)
+            assert sample is not None
+            degree = Counter(name for edge in sample[1] for name in edge)
+            counts.append((
+                len(sample[1]),
+                len(sample[1]) - sum(sorted(degree.values())[-3:]),
+                sum(min(degree[a], degree[b]) >= 3 for a, b in sample[1]),
+            ))
+        means[tau] = [sum(column) / len(counts) for column in zip(*counts, strict=True)]
+    # Conflicts, conflicts without the three busiest objects, and conflicts between two
+    # objects that have three or more each.
+    for values in zip(*means.values(), strict=True):
+        assert max(values) - min(values) < 1
 
 
 @pytest.mark.parametrize(("tau", "slack", "deficit", "check"), [
