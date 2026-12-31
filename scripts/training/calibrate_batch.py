@@ -29,6 +29,7 @@ from scripts.training.build_curriculum_dataset import (
     _parse_csv_tuple,
     _parse_int_range,
     _parse_int_tuple,
+    _size_range,
     _validate_numeric_and_render_options,
 )
 from scripts.training.build_curriculum_dataset import build_parser as _builder_parser
@@ -217,14 +218,20 @@ def _config_argv(config: Mapping[str, Any]) -> list[str]:
 
 
 def _size_rung_differs(name: str, profile: str, settings: Mapping[str, Any]) -> bool:
-    """Return True iff `profile` builds larger instances here than the rung below it."""
-    if profile == FRONTIER_SIZE_PROFILE:
-        # At these bounds slack and deficit alone set the pair_exclusion size.
-        deficit, slack = settings["deficit_range"][0], settings["slack_range"][0]
-        return name != "pair_exclusion" or max(3, 2 * deficit) + slack <= 6
-    if name in ("pair_exclusion", "binary_clause_logic", "temporal_clause_logic"):
-        return False
-    return True
+    """Return True iff `profile` can build larger instances here than the rung below it.
+
+    A large slack or deficit can force the same size on both profiles, so this compares
+    the sizes that the builder draws from.
+    """
+    below = SIZE_PROFILE_LADDER[SIZE_PROFILE_LADDER.index(profile) - 1]
+    (min_slack, max_slack), (min_deficit, max_deficit) = (
+        settings["slack_range"], settings["deficit_range"]
+    )
+    return any(
+        _size_range(name, slack, deficit, profile) != _size_range(name, slack, deficit, below)
+        for slack in range(min_slack, max_slack + 1)
+        for deficit in range(min_deficit, max_deficit + 1)
+    )
 
 
 def _next_value(name: str, knob: str, settings: Mapping[str, Any], direction: int) -> Any:

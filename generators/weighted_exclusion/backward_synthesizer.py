@@ -32,6 +32,7 @@ from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_jso
 from cspgen._paths import output_root
 from generators._bipartite import (
     ensure_min_degree,
+    max_sized_cover_edges,
     neutralize,
     resolve_min_degree,
     sized_cover_graph,
@@ -189,6 +190,24 @@ def _validate_size_params(
             f"target_cut_weight={target_cut_weight}, slack={slack} and "
             f"n_entities={n_entities}, got {total_weight}"
         )
+    max_conflicts = max(
+        max_sized_cover_edges(
+            size, n_entities, surplus=0, bridges=0, min_degree=min_degree, matched=False
+        )
+        for size in _cover_sizes(int(target_cut_weight), n_entities, min_degree)
+    )
+    if n_conflicts > max_conflicts:
+        raise ValueError(
+            f"n_conflicts must be <= {max_conflicts} for "
+            f"target_cut_weight={target_cut_weight}, n_entities={n_entities} and "
+            f"min_degree={min_degree}, got {n_conflicts}"
+        )
+
+
+def _cover_sizes(target_cut_weight: int, n_entities: int, min_degree: int) -> range:
+    """Return the numbers of entities the planted optimum can have."""
+    half = max(1, min_degree)
+    return range(2 * half, min(n_entities - 2 * half, target_cut_weight) + 1)
 
 
 def _sample_sized_graph(
@@ -208,8 +227,7 @@ def _sample_sized_graph(
     weight goes to independent entities, enough of it on each side that neither whole
     partition fits the budget.
     """
-    half = max(1, min_degree)
-    size = rng.randint(2 * half, min(n_entities - 2 * half, target_cut_weight))
+    size = rng.choice(_cover_sizes(target_cut_weight, n_entities, min_degree))
     graph = sized_cover_graph(
         size, n_entities, n_conflicts,
         surplus=0, bridges=0, min_degree=min_degree, rng=rng, matched=False,

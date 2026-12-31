@@ -7,8 +7,10 @@ the observed accuracies as a table, run ``python -m tests.training.verdict_leaka
 from __future__ import annotations
 
 import random
+import statistics
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
+from math import inf
 from typing import Any
 
 import pytest
@@ -16,19 +18,28 @@ import pytest
 import scripts.training.build_curriculum_dataset as bcd
 from generators.pair_exclusion.backward_synthesizer import synthesize_pair
 from tests.training.verdict_leakage import (
+    BOUND_WITH_COUNTS,
+    BOUND_WITH_LIMITS,
     COUNTS,
     LIMITS,
+    OWN_LIMITS,
     SIZE_PROFILES,
+    Rule,
+    _chains_of_length,
     _diamonds,
     _implication_triangles,
     _implications,
     _loops_of_length,
     _neighbours,
+    _shortest_start_to_end,
+    _slots_beside_a_chain_end,
+    fit_rules,
     fixed_hash_pool,
     limit_for,
     pair_exclusion_without_search,
     pairs_for,
     rule_accuracy,
+    rule_per_bound_accuracy,
     score_case,
 )
 
@@ -46,11 +57,13 @@ def test_no_simple_count_reveals_the_verdict(
 ) -> None:
     n_pairs = pairs_for(theory, profile)
     scores = pool.submit(score_case, theory, profile, n_pairs).result()
-    leaks = [score for score in scores if score.accuracy > limit_for(theory, score.rule)]
+    leaks = [
+        score for score in scores if score.accuracy > limit_for(theory, profile, score.rule)
+    ]
     if leaks:
         lines = [
             f"  {score.accuracy:.3f} +/- {score.standard_error:.3f}  "
-            f"(limit {limit_for(theory, score.rule):.2f})  {score.rule}"
+            f"(limit {limit_for(theory, profile, score.rule):.2f})  {score.rule} [{score.kind}]"
             for score in leaks
         ]
         pytest.fail(
@@ -62,22 +75,29 @@ def test_no_simple_count_reveals_the_verdict(
 
 def test_every_theory_has_rules_and_a_limit() -> None:
     assert set(COUNTS) == set(LIMITS) == set(bcd.ALL_SINGLE_THEORIES)
+    assert set(BOUND_WITH_COUNTS) == set(BOUND_WITH_LIMITS)
+    for limits in (*LIMITS.values(), *OWN_LIMITS.values(), *BOUND_WITH_LIMITS.values()):
+        assert set(limits) == set(SIZE_PROFILES)
 
 
+@pytest.mark.parametrize("tau", [2, 3])
 @pytest.mark.parametrize("slack", [0, 1, 2])
-def test_skipping_the_plan_search_keeps_the_pair_exclusion_puzzle(slack: int) -> None:
+def test_skipping_the_plan_search_keeps_the_pair_exclusion_puzzle(slack: int, tau: int) -> None:
     # The leak test skips the exponential plan search. On small puzzles, where the search
-    # is cheap, it must accept the same graphs and confirm both verdicts.
-    for seed in range(2):
+    # is cheap, it must accept the same graphs and confirm both verdicts. The options are
+    # those that the builder passes.
+    for seed in range(2 if tau + slack < 5 else 1):
 
         def synthesize(seed: int = seed) -> tuple[dict, dict]:
             return synthesize_pair(
-                target_tau=2,
-                n_objects=2 * (2 + slack) + 2,
+                target_tau=tau,
+                n_objects=2 * (tau + slack) + 2,
+                target_N_paths=(1, bcd._PAIR_EXCLUSION_MAX_SHORTEST_PLANS),
                 budget=50,
                 seed=seed,
                 slack=slack,
                 check_nontriviality=True,
+                varied_degrees=True,
             )
 
         solved_twins = synthesize()
@@ -92,11 +112,42 @@ def test_skipping_the_plan_search_keeps_the_pair_exclusion_puzzle(slack: int) ->
 @pytest.mark.parametrize("sign", [1, -1])
 def test_a_perfect_rule_scores_one_in_either_direction(sign: int) -> None:
     pairs = [(sign * (10.0 + i % 7), sign * (i % 7 + 1.0)) for i in range(50)]
-    assert rule_accuracy(pairs) == (1.0, 0.0)
+    assert rule_accuracy(pairs)[:2] == (1.0, 0.0)
 
 
 def test_equal_twins_score_exactly_one_half() -> None:
-    assert rule_accuracy([(float(i % 9),) * 2 for i in range(50)]) == (0.5, 0.0)
+    assert rule_accuracy([(float(i % 9),) * 2 for i in range(50)])[:2] == (0.5, 0.0)
+
+
+@pytest.mark.parametrize("sat_in_the_middle", [True, False])
+def test_a_count_with_one_verdict_in_the_middle_is_found(sat_in_the_middle: bool) -> None:
+    # One twin always takes 5 and the other 1 or 9, so the count decides every puzzle, yet
+    # any single cut-off gets only half of the pairs fully right.
+    twins = [(5.0, 9.0 if i // 2 % 2 else 1.0) for i in range(40)]
+    pairs = twins if sat_in_the_middle else [(other, middle) for middle, other in twins]
+    assert rule_accuracy(pairs) == (1.0, 0.0, "range")
+    cut_off, middle_range = fit_rules(pairs)
+    assert middle_range == Rule(3.0, 7.0, sat_in_the_middle)
+    assert statistics.fmean(cut_off.score(*pair) for pair in pairs) == 0.75
+
+
+def test_fitted_rules_are_the_most_accurate_ones() -> None:
+    # Compare with trying every cut-off and every range.
+    rng = random.Random(3)
+    for _ in range(200):
+        pairs = [(float(rng.randint(0, 6)), float(rng.randint(0, 6))) for _ in range(9)]
+        edges = [-inf, *(i + 0.5 for i in range(6)), inf]
+        rules = [
+            Rule(low, high, inside_is_sat)
+            for low in edges for high in edges if low < high for inside_is_sat in (True, False)
+        ]
+
+        def accuracy(rule: Rule, pairs: list[tuple[float, float]] = pairs) -> float:
+            return sum(rule.score(*pair) for pair in pairs)
+
+        cut_off, value_range = map(accuracy, fit_rules(pairs))
+        assert cut_off == max(accuracy(rule) for rule in rules if rule.high == inf)
+        assert value_range == max(map(accuracy, rules))
 
 
 def test_a_partly_informative_rule_scores_its_expected_accuracy() -> None:
@@ -121,6 +172,30 @@ def test_cut_off_is_not_scored_on_the_pairs_it_was_fitted_on() -> None:
     assert rule_accuracy(pairs)[0] == 0.0
 
 
+def test_a_count_with_another_cut_off_at_every_bound_is_found() -> None:
+    # Bound 4 needs a count of 1 or less for SAT, bound 5 a count of 3 or more, and bound 6
+    # is always SAT.
+    pairs = [
+        [((4.0, 1.0), (4.0, 2.0)), ((5.0, 3.0), (5.0, 2.0)), ((6.0, 2.0), (4.0, 2.0))][i // 2 % 3]
+        for i in range(60)
+    ]
+    assert rule_per_bound_accuracy(pairs) == (1.0, 0.0, "cut-offs")
+    for position in (0, 1):
+        assert rule_accuracy([(sat[position], unsat[position]) for sat, unsat in pairs])[0] < 0.9
+
+
+def test_cut_offs_per_bound_are_not_scored_on_the_pairs_they_were_fitted_on() -> None:
+    # Each half separates perfectly, but in opposite directions.
+    pairs = [((4.0, i % 2 + 0.0), (4.0, 1.0 - i % 2)) for i in range(20)]
+    assert rule_per_bound_accuracy(pairs)[0] == 0.0
+
+
+def test_a_bound_that_was_not_fitted_is_called_sat() -> None:
+    # The halves share no bound, so every puzzle is called SAT and half the answers are right.
+    pairs = [((i % 2 + 4.0, 1.0), (i % 2 + 4.0, 0.0)) for i in range(20)]
+    assert rule_per_bound_accuracy(pairs)[0] == 0.5
+
+
 def test_loops_diamonds_and_triangles_are_counted_once() -> None:
     square = [("a", "b"), ("b", "d"), ("a", "c"), ("c", "d")]
     linked = _neighbours(square)
@@ -139,3 +214,32 @@ def test_loops_diamonds_and_triangles_are_counted_once() -> None:
     path = [implies("a", "b"), b_implies_c]
     assert _implication_triangles(_implications(path)) == 0
     assert _implication_triangles(_implications([*path, implies("a", "c")])) == 1
+
+
+def test_chains_and_start_to_end_distances() -> None:
+    # Two starts, a and x, and two ends, e and z; the nearest ones are two edges apart.
+    edges = [("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("x", "c"), ("c", "z")]
+    assert [_chains_of_length(edges, length) for length in (1, 3, 4, 5)] == [6, 4, 1, 0]
+    assert _shortest_start_to_end(edges) == 2
+    cycle = [("a", "b"), ("b", "a")]
+    assert _chains_of_length(cycle, 5) == 2
+    assert _shortest_start_to_end(cycle) == -1
+    assert _shortest_start_to_end([*cycle, ("s", "a"), ("p", "q")]) == 1
+
+
+def test_slots_beside_a_chain_end_read_implications_as_clauses() -> None:
+    def lit(name: str) -> dict[str, Any]:
+        return {"var": name.lstrip("-"), "negated": name.startswith("-")}
+
+    def clause(a: str, b: str) -> dict[str, Any]:
+        return {"type": "disjunction", "literals": [lit(a), lit(b)]}
+
+    # p and q each appear with both signs, r and s with one, around the slot u.
+    clauses = [
+        clause("u", "p"), clause("u", "q"), clause("-u", "r"), clause("-u", "s"),
+        clause("-p", "t"), clause("-q", "t"),
+    ]
+    assert _slots_beside_a_chain_end(_implications(clauses)) == 1
+    clauses[0] = {"type": "implication", "ante": lit("-u"), "cons": lit("p")}
+    assert _slots_beside_a_chain_end(_implications(clauses)) == 1
+    assert _slots_beside_a_chain_end(_implications([*clauses, clause("-r", "t")])) == 0

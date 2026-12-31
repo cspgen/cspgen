@@ -152,11 +152,11 @@ These theories have `has_scalar_bound() == False` (`slack` and `deficit` in `cur
 
 | Theory | Parameter Sizing |
 |---|---|
-| `step_precedence` | `target_n in [12, 13]` (`eval_matched`), `[13, 14]` (`default`), or `[15, 16]` (`frontier`); `target_N_ord=(2, 1000)`; `balanced_twin=True`, `degree_matched_twin=True`: twins share all step degrees, 4-edge walk counts, and 4- and 5-step loops, and the shortest cycle has at least `6` steps |
-| `binary_clause_logic` | `n in [6, 8]`, or `[12, 16]` under `frontier`; `balanced_twin=True`, `mirrored_twins=True` (Note: `binary_clause_logic` specs omit top-level `spec["sat"]`; the emitted dataset record sets `sat` explicitly from pair polarity) |
-| `temporal_clause_logic` | `n in [3, 4]`, `horizon in [2, 3]`, or `n in [7, 8]`, `horizon=4` under `frontier` (about `38`-`45` effective clauses, below the synthesizer's cap of `60`); `balanced_twin=True`, `mirrored_twins=True` |
+| `step_precedence` | `target_n=14`, or `[15, 16]` under `frontier`; `target_N_ord=(2, 1000)`; `balanced_twin=True`, `degree_matched_twin=True`: twins share all step degrees, 4-edge walk counts, 4- and 5-step loops, and the distances from steps without prerequisites to steps nothing depends on. The shortest cycle has at least `6` steps |
+| `binary_clause_logic` | `n in [7, 8]`, or `[12, 16]` under `frontier`; `balanced_twin=True`, `mirrored_twins=True` (Note: `binary_clause_logic` specs omit top-level `spec["sat"]`; the emitted dataset record sets `sat` explicitly from pair polarity) |
+| `temporal_clause_logic` | `n=4`, `horizon in [2, 3]`, or `n in [7, 8]`, `horizon=4` under `frontier` (about `38`-`45` effective clauses, below the synthesizer's cap of `60`); `balanced_twin=True`, `mirrored_twins=True` |
 
-With `mirrored_twins=True`, both twins contain two implication chains that meet at one slot, and the assertion starts only one of them: the harmless chain in the SAT twin, the contradictory one in the UNSAT twin. Both twins therefore contain the same clause patterns, including pairs of implications with opposite conclusions, and only following the chain from the assertion tells them apart.
+With `mirrored_twins=True`, both twins contain two implication chains that meet at one slot, and the assertion starts only one of them: the harmless chain in the SAT twin, the contradictory one in the UNSAT twin. Both twins therefore contain the same clause patterns, including pairs of implications with opposite conclusions, and only following the chain from the assertion tells them apart. The two chains must have equal length, so `mirrored_twins` rejects fewer than `7` propositions (`binary_clause_logic`) or `4` (`temporal_clause_logic`).
 
 These sizes are larger than those of the held-out pairs in `catalogs/`, because smaller puzzles have too few look-alike twins.
 
@@ -165,7 +165,7 @@ These sizes are larger than those of the held-out pairs in `catalogs/`, because 
 `--size-profile frontier` enlarges single-theory instances only:
 
 - **MacroDAG units keep their sizes.** Stacking frontier-sized units, plus `latent` distractor supergraphs, would multiply prompt length far beyond typical `max_prompt_length` settings. Use `--pairs-per-motif 0` for a purely single-theory frontier batch.
-- **Prompt length.** At the default `--slack-range` and `--deficit-range`, `L2` user prompts stay near or below `5,600` characters, except `bipartite_vertex_cover` (about `6,200`-`6,800`). Larger slack or deficit values can exceed that; add `--max-prompt-chars` for a hard limit. In the other two profiles `bipartite_vertex_cover` prompts take about `3,200`-`3,900` characters and `parallel_workflow_cover` `2,400`-`3,500`, so a limit of `2000` leaves no usable draws for them.
+- **Prompt length.** At the default `--slack-range` and `--deficit-range`, `L2` user prompts stay near or below `5,600` characters, except `bipartite_vertex_cover` (about `6,200`-`6,800`). Larger slack or deficit values can exceed that; add `--max-prompt-chars` for a hard limit. In the other two profiles `L2` prompts take about `3,200`-`4,200` characters for `bipartite_vertex_cover`, `2,200`-`3,800` for `parallel_workflow_cover` and `2,300`-`3,600` for `temporal_clause_logic`, so a limit of `2000` leaves no usable draws for them. When a limit rejects every attempt, the error names it and the shortest length seen.
 - **Gate 4 [`nontriviality-cliff`].** `bipartite_vertex_cover`, `weighted_exclusion`, and `pair_exclusion` always satisfy the cliffs, even under `--no-check-nontriviality`.
 - **What gets harder.** Larger is not always harder to decide:
   - `bipartite_vertex_cover` and `weighted_exclusion` can no longer be solved by peeling degree-1 vertices, but a max-degree greedy cover and a greedy lower bound still settle about `83%` and `57%` of the instances.
@@ -177,16 +177,20 @@ These sizes are larger than those of the held-out pairs in `catalogs/`, because 
 
 ### Verdict leakage
 
-A model should not be able to guess `sat` from numbers it can count in the prompt, such as the bound divided by the number of vertices. `tests/training/test_verdict_leakage.py` draws a fixed-seed sample per theory and size profile, scores each count or ratio as a single cut-off on pairs it was not fitted on, and fails above these limits. For `pair_exclusion` it also scores each count with a separate cut-off for every capacity:
+A model should not be able to guess `sat` from numbers it can count in the prompt, such as the bound divided by the number of vertices. `tests/training/test_verdict_leakage.py` draws a fixed-seed sample per theory and size profile. It scores each count or ratio with a single cut-off and with a range (one verdict between two values, the other outside), always on pairs the rule was not fitted on, and fails above these limits:
 
-| Theory | Limit | Lowest reachable |
-|---|---|---|
-| `step_precedence`, `binary_clause_logic`, `temporal_clause_logic` | `0.60` | `0.50`: both twins can share every count |
-| `weighted_exclusion` | `0.70` | Above `0.50`. Scalar twins share one graph and differ only in the bound, so a high bound always hints at SAT. The wider the range of bounds, the weaker the hint |
-| `critical_path_scheduling` | `0.74` | as above |
-| `bipartite_vertex_cover` | `0.82` | as above |
-| `parallel_workflow_cover` | `0.90` | as above; small samples need a wide margin |
-| `pair_exclusion` | `0.91` | about `0.83` for the capacity alone at `14`-`15` objects, the most that exact search can afford |
+| Theory | `eval_matched` | `default` | `frontier` | Lowest reachable |
+|---|---|---|---|---|
+| `step_precedence` | `0.62` | `0.62` | `0.58` | `0.50`: both twins can share every count, except that a directed 6-cycle is itself a 6-step loop (own limits: `0.70`-`0.73`) |
+| `binary_clause_logic` | `0.58` | `0.58` | `0.56` | as above |
+| `temporal_clause_logic` | `0.55` | `0.55` | `0.55` | as above |
+| `weighted_exclusion` | `0.64` | `0.63` | `0.59` | Above `0.50`. Scalar twins share one graph and differ only in the bound, so a high bound always hints at SAT. The wider the range of bounds, the weaker the hint |
+| `critical_path_scheduling` | `0.72` | `0.66` | `0.64` | as above |
+| `bipartite_vertex_cover` | `0.80` | `0.79` | `0.81` | as above. A rough estimate of the smallest cover has its own limits, `0.87`-`0.96` |
+| `parallel_workflow_cover` | `0.89` | `0.86` | `0.78` | as above; small samples need a wide margin |
+| `pair_exclusion` | `0.92` | `0.92` | `0.92` | about `0.83` for the capacity alone at `14`-`15` objects, the most that exact search can afford. Rules that use a separate cut-off per capacity have their own limits, `0.93`-`0.94` |
+
+Each limit is the average best score over many samples plus about 2.5 standard deviations. The test tries one count at a time, so it cannot find a leak that needs two counts together. The exception is `pair_exclusion`, where it also scores each count with a separate cut-off for every capacity.
 
 Print the measured accuracies with:
 
@@ -195,9 +199,29 @@ python3 -m tests.training.verdict_leakage --theory bipartite_vertex_cover --pair
 ```
 
 - **Keep the slack and deficit ranges wide.** The bounds of different pairs overlap only if `slack` and `deficit` vary. With a single value for each, `k / len(vertices)` decides `bipartite_vertex_cover` twins with an accuracy of about `0.82` at slack `1`, deficit `2`, `0.90`-`1.00` at slack `2`, deficit `1`, and `1.00` at slack `2`, deficit `2`. The same applies to slack or deficit values large enough to set the size of `pair_exclusion` puzzles. In `pair_exclusion`, the capacity alone scores about `0.85` at the default ranges, but `0.92` when every deficit is `1` and `0.99` when every deficit is `2`.
-- **Keep `pair_exclusion` shards small.** With tau `4` and deficit `2`, only about 180 different graphs with `14` objects pass Gate 4 (about 340 with `15`), and deduplication accepts each once. A shard of 200 pairs needs about 1.4 draws per pair, one of 400 about 1.7. In larger shards deficit `1` takes over and the capacity says more.
+- **Keep `pair_exclusion` shards small.** With tau `4` and deficit `2`, only about 180 different graphs with `14` objects pass Gate 4 (about 340 with `15`), and deduplication accepts each once. A shard of 200 pairs needs about 1.4 draws per pair, one of 400 about 1.7. In larger shards the share of deficit `1` grows, from 57% in 200 pairs to 69% in 1,200, and the capacity says more.
 - **Fixed-seed output changed with these fixes.** For single theories, the same seed and arguments no longer reproduce batches built before them, in any profile. MacroDAG units and direct `synthesize` and `synthesize-dag` calls are unaffected. Keep the old shards, or the old commit, if you need to reproduce an earlier batch.
 - **When adding a generator option or theory,** add its counts to `tests/training/verdict_leakage.py`.
+
+#### Held-out catalogs
+
+The canonical held-out pairs in `catalogs/` have some of the same patterns. They have not been changed, because published results depend on them. Each theory has `10` pairs (`20` puzzles), so these counts are rough: with this few puzzles, the best of many useless rules typically gets `13`-`14` right.
+
+| Theory | Simple rule for SAT | Correct |
+|---|---|---|
+| `bipartite_vertex_cover` | `k` at least the fewest vertex degrees that add up to all edges | `20/20` |
+| `bipartite_vertex_cover` | `k / len(vertices)` above `0.255` | `18/20` |
+| `binary_clause_logic` | the asserted propositions are mentioned at most `3` times in all | `20/20` |
+| `step_precedence` | no two steps that depend on each other | `19/20` |
+| `temporal_clause_logic` | no clause concludes the opposite of an assertion | `17/20` |
+| `parallel_workflow_cover` | workers at least the number of tasks without a predecessor, and at least the number without a successor | `17/20` |
+| `weighted_exclusion` | budget above `0.3` of the total conflict weight | `16/20` |
+| `pair_exclusion` | `capacity >= (len(objects) - 2) // 2` | `13/20` |
+| `critical_path_scheduling` | none better than chance found | - |
+
+In the three structural theories, the UNSAT twin also always has one more clause or dependency than its SAT twin.
+
+Verdict accuracy on these pairs can therefore overstate reasoning, most of all for models trained on batches built before the training-side fixes. Prefer scores that also check the witness or certificate.
 
 ### MacroDAG Motifs (`10` Active + `2` Legacy Aliases across `22` Skeletons)
 
@@ -434,7 +458,7 @@ A move takes one rung on each knob in the order below before returning to the fi
 
 | Knob | Easier to harder | Applies to |
 |---|---|---|
-| `size_profile` | `eval_matched`, `default`, `frontier` | Single theories. The first two profiles build the same sizes, and count as one rung, for `pair_exclusion`, `binary_clause_logic` and `temporal_clause_logic`. `frontier` adds nothing to `pair_exclusion` when `max(3, 2 * deficit) + slack` exceeds `6` at the lower ends of the ranges |
+| `size_profile` | `eval_matched`, `default`, `frontier` | Single theories. The first two profiles build the same sizes, and count as one rung, for `pair_exclusion`, `step_precedence`, `binary_clause_logic` and `temporal_clause_logic`. A large slack or deficit can also force two profiles to the same size (`default` and `eval_matched` for `weighted_exclusion`, `frontier` and `default` for `pair_exclusion`, where `max(3, 2 * deficit) + slack` above `6` is enough); such a rung is skipped when it changes no size anywhere in the two ranges |
 | `slack_range`, then `deficit_range` | larger to smaller | `critical_path_scheduling` only |
 | `bridge_modes` | `explicit`, both, `latent` | MacroDAG motifs. `latent` makes the solver compute upstream values, which is reasoning dependency rather than wording |
 

@@ -698,12 +698,18 @@ def synthesize_pair(
 
     randomize_trap_shape=True honours both n and target_antichain_size: it builds a greedy
     trap of exactly that size and width, then rewires it so that its edge, source, sink,
-    degree and level counts say little about the width.
+    degree and level counts say little about the width. It cannot be combined with
+    varied_ends or prefer_general_small.
     """
     _validate_slack_deficit_params(slack, deficit, check_nontriviality)
     if randomize_trap_shape:
         if target_antichain_size is None:
             raise ValueError("randomize_trap_shape=True requires target_antichain_size")
+        if varied_ends or prefer_general_small:
+            raise ValueError(
+                "randomize_trap_shape=True cannot be combined with varied_ends or "
+                "prefer_general_small"
+            )
         sat_dict, twin, result_unsat = _synthesize_core_targeted_nontrivial(
             target_antichain_size, seed, slack, deficit, check_nontriviality, randomized_n=n
         )

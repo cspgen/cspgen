@@ -32,6 +32,7 @@ from cspgen._paths import output_root
 from generators._bipartite import (
     ensure_min_degree,
     match_degrees,
+    max_sized_cover_edges,
     neutralize,
     resolve_min_degree,
     sized_cover_graph,
@@ -269,6 +270,8 @@ def _validate_size_params(
     n_edges: int | None,
     target_tau: int,
     slack: int,
+    deficit: int,
+    min_degree: int,
     *,
     legacy_mode: bool,
 ) -> None:
@@ -294,6 +297,33 @@ def _validate_size_params(
         )
     if n_edges < n_vertices - 1:
         raise ValueError(f"n_edges must be >= n_vertices - 1, got {n_edges}")
+    # The puzzle and the graph whose degrees it copies must both fit.
+    max_edges = min(
+        max_sized_cover_edges(
+            target_tau, n_vertices,
+            surplus=slack + 1, bridges=min(deficit, target_tau // 2), min_degree=min_degree,
+        ),
+        max(
+            max_sized_cover_edges(
+                tau, n_vertices, surplus=1, bridges=1, min_degree=min_degree
+            )
+            for tau in _reference_taus(n_vertices, min_degree)
+        ),
+    )
+    if n_edges > max_edges:
+        raise ValueError(
+            f"n_edges must be <= {max_edges} for target_tau={target_tau}, slack={slack}, "
+            f"n_vertices={n_vertices} and min_degree={min_degree}, got {n_edges}"
+        )
+
+
+def _reference_taus(n_vertices: int, min_degree: int) -> tuple[int, int]:
+    """Return the two cover sizes a reference graph can have."""
+    low, high = (
+        min(n_vertices // 2 - 1, max(2 * min_degree + 2, n_vertices // 4 + extra))
+        for extra in (0, 1)
+    )
+    return low, high
 
 
 def _sample_sized_bipartite_graph(
@@ -317,10 +347,7 @@ def _sample_sized_bipartite_graph(
     )
     if graph is None:
         return None
-    reference_tau = min(
-        n_vertices // 2 - 1,
-        max(2 * min_degree + 2, n_vertices // 4 + rng.randint(0, 1)),
-    )
+    reference_tau = _reference_taus(n_vertices, min_degree)[rng.randint(0, 1)]
     reference = sized_cover_graph(
         reference_tau, n_vertices, n_edges,
         surplus=1, bridges=1, min_degree=min_degree, rng=rng,
@@ -436,7 +463,7 @@ def _synthesize_core(
         )
 
     _validate_size_params(
-        n_vertices, n_edges, target_tau, slack,
+        n_vertices, n_edges, target_tau, slack, deficit, min_degree,
         legacy_mode=unique_cover or prefer_general_small or preserve_cover_ids,
     )
 

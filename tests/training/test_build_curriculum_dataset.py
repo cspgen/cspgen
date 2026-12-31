@@ -761,7 +761,7 @@ def test_eval_matched_size_profile_and_audit(tmp_path: Path) -> None:
         if theory == "critical_path_scheduling":
             assert 5 <= len(spec["entities"]) <= 7
         elif theory == "step_precedence":
-            assert 12 <= len(spec["entities"]) <= 13
+            assert len(spec["entities"]) == 14
         elif theory == "parallel_workflow_cover":
             assert 14 <= len(spec["entities"]) <= 17
         elif theory == "bipartite_vertex_cover":
@@ -797,7 +797,10 @@ def test_max_prompt_chars_enforcement(tmp_path: Path) -> None:
     for rec in _read_all_records(out_dir, manifest):
         assert len(rec["prompt"][1]["content"]) <= cap
 
-    with pytest.raises(RuntimeError, match="Failed to synthesize"):
+    # The message must name the limit and a value that would have let a pair through.
+    with pytest.raises(
+        RuntimeError, match=r"Failed to synthesize .* longer than max_prompt_chars=200\b"
+    ) as failure:
         build_curriculum_dataset(
             seed=42,
             pairs_per_theory=1,
@@ -812,6 +815,47 @@ def test_max_prompt_chars_enforcement(tmp_path: Path) -> None:
             export_format="rlvr",
             prompt_style="reasoning_json",
             output_dir=tmp_path / "impossible_cap",
+        )
+    shortest = re.search(r"needs (\d+) characters", str(failure.value))
+    assert shortest is not None
+    manifest = build_curriculum_dataset(
+        seed=42,
+        pairs_per_theory=1,
+        pairs_per_motif=0,
+        theories=("step_precedence",),
+        levels=(2,),
+        slack_range=(0, 0),
+        deficit_range=(1, 1),
+        size_profile="eval_matched",
+        max_prompt_chars=int(shortest[1]),
+        max_attempts_per_pair=5,
+        export_format="rlvr",
+        prompt_style="reasoning_json",
+        output_dir=tmp_path / "sufficient_cap",
+    )
+    lengths = [
+        len(rec["prompt"][1]["content"])
+        for rec in _read_all_records(tmp_path / "sufficient_cap", manifest)
+    ]
+    assert max(lengths) == int(shortest[1])
+
+
+def test_failure_without_a_prompt_limit_does_not_mention_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(**_kwargs: Any) -> None:
+        raise RuntimeError("no puzzle")
+
+    monkeypatch.setattr(bcd, "synthesize_step_precedence_pair", fail)
+    with pytest.raises(RuntimeError, match="max_attempts_per_pair=3$"):
+        build_curriculum_dataset(
+            seed=1,
+            pairs_per_theory=1,
+            pairs_per_motif=0,
+            theories=("step_precedence",),
+            max_prompt_chars=9000,
+            max_attempts_per_pair=3,
+            output_dir=tmp_path / "failed",
         )
 
 
@@ -1076,7 +1120,7 @@ def _assert_frontier_shape(spec: dict[str, Any]) -> None:
         assert 3 <= tau <= 6
         assert 14 <= len(spec["objects"]) <= 15
     elif theory == "step_precedence":
-        assert 10 <= len(spec["entities"]) <= 16
+        assert 15 <= len(spec["entities"]) <= 16
     elif theory == "binary_clause_logic":
         assert 12 <= len(spec["propositions"]) <= 16
     else:
@@ -1137,7 +1181,7 @@ def test_frontier_requests_larger_sizes_than_default(
 ) -> None:
     size_key = _SIZE_REQUEST[theory][1]
     if theory == "step_precedence":
-        # The default bound of 30 orderings would keep only near-total orders at n=10..16.
+        # The default bound of 30 orderings would keep only near-total orders at these sizes.
         assert capture_request(theory, "frontier", 0)["target_N_ord"] == (2, 1000)
     for slack in range(4):
         for deficit in range(1, 5):
@@ -1170,10 +1214,11 @@ def test_frontier_requests_larger_sizes_than_default(
                 return
 
 
-def test_existing_size_profiles_keep_their_sampling_streams(
+def test_small_size_profiles_keep_their_recorded_requests(
     capture_request: Callable[..., dict[str, Any]],
 ) -> None:
-    # Digest computed on main before the frontier profile existed (01016ef).
+    # A change here changes the puzzles that a fixed seed gives in these two profiles. If
+    # that is intended, document it and record the new digest.
     requests = [
         [theory, profile, seed, slack, deficit, check,
          capture_request(theory, profile, seed, slack, deficit, check)]
