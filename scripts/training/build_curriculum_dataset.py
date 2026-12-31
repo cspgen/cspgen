@@ -475,32 +475,29 @@ def _synthesize_structural_theory_pair(
     seed_val = rng.randint(0, 2**31 - 1) if sub_seed is None else sub_seed
     frontier = size_profile == "frontier"
     if theory_name == "step_precedence":
-        # Below 7 steps hardly any graph has a twin with equal degrees and no cycle under 4.
+        # Below 12 steps hardly any graph has a cyclic twin with the same small patterns.
         if frontier:
-            target_n = rng.randint(10, 16)
+            target_n = rng.randint(15, 16)
         elif size_profile == "eval_matched":
-            target_n = rng.randint(7, 9)
+            target_n = rng.randint(12, 13)
         else:
-            target_n = rng.randint(8, 9)
-        target_n_ord = (2, 1000) if frontier else (6, 200)
-        if target_n == 7:
-            target_n_ord = (2, 120)
+            target_n = rng.randint(13, 14)
         return synthesize_step_precedence_pair(
             target_n=target_n,
-            target_N_ord=target_n_ord,
+            target_N_ord=(2, 1000),
             budget=500,
             seed=seed_val,
             balanced_twin=True,
             degree_matched_twin=True,
         )
     if theory_name == "binary_clause_logic":
-        n = rng.randint(12, 16) if frontier else rng.randint(4, 7)
+        n = rng.randint(12, 16) if frontier else rng.randint(6, 8)
         return synthesize_binary_clause_logic_pair(
             n=n,
             budget=500,
             seed=seed_val,
             balanced_twin=True,
-            paired_decoys=True,
+            mirrored_twins=True,
         )
     if theory_name == "temporal_clause_logic":
         # Frontier stays under the synthesizer's 60-effective-clause cap: 8 * (4 + 1) = 40.
@@ -512,8 +509,7 @@ def _synthesize_structural_theory_pair(
             budget=500,
             seed=seed_val,
             balanced_twin=True,
-            paired_decoys=True,
-            shared_decoy_antecedent=True,
+            mirrored_twins=True,
         )
     raise ValueError(f"Unknown structural theory: {theory_name!r}")
 

@@ -15,7 +15,12 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
-from generators.step_precedence.backward_synthesizer import synthesize, synthesize_pair
+from generators.step_precedence.backward_synthesizer import (
+    _has_shortcut_edge,
+    _neighbour_masks,
+    synthesize,
+    synthesize_pair,
+)
 from theories.step_precedence.solver import StepPrecedenceTheory
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -151,8 +156,8 @@ def test_cli_vocab_preserves_unsat_twin_correspondence(tmp_path):
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"target_n": 8}, "requires balanced_twin=True"),
-        ({"target_n": 5, "balanced_twin": True}, "target_n >= 6"),
+        ({"target_n": 12}, "requires balanced_twin=True"),
+        ({"target_n": 11, "balanced_twin": True}, "target_n >= 12"),
     ],
 )
 def test_degree_matched_twin_rejects_unsupported_arguments(kwargs, match):
@@ -160,62 +165,77 @@ def test_degree_matched_twin_rejects_unsupported_arguments(kwargs, match):
         synthesize_pair(target_N_ord=(2, 30), seed=0, degree_matched_twin=True, **kwargs)
 
 
-@pytest.mark.parametrize(("target_n", "max_n_ord"), [(6, 30), (7, 30), (9, 200), (13, 1000)])
-def test_degree_matched_twins_share_every_count(target_n: int, max_n_ord: int) -> None:
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ([(4, 0)], False),  # An edge into the cycle, whose head the cycle returns to.
+        ([(0, 4)], False),  # An edge out of the cycle, whose tail the cycle returns to.
+        ([(4, 0), (4, 5), (5, 0)], True),
+        ([(0, 4), (1, 4)], True),
+    ],
+)
+def test_shortcut_edges_beside_a_cycle(extra: list[tuple[int, int]], expected: bool) -> None:
+    cycle = [(0, 1), (1, 2), (2, 3), (3, 0)]
+    succ, _ = _neighbour_masks(6, cycle + extra)
+    assert _has_shortcut_edge(succ) is expected
+
+
+def _step_graph(spec: dict) -> nx.DiGraph:
+    graph = nx.DiGraph()
+    graph.add_nodes_from(spec["entities"])
+    graph.add_edges_from(map(tuple, spec["dependencies"]))
+    assert graph.number_of_edges() == len(spec["dependencies"])
+    return graph
+
+
+def _loops_by_direction(graph: nx.DiGraph, max_length: int) -> Counter:
+    """Count loops, ignoring direction, by the pattern of edge directions around them."""
+    found: Counter = Counter()
+    for loop in nx.simple_cycles(graph.to_undirected(), length_bound=max_length):
+        ahead = tuple(graph.has_edge(a, b) for a, b in zip(loop, loop[1:] + loop[:1], strict=True))
+        behind = tuple(not x for x in reversed(ahead))
+        found[
+            min(way[k:] + way[:k] for way in (ahead, behind) for k in range(len(loop)))
+        ] += 1
+    return found
+
+
+@pytest.mark.parametrize("target_n", [12, 13, 16])
+def test_degree_matched_twins_share_every_local_count(target_n: int) -> None:
     theory = StepPrecedenceTheory()
 
-    def edge_kinds(graph: nx.DiGraph) -> Counter:
-        return Counter(
-            (graph.in_degree(a) > 0, graph.out_degree(b) > 0) for a, b in graph.edges()
-        )
+    def edge_types(graph: nx.DiGraph) -> Counter:
+        degrees = {v: (graph.in_degree(v), graph.out_degree(v)) for v in graph}
+        return Counter((degrees[a], degrees[b]) for a, b in graph.edges())
 
-    def squares(graph: nx.DiGraph) -> int:
-        """Return four times the number of undirected 4-cycles."""
-        linked = {v: set(graph.to_undirected()[v]) for v in graph}
-        shared = [len(linked[a] & linked[b]) for a in graph for b in graph if a < b]
-        return sum(k * (k - 1) for k in shared)
-
-    def implied_edges(graph: nx.DiGraph) -> list:
-        """Return edges a->b that a longer path from a to b implies."""
-        return [
-            (a, b)
-            for a, b in graph.edges()
-            if nx.has_path(nx.restricted_view(graph, [], [(a, b)]), a, b)
-        ]
-
-    for seed in range(8):
+    for seed in range(5):
         sat, unsat = synthesize_pair(
-            target_n, (2, max_n_ord), seed=seed, balanced_twin=True, degree_matched_twin=True
+            target_n, (2, 10000), seed=seed, balanced_twin=True, degree_matched_twin=True
         )
         assert theory.solve(sat).sat is True
         assert theory.solve(unsat).sat is False
-        graphs = []
-        for spec in (sat, unsat):
-            graph = nx.DiGraph()
-            graph.add_nodes_from(spec["entities"])
-            graph.add_edges_from(map(tuple, spec["dependencies"]))
-            assert graph.number_of_edges() == len(spec["dependencies"])
-            assert nx.transitivity(graph.to_undirected()) == 0
-            assert implied_edges(graph) == []
-            graphs.append(graph)
-        before, after = graphs
+        before, after = _step_graph(sat), _step_graph(unsat)
+        for graph in (before, after):
+            # No edge a->b is implied by a longer path from a to b.
+            assert not any(
+                nx.has_path(nx.restricted_view(graph, [], [edge]), *edge) for edge in graph.edges()
+            )
         assert dict(before.in_degree()) == dict(after.in_degree())
         assert dict(before.out_degree()) == dict(after.out_degree())
+        assert edge_types(before) == edge_types(after)
         assert nx.number_weakly_connected_components(
             before
         ) == nx.number_weakly_connected_components(after)
-        assert min(map(len, nx.simple_cycles(after))) >= 4
-        if target_n >= 8:
-            assert edge_kinds(before) == edge_kinds(after)
-            assert squares(before) == squares(after)
+        assert _loops_by_direction(before, 5) == _loops_by_direction(after, 5)
+        assert min(map(len, nx.simple_cycles(after))) >= 6
 
 
 def test_degree_matched_twins_do_not_depend_on_the_hash_seed() -> None:
     code = (
         "import json\n"
         "from generators.step_precedence.backward_synthesizer import synthesize_pair\n"
-        "print(json.dumps([synthesize_pair(n, (2, 200), seed=n, balanced_twin=True,"
-        " degree_matched_twin=True) for n in (7, 8, 9, 11)]))\n"
+        "print(json.dumps([synthesize_pair(n, (2, 10000), seed=n, balanced_twin=True,"
+        " degree_matched_twin=True) for n in (12, 13, 14, 15)]))\n"
     )
     outputs = [
         subprocess.run(

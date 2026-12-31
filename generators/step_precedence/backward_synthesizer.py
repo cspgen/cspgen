@@ -45,14 +45,15 @@ from theories.step_precedence.spec_models import (
 )
 from verifiers.gates import run_gates
 
-Edge = tuple[str, str]
+Edge = tuple[int, int]
 
 _THEORY = StepPrecedenceTheory()
 _TARGET_FIELDS = ("target_n", "target_N_ord")
 _MAX_COLLISION_RETRIES = 99
-_MIN_MATCHED_CYCLE = 4
-_FULL_MATCH_MIN_N = 8  # Below this, too few graphs have a twin that matches in full.
-_MAX_REWIRINGS = 2000
+_MIN_MATCHED_CYCLE = 6
+_MIN_MATCHED_N = 12  # Below this, hardly any graph has a twin that matches in full.
+_MAX_REWIRINGS = 3000
+_MAX_MATCHED_SAMPLES = 2000
 
 
 def _load_vocab(domain: str) -> list[str]:
@@ -198,145 +199,232 @@ def _make_balanced_twin(spec: dict, rng: random.Random) -> dict:
     return twin
 
 
-def _single_rewirings(edges: list[Edge], rng: random.Random) -> Iterator[list[Edge]]:
-    """Yield, in random order, every swap a->b, c->d => a->d, c->b that keeps edges simple."""
-    present = set(edges)
-    index_pairs = [(i, j) for i in range(len(edges)) for j in range(i)]
-    rng.shuffle(index_pairs)
-    for i, j in index_pairs:
-        (a, b), (c, d) = edges[i], edges[j]
-        if a in (c, d) or b in (c, d) or (a, d) in present or (c, b) in present:
-            continue
-        rewired = list(edges)
-        rewired[i], rewired[j] = (a, d), (c, b)
-        yield rewired
+def _bits(mask: int) -> Iterator[int]:
+    """Yield the positions of the set bits of mask."""
+    while mask:
+        low = mask & -mask
+        yield low.bit_length() - 1
+        mask ^= low
 
 
-def _double_rewirings(edges: list[Edge], rng: random.Random) -> Iterator[list[Edge]]:
-    """Yield distinct results of two consecutive swaps, in random order of the first."""
-    seen: set[frozenset[Edge]] = set()
-    for once in _single_rewirings(edges, rng):
-        for twice in _single_rewirings(once, rng):
-            key = frozenset(twice)
-            if key not in seen:
-                seen.add(key)
-                yield twice
+def _union(masks: list[int], members: int) -> int:
+    """Return the union of masks[x] over the members x."""
+    merged = 0
+    for x in _bits(members):
+        merged |= masks[x]
+    return merged
 
 
-def _path_length(succ: dict[str, set[str]], start: str, goal: str) -> int:
-    """Return the length of the shortest path that is not the edge start->goal, or 0."""
-    layer = succ.get(start, set()) - {goal}
-    reached = {start, *layer}
+def _neighbour_masks(n: int, edges: list[Edge]) -> tuple[list[int], list[int]]:
+    """Return each step's successors and predecessors as bit masks."""
+    succ, pred = [0] * n, [0] * n
+    for a, b in edges:
+        succ[a] |= 1 << b
+        pred[b] |= 1 << a
+    return succ, pred
+
+
+def _return_length(succ: list[int], start: int) -> int:
+    """Return the length of the shortest directed cycle through start, or 0."""
+    layer = seen = succ[start]
     length = 1
     while layer:
-        layer = {y for x in layer for y in succ.get(x, ())}
-        length += 1
-        if goal in layer:
+        if layer >> start & 1:
             return length
-        layer -= reached
-        reached |= layer
+        reached = 0
+        while layer:  # _union(succ, layer), written out because this loop dominates the search
+            low = layer & -layer
+            reached |= succ[low.bit_length() - 1]
+            layer ^= low
+        layer = reached & ~seen
+        seen |= layer
+        length += 1
     return 0
 
 
-def _successors(edges: list[Edge]) -> dict[str, set[str]]:
-    succ: dict[str, set[str]] = {}
-    for a, b in edges:
-        succ.setdefault(a, set()).add(b)
-    return succ
-
-
-def _shortest_cycle_length(edges: list[Edge], added: set[Edge]) -> int:
-    """Return the length of the shortest directed cycle through an added edge, or 0."""
-    succ = _successors(edges)
-    if any(a in succ.get(b, ()) for a, b in added):
-        return 2
-    return min((k + 1 for a, b in added if (k := _path_length(succ, b, a))), default=0)
-
-
-def _has_shortcut_edge(edges: list[Edge]) -> bool:
+def _has_shortcut_edge(succ: list[int]) -> bool:
     """Return True if some edge a->b is implied by a longer path from a to b."""
-    succ = _successors(edges)
-    return any(_path_length(succ, a, b) for a, b in edges)
+    for a, direct in enumerate(succ):
+        for b in _bits(direct):
+            # Going round a cycle and back to a or b does not count as a longer path.
+            layer = direct & ~(1 << b)
+            seen = layer | 1 << a
+            while layer:
+                layer = _union(succ, layer) & ~seen
+                seen |= layer
+            if seen >> b & 1:
+                return True
+    return False
 
 
-def _edge_kinds(edges: list[Edge]) -> Counter[tuple[bool, bool]]:
-    """Count edges by (source has a predecessor, target has a successor)."""
-    sources = {a for a, _ in edges}
-    targets = {b for _, b in edges}
-    return Counter((a in targets, b in sources) for a, b in edges)
+def _component_count(succ: list[int], pred: list[int]) -> int:
+    linked = [a | b for a, b in zip(succ, pred, strict=True)]
+    left = (1 << len(succ)) - 1
+    count = 0
+    while left:
+        layer = seen = left & -left
+        while layer:
+            layer = _union(linked, layer) & ~seen
+            seen |= layer
+        left &= ~seen
+        count += 1
+    return count
 
 
-def _component_count(entities: list[str], edges: list[Edge]) -> int:
-    G = nx.Graph()
-    G.add_nodes_from(entities)
-    G.add_edges_from(edges)
-    return nx.number_connected_components(G)
-
-
-def _square_count(edges: list[Edge]) -> int:
-    """Count undirected 4-cycles."""
-    linked: dict[str, set[str]] = {}
-    for a, b in edges:
-        linked.setdefault(a, set()).add(b)
-        linked.setdefault(b, set()).add(a)
-    # Each 4-cycle is counted once per diagonal.
-    shared = [len(linked[x] & linked[y]) for x, y in itertools.combinations(linked, 2)]
-    return sum(k * (k - 1) // 2 for k in shared) // 2
-
-
-def _make_degree_matched_twin(spec: dict, rng: random.Random) -> dict:
+def _loop_counts(succ: list[int], pred: list[int], length: int) -> Counter[tuple[int, int]]:
     """
-    Construct a cyclic UNSAT twin in which every step keeps its in- and out-degree.
+    Count loops of `length` edges, ignoring direction, by the directions of their edges.
+
+    The key is (number of direction changes around the loop, edges pointing the rarer way).
+    For length 4, (2, 2) is a diamond a->b->d, a->c->d and (4, 2) is a->c, a->d, b->c, b->d.
+    """
+    linked = [a | b for a, b in zip(succ, pred, strict=True)]
+    counts: Counter[tuple[int, int]] = Counter()
+
+    def _extend(walk: list[int], allowed: int) -> None:
+        if len(walk) < length:
+            for x in _bits(linked[walk[-1]] & allowed):
+                _extend([*walk, x], allowed & ~(1 << x))
+        # Each loop is met once per direction; keep the one with the smaller second step.
+        elif linked[walk[-1]] >> walk[0] & 1 and walk[1] < walk[-1]:
+            ahead = [succ[a] >> b & 1 for a, b in itertools.pairwise([*walk, walk[0]])]
+            changes = sum(ahead[k] != ahead[k - 1] for k in range(length))
+            counts[changes, min(sum(ahead), length - sum(ahead))] += 1
+
+    for start in range(len(succ)):
+        _extend([start], -1 << (start + 1))
+    return counts
+
+
+def _walk_count(succ: list[int], length: int) -> int:
+    """Return the number of directed walks of `length` edges."""
+    walks = [1] * len(succ)
+    for _ in range(length):
+        walks = [sum(walks[y] for y in _bits(targets)) for targets in succ]
+    return sum(walks)
+
+
+def _pattern_counts(succ: list[int], pred: list[int]) -> tuple[Any, ...]:
+    """Return the number of components, of 4-edge walks, and of 4- and 5-step loops by kind."""
+    return (
+        _component_count(succ, pred),
+        _walk_count(succ, 4),
+        _loop_counts(succ, pred, 4),
+        _loop_counts(succ, pred, 5),
+    )
+
+
+def _sample_reduced_dag_with_path(n: int, rng: random.Random) -> list[Edge]:
+    """Sample a transitively reduced DAG on 0..n-1 whose edges ascend, seeded with a path."""
+    path = sorted(rng.sample(range(n), rng.randint(2 * n // 3, n - 2)))
+    on_path = set(path)
+    density = rng.uniform(0.03, 0.4)
+    succ, _ = _neighbour_masks(n, list(itertools.pairwise(path)))
+    for i, j in itertools.combinations(range(n), 2):
+        if rng.random() < (density / 3 if i in on_path and j in on_path else density):
+            succ[i] |= 1 << j
+    descendants = [0] * n
+    edges: list[Edge] = []
+    for i in reversed(range(n)):
+        implied = _union(descendants, succ[i])
+        descendants[i] = succ[i] | implied
+        edges += [(i, j) for j in _bits(succ[i] & ~implied)]
+    return edges
+
+
+def _rewirings(edges: list[Edge], degrees: list[tuple[int, int]]) -> Iterator[list[Edge]]:
+    """
+    Yield every swap a->b, c->d => a->d, c->b where a and c, or b and d, have equal degrees.
+
+    Such a swap keeps all degrees and, for all p, q, r and s, the number of edges from a step
+    with p predecessors and q successors to a step with r predecessors and s successors.
+    """
+    present = set(edges)
+    for (i, (a, b)), (j, (c, d)) in itertools.combinations(enumerate(edges), 2):
+        if len({a, b, c, d}) < 4 or (a, d) in present or (c, b) in present:
+            continue
+        if degrees[a] == degrees[c] or degrees[b] == degrees[d]:
+            rewired = list(edges)
+            rewired[i], rewired[j] = (a, d), (c, b)
+            yield rewired
+
+
+def _matched_cyclic_rewiring(
+    n: int, edges: list[Edge], rng: random.Random
+) -> list[Edge] | None:
+    """Return a cyclic graph one or two swaps from edges with equal pattern counts, or None."""
+    succ, pred = _neighbour_masks(n, edges)
+    degrees = [(a.bit_count(), b.bit_count()) for a, b in zip(pred, succ, strict=True)]
+    counts = _pattern_counts(succ, pred)
+    long_walks = _walk_count(succ, 5)
+    base = frozenset(edges)
+    seen = {base}
+    matched: list[tuple[int, int, list[Edge]]] = []
+    once = list(_rewirings(edges, degrees))
+    rng.shuffle(once)
+    twice = (rewired for first in once for rewired in _rewirings(first, degrees))
+    for rewired in itertools.islice(itertools.chain(once, twice), _MAX_REWIRINGS):
+        key = frozenset(rewired)
+        if key in seen:
+            continue
+        seen.add(key)
+        succ, pred = _neighbour_masks(n, rewired)
+        # The base graph is acyclic, so every cycle uses an added edge.
+        starts = {a for a, _ in key - base}
+        cycles = [k for a in starts if (k := _return_length(succ, a))]
+        if not cycles or min(cycles) < _MIN_MATCHED_CYCLE:
+            continue
+        if not _has_shortcut_edge(succ) and _pattern_counts(succ, pred) == counts:
+            matched.append((abs(_walk_count(succ, 5) - long_walks), min(cycles), rewired))
+    if not matched:
+        return None
+    # Small graphs rarely allow equal numbers of 5-edge walks, so those are only preferred.
+    closest = min(gap for gap, _, _ in matched)
+    by_length: dict[int, list[list[Edge]]] = {}
+    for gap, cycle_length, rewired in matched:
+        if gap == closest:
+            by_length.setdefault(cycle_length, []).append(rewired)
+    # A directed 6-cycle adds a 6-step loop, so take a longer cycle where there is one.
+    if len(by_length) > 1:
+        by_length.pop(_MIN_MATCHED_CYCLE, None)
+    return rng.choice(by_length[rng.choice(sorted(by_length))])
+
+
+def _sample_degree_matched_twins(
+    entities: list[str], rng: random.Random
+) -> tuple[list[list[str]], list[list[str]]]:
+    """
+    Sample the dependencies of an acyclic graph and of a cyclic twin that looks alike.
 
     _make_balanced_twin moves one edge, which often isolates a step and usually closes a
-    3-cycle. Here one or two swaps (a->b, c->d) => (a->d, c->b) are applied instead, so both
-    twins have the same sources, sinks, isolated steps and degrees. The twin also has as many
-    connected components as spec and no directed cycle shorter than _MIN_MATCHED_CYCLE. Like
-    spec, which is transitively reduced, it has no edge that a longer path implies, and
-    hence no three mutually linked steps.
+    3-cycle. Here one or two swaps (a->b, c->d) => (a->d, c->b) are applied instead, and the
+    twins agree on
 
-    Twins must also keep the number of edges of each _edge_kinds kind and the number of
-    undirected 4-cycles. Below _FULL_MATCH_MIN_N steps too few graphs allow that, so there
-    both are only preferred. The shortest cycle length is drawn uniformly from the lengths
-    that remain.
+        - every step's in- and out-degree, and the number of connected components;
+        - the number of edges between steps of any two (in-degree, out-degree) types;
+        - the number of 4-edge walks, and of 4- and 5-step loops of each _loop_counts kind;
+        - having no edge that a longer path implies, hence no three mutually linked steps.
+
+    The shortest cycle has at least _MIN_MATCHED_CYCLE steps, because a shorter one would
+    itself be a loop that the acyclic twin cannot have. Few random graphs have such a
+    twin, so graphs are seeded with a path long enough to close the cycle.
     """
-    entities: list[str] = spec["entities"]
-    edges: list[Edge] = [(a, b) for a, b in spec["dependencies"]]
-    base = set(edges)
-    kinds = _edge_kinds(edges)
-    components = _component_count(entities, edges)
-    allow_partial = len(entities) < _FULL_MATCH_MIN_N
-
-    matched: list[tuple[int, list[Edge]]] = []
-    unmatched: list[tuple[int, list[Edge]]] = []
-    rewirings = itertools.chain(_single_rewirings(edges, rng), _double_rewirings(edges, rng))
-    for rewired in itertools.islice(rewirings, _MAX_REWIRINGS):
-        length = _shortest_cycle_length(rewired, set(rewired) - base)
-        if length < _MIN_MATCHED_CYCLE:
-            continue
-        same_kinds = _edge_kinds(rewired) == kinds
-        if not same_kinds and not allow_partial:
-            continue
-        if _component_count(entities, rewired) == components and not _has_shortcut_edge(rewired):
-            (matched if same_kinds else unmatched).append((length, rewired))
-    matched = matched or unmatched
-    if not matched:
-        raise ValueError(
-            "degree-matched twin: no rewiring closes a cycle of length "
-            f">= {_MIN_MATCHED_CYCLE}"
-        )
-    squares = _square_count(edges)
-    closest: dict[int, dict[int, list[list[Edge]]]] = {}
-    for length, rewired in matched:
-        gap = abs(_square_count(rewired) - squares)
-        closest.setdefault(gap, {}).setdefault(length, []).append(rewired)
-    if min(closest) > 0 and not allow_partial:
-        raise ValueError("degree-matched twin: no rewiring keeps the number of 4-cycles")
-    by_length = closest[min(closest)]
-    twin = copy.deepcopy(spec)
-    chosen = rng.choice(by_length[rng.choice(sorted(by_length))])
-    twin["dependencies"] = [list(edge) for edge in chosen]
-    return twin
+    n = len(entities)
+    for _ in range(_MAX_MATCHED_SAMPLES):
+        edges = _sample_reduced_dag_with_path(n, rng)
+        if len(edges) > n + 2:
+            continue  # Slow to search, and hardly ever has a twin.
+        rewired = _matched_cyclic_rewiring(n, edges, rng)
+        if rewired is not None:
+            break
+    else:
+        raise ValueError(f"degree-matched twin: none among {_MAX_MATCHED_SAMPLES} graphs")
+    names = rng.sample(entities, n)
+    twins = []
+    for graph in (edges, rewired):
+        rng.shuffle(graph)
+        twins.append([[names[a], names[b]] for a, b in graph])
+    return twins[0], twins[1]
 
 
 def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
@@ -357,10 +445,9 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
         raise ValueError(f"budget must be >= 1, got {budget!r}")
     if degree_matched_twin and not balanced_twin:
         raise ValueError("degree_matched_twin requires balanced_twin=True")
-    if degree_matched_twin and target_n < _MIN_MATCHED_CYCLE + 2:
-        # A source and a sink keep their degrees, so neither can lie on the cycle.
+    if degree_matched_twin and target_n < _MIN_MATCHED_N:
         raise ValueError(
-            f"degree_matched_twin requires target_n >= {_MIN_MATCHED_CYCLE + 2}, got {target_n}"
+            f"degree_matched_twin requires target_n >= {_MIN_MATCHED_N}, got {target_n}"
         )
 
     rng = random.Random(seed)
@@ -384,7 +471,13 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
         p_max = min(0.9, center + 0.25)
 
     for _ in range(budget):
-        if use_path_sampler:
+        twin_deps: list[list[str]] = []
+        if degree_matched_twin:
+            try:
+                deps, twin_deps = _sample_degree_matched_twins(entities, rng)
+            except ValueError:
+                continue
+        elif use_path_sampler:
             deps = _sample_path_dag(entities, rng)
         else:
             p = rng.uniform(p_min, p_max)
@@ -401,11 +494,6 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
                         p_min = min(p_min + 0.01, 0.85)
                         p_max = max(p_max, min(0.95, p_min + 0.05))
                 continue
-
-        if degree_matched_twin:
-            # Edge order from the reduction follows set iteration; draw it from rng instead.
-            deps.sort()
-            rng.shuffle(deps)
 
         candidate = {
             "theory": "step_precedence",
@@ -449,7 +537,7 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
 
         try:
             if degree_matched_twin:
-                twin = _make_degree_matched_twin(candidate, rng)
+                twin = {**copy.deepcopy(candidate), "dependencies": twin_deps}
             elif balanced_twin:
                 twin = _make_balanced_twin(candidate, rng)
             else:
@@ -505,9 +593,9 @@ def synthesize_pair(
     Both dicts have sat=True/False respectively. twin_path is not set here; the
     caller should set it before writing to disk. When balanced_twin=True, the
     UNSAT twin has the exact same dependency count as the SAT spec.
-    degree_matched_twin=True (requires balanced_twin=True and target_n >= 6) also keeps every
-    step's in- and out-degree and closes no cycle shorter than 4; see
-    _make_degree_matched_twin.
+    degree_matched_twin=True (requires balanced_twin=True and target_n >= 12) also keeps every
+    step's in- and out-degree and the number of several small patterns, and closes no cycle
+    shorter than 6; see _sample_degree_matched_twins.
 
     Raises RuntimeError if budget is exhausted.
     """
