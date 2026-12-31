@@ -165,7 +165,7 @@ These sizes are larger than those of the held-out pairs in `catalogs/`, because 
 `--size-profile frontier` enlarges single-theory instances only:
 
 - **MacroDAG units keep their sizes.** Stacking frontier-sized units, plus `latent` distractor supergraphs, would multiply prompt length far beyond typical `max_prompt_length` settings. Use `--pairs-per-motif 0` for a purely single-theory frontier batch.
-- **Prompt length.** At the default `--slack-range` and `--deficit-range`, `L2` user prompts stay near or below `5,600` characters, except `bipartite_vertex_cover` (about `6,200`-`6,800`). Larger slack or deficit values can exceed that; add `--max-prompt-chars` for a hard limit. In the other two profiles `bipartite_vertex_cover` prompts take about `3,200`-`3,900` characters and `parallel_workflow_cover` `2,400`-`3,500`, so a limit of `2000` leaves no usable draws for them.
+- **Prompt length.** At the default `--slack-range` and `--deficit-range`, `L2` user prompts stay near or below `5,600` characters, except `bipartite_vertex_cover` (about `6,200`-`6,800`). Larger slack or deficit values can exceed that; add `--max-prompt-chars` for a hard limit. In the other two profiles `L2` prompts take about `3,200`-`4,200` characters for `bipartite_vertex_cover`, `2,200`-`3,800` for `parallel_workflow_cover` and `2,000`-`3,600` for `temporal_clause_logic`, so a limit of `2000` leaves no usable draws for them. When a limit rejects every attempt, the error names it and the shortest length seen.
 - **Gate 4 [`nontriviality-cliff`].** `bipartite_vertex_cover`, `weighted_exclusion`, and `pair_exclusion` always satisfy the cliffs, even under `--no-check-nontriviality`.
 - **What gets harder.** Larger is not always harder to decide:
   - `bipartite_vertex_cover` and `weighted_exclusion` can no longer be solved by peeling degree-1 vertices, but a max-degree greedy cover and a greedy lower bound still settle about `83%` and `57%` of the instances.
@@ -433,7 +433,7 @@ A move takes one rung on each knob in the order below before returning to the fi
 
 | Knob | Easier to harder | Applies to |
 |---|---|---|
-| `size_profile` | `eval_matched`, `default`, `frontier` | Single theories. The first two profiles build the same sizes, and count as one rung, for `pair_exclusion`, `binary_clause_logic` and `temporal_clause_logic`. `frontier` adds nothing to `pair_exclusion` when `max(3, 2 * deficit) + slack` exceeds `6` at the lower ends of the ranges |
+| `size_profile` | `eval_matched`, `default`, `frontier` | Single theories. The first two profiles build the same sizes, and count as one rung, for `pair_exclusion`, `binary_clause_logic` and `temporal_clause_logic`. A large slack or deficit can also force two profiles to the same size (`default` and `eval_matched` for `weighted_exclusion`, `frontier` and `default` for `pair_exclusion`, where `max(3, 2 * deficit) + slack` above `6` is enough); such a rung is skipped when it changes no size anywhere in the two ranges |
 | `slack_range`, then `deficit_range` | larger to smaller | `critical_path_scheduling` only |
 | `bridge_modes` | `explicit`, both, `latent` | MacroDAG motifs. `latent` makes the solver compute upstream values, which is reasoning dependency rather than wording |
 

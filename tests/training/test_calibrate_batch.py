@@ -400,38 +400,72 @@ def test_frontier_rung_builds_larger_instances(theory: str) -> None:
     assert _mean_nodes(theory, "frontier", draws=20) > 1.1 * small
 
 
-def test_pair_exclusion_frontier_rung_matches_the_builder(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Building these is slow, but n_objects is an exact request, so compare the requests.
-    sizes: list[int] = []
+_SIZE_KEYS = {
+    "critical_path_scheduling": "target_n",
+    "weighted_exclusion": "n_entities",
+    "parallel_workflow_cover": "n",
+    "bipartite_vertex_cover": "n_vertices",
+    "pair_exclusion": "n_objects",
+    "step_precedence": "target_n",
+    "binary_clause_logic": "n",
+    "temporal_clause_logic": "n",
+}
+
+
+@pytest.mark.parametrize("theory", builder.ALL_SINGLE_THEORIES)
+def test_size_rungs_match_the_sizes_the_builder_requests(
+    theory: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requested: list[int] = []
 
     def record_request(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        sizes.append(kwargs["n_objects"])
+        requested.append(kwargs[_SIZE_KEYS[theory]])
         return {}, {}
 
-    monkeypatch.setattr(builder, "synthesize_pair_exclusion_pair", record_request)
+    monkeypatch.setattr(builder, f"synthesize_{theory}_pair", record_request)
 
-    def mean_objects(profile: str, slack: int, deficit: int) -> float:
-        sizes.clear()
-        rng = builder.random.Random(3)
-        for _ in range(400):
-            builder._synthesize_scalar_theory_pair(
-                "pair_exclusion", rng, slack, deficit, check_nontriviality=True,
-                size_profile=profile,
-            )
-        return mean(sizes)
+    def requested_range(profile: str, slack: int, deficit: int) -> tuple[int, int]:
+        requested.clear()
+        for seed in range(80):
+            rng = builder.random.Random(seed)
+            if theory in builder.SCALAR_THEORIES:
+                builder._synthesize_scalar_theory_pair(
+                    theory, rng, slack, deficit, check_nontriviality=True, size_profile=profile
+                )
+            else:
+                builder._synthesize_structural_theory_pair(theory, rng, size_profile=profile)
+        return min(requested), max(requested)
 
-    for slack in range(5):
-        for deficit in range(1, 5):
-            grows = mean_objects("frontier", slack, deficit) > mean_objects(
-                "default", slack, deficit
-            ) + 0.25
+    changes: dict[tuple[str, int, int], bool] = {}
+    for slack in range(6):
+        for deficit in range(1, 6):
             settings = {"slack_range": (slack, slack), "deficit_range": (deficit, deficit)}
-            assert cal._size_rung_differs("pair_exclusion", "frontier", settings) == grows
+            sizes = [requested_range(p, slack, deficit) for p in cal.SIZE_PROFILE_LADDER]
+            for small, large, profile in zip(
+                sizes, sizes[1:], cal.SIZE_PROFILE_LADDER[1:], strict=False
+            ):
+                assert large == builder._size_range(theory, slack, deficit, profile)
+                assert large[0] >= small[0] and large[1] >= small[1]
+                grows = large != small
+                changes[profile, slack, deficit] = grows
+                assert cal._size_rung_differs(theory, profile, settings) == grows
+    # A range of settings counts as larger when any slack and deficit in it does.
+    for profile in cal.SIZE_PROFILE_LADDER[1:]:
+        assert cal._size_rung_differs(
+            theory, profile, {"slack_range": (0, 5), "deficit_range": (1, 5)}
+        ) == any(changes[profile, slack, deficit] for slack in range(6) for deficit in range(1, 6))
 
+
+def test_a_ladder_with_no_larger_size_left_is_exhausted() -> None:
     # With nothing left to change, the ladder must say so instead of naming a profile.
     capped = {"slack_range": (3, 3), "deficit_range": (2, 2)}
     record = _only(_report(_trials("pair_exclusion", 20, 20)), capped)
     assert (record["action"], record["changes"]) == ("exhausted", [])
+
+    # Here default draws the same weighted_exclusion sizes as eval_matched: go past it.
+    skipping = {"size_profile": "eval_matched", "slack_range": (3, 3), "deficit_range": (2, 2)}
+    record = _only(_report(_trials("weighted_exclusion", 16, 20)), skipping)
+    assert _changes(record) == {"size_profile": "frontier"}
 
 
 def test_saturated_theories_build_a_real_frontier_batch(tmp_path: Path) -> None:
