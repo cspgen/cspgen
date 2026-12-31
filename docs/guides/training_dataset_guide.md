@@ -198,6 +198,26 @@ python3 -m tests.training.verdict_leakage --theory bipartite_vertex_cover --pair
 - **Fixed-seed output changed with these fixes.** For single theories, the same seed and arguments no longer reproduce batches built before them, in any profile. MacroDAG units and direct `synthesize` and `synthesize-dag` calls are unaffected. Keep the old shards, or the old commit, if you need to reproduce an earlier batch.
 - **When adding a generator option or theory,** add its counts to `tests/training/verdict_leakage.py`.
 
+#### Held-out catalogs
+
+The canonical held-out pairs in `catalogs/` have some of the same patterns. They have not been changed, because published results depend on them. Each theory has `10` pairs (`20` puzzles), so these counts are rough: with this few puzzles, the best of many useless rules typically gets `13`-`14` right.
+
+| Theory | Simple rule for SAT | Correct |
+|---|---|---|
+| `bipartite_vertex_cover` | `k` at least the fewest vertex degrees that add up to all edges | `20/20` |
+| `bipartite_vertex_cover` | `k / len(vertices)` above `0.255` | `18/20` |
+| `binary_clause_logic` | the asserted propositions are mentioned at most `3` times in all | `20/20` |
+| `step_precedence` | no two steps that depend on each other | `19/20` |
+| `temporal_clause_logic` | no clause concludes the opposite of an assertion | `17/20` |
+| `parallel_workflow_cover` | workers at least the number of tasks without a predecessor, and at least the number without a successor | `17/20` |
+| `weighted_exclusion` | budget above `0.3` of the total conflict weight | `16/20` |
+| `pair_exclusion` | `capacity >= (len(objects) - 2) // 2` | `13/20` |
+| `critical_path_scheduling` | none better than chance found | - |
+
+In the three structural theories, the UNSAT twin also always has one more clause or dependency than its SAT twin.
+
+Verdict accuracy on these pairs can therefore overstate reasoning, most of all for models trained on batches built before the training-side fixes. Prefer scores that also check the witness or certificate.
+
 ### MacroDAG Motifs (`10` Active + `2` Legacy Aliases across `22` Skeletons)
 
 Each MacroDAG pair passes the raw skeleton through `prepare_training_skeleton()` (`scripts/training/_macro_dag_training_adapters.py`) before calling `synthesize_dag(..., mode="training", check_nontriviality=...)`. The adapters never mutate `configs/macro_dag/*.json`; they randomize fixed units/supergraphs where verbatim configs are deterministic or lack Gate 4 [`nontriviality-cliff`] headroom, and clamp `(slack_range, deficit_range)` to structurally feasible intervals:
