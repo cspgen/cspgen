@@ -310,7 +310,7 @@ def _pattern_counts(succ: list[int], pred: list[int]) -> tuple[Any, ...]:
 
 def _sample_reduced_dag_with_path(n: int, rng: random.Random) -> list[Edge]:
     """Sample a transitively reduced DAG on 0..n-1 whose edges ascend, seeded with a path."""
-    path = sorted(rng.sample(range(n), rng.randint(_MIN_MATCHED_CYCLE + 2, min(n - 1, 10))))
+    path = sorted(rng.sample(range(n), rng.randint(2 * n // 3, n - 2)))
     on_path = set(path)
     density = rng.uniform(0.03, 0.4)
     succ, _ = _neighbour_masks(n, list(itertools.pairwise(path)))
@@ -399,6 +399,8 @@ def _sample_degree_matched_twins(
     n = len(entities)
     for _ in range(_MAX_MATCHED_SAMPLES):
         edges = _sample_reduced_dag_with_path(n, rng)
+        if len(edges) > n + 2:
+            continue  # Slow to search, and hardly ever has a twin.
         rewired = _matched_cyclic_rewiring(n, edges, rng)
         if rewired is not None:
             break
