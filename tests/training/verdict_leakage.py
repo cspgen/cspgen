@@ -53,6 +53,7 @@ from theories.pair_exclusion.solver import (
 Spec = dict[str, Any]
 Counts = dict[str, float]
 COVER_ESTIMATE = "k - estimated cover (hubs + half the other edges)"
+LOOPS_OF_6 = "loops of 6 steps"
 SIZE_PROFILES: tuple[str, ...] = tuple(sorted(bcd._VALID_SIZE_PROFILES))
 DEFAULT_SEED = 77
 
@@ -90,13 +91,16 @@ LIMITS: dict[str, float] = {
 # the reasoning. A limit still keeps them from silently getting better.
 ESTIMATE_LIMITS: dict[tuple[str, str], float] = {
     ("bipartite_vertex_cover", COVER_ESTIMATE): 0.97,
+    # Not an estimate: a directed 6-cycle is itself such a loop, and too few graphs have an
+    # acyclic twin with another loop to match it. It averages 0.59 on 100 pairs.
+    ("step_precedence", LOOPS_OF_6): 0.68,
 }
 
 # Pairs per case. The unit is the pair, not the puzzle, because twins are not
 # independent: a pair scores 0, 0.5 or 1, so the standard error is at most
 # 0.5 / sqrt(pairs). For "high bound means SAT" a pair scores 0.5 or 1, so it is at most
 # 0.25 / sqrt(pairs): 0.018 at 200 pairs, 0.032 at 60. parallel_workflow_cover takes about
-# 0.2-0.3 s per pair and frontier step_precedence 0.13 s; the others 0.02 s or less. Use
+# 0.2-0.3 s per pair and step_precedence 0.2 s; the others 0.02 s or less. Use
 # --pairs for a precise figure.
 _DEFAULT_PAIRS = 200
 _PAIRS: dict[tuple[str, str], int] = {
@@ -106,7 +110,7 @@ _PAIRS: dict[tuple[str, str], int] = {
     ("parallel_workflow_cover", "default"): 40,
     ("parallel_workflow_cover", "eval_matched"): 60,
     ("parallel_workflow_cover", "frontier"): 30,
-    ("step_precedence", "frontier"): 100,
+    **{("step_precedence", profile): 100 for profile in SIZE_PROFILES},
 }
 
 
@@ -159,6 +163,36 @@ def _diamonds(edges: Sequence[Sequence[Any]]) -> int:
         (a, d) for a, middle in following.items() for b in middle for d in following.get(b, ())
     )
     return sum(comb(count, 2) for (a, d), count in routes.items() if a != d)
+
+
+def _chains_of_length(edges: Sequence[Sequence[Any]], length: int) -> int:
+    """Count directed walks along `length` edges; steps may repeat."""
+    ending = Counter({node: 1 for edge in edges for node in edge})
+    for _ in range(length):
+        longer: Counter[Any] = Counter()
+        for a, b in edges:
+            longer[b] += ending[a]
+        ending = longer
+    return ending.total()
+
+
+def _shortest_start_to_end(edges: Sequence[Sequence[Any]]) -> int:
+    """Return the fewest edges from a node without inputs to a node without outputs.
+
+    Nodes without any edge do not count. Returns -1 if no such route exists.
+    """
+    following: dict[Any, set[Any]] = {}
+    for a, b in edges:
+        following.setdefault(a, set()).add(b)
+    layer = seen = set(following) - {b for _, b in edges}
+    hops = 0
+    while layer:
+        if any(node not in following for node in layer):
+            return hops
+        layer = {b for a in layer for b in following[a]} - seen
+        seen = seen | layer
+        hops += 1
+    return -1
 
 
 def _bound_counts(bound: float, n_nodes: int, n_edges: int) -> Counts:
@@ -338,7 +372,10 @@ def _step_precedence_counts(spec: Spec) -> Counts:
         "loops of 3 steps": _loops_of_length(linked, 3),
         "loops of 4 steps": _loops_of_length(linked, 4),
         "loops of 5 steps": _loops_of_length(linked, 5),
+        LOOPS_OF_6: _loops_of_length(linked, 6),
         "diamonds (A->B->D and A->C->D)": _diamonds(dependencies),
+        "chains of 5 dependencies": _chains_of_length(dependencies, 5),
+        "fewest dependencies from a start to an end": _shortest_start_to_end(dependencies),
     }
 
 
@@ -381,6 +418,26 @@ def _implication_triangles(edges: set[tuple[Any, Any]]) -> int:
         for b in following.get(c, set()) & following[a]
     )
     return found // 2  # Each triangle also appears as its contrapositive.
+
+
+def _slots_beside_a_chain_end(edges: set[tuple[Any, Any]]) -> int:
+    """Count slots whose neighbours show a chain that stops one clause away.
+
+    Read every clause as "a or b", so that "X implies Y" is "not X or Y". Counted are the
+    slots with two such clauses for either sign, where the neighbours for one sign all
+    appear with both signs and those for the other sign all appear with a single sign.
+    """
+    # An implication a -> b is the clause "not a or b".
+    beside: dict[tuple[Any, bool], list[Any]] = {}
+    for (*slot, negated), (*other, _) in edges:
+        beside.setdefault((tuple(slot), not negated), []).append(tuple(other))
+    signs = Counter(slot for slot, _ in beside)
+    return sum(
+        len(others) == len(beside.get((slot, not negated), ())) == 2
+        and all(signs[other] == 2 for other in others)
+        and all(signs[other] == 1 for other in beside[slot, not negated])
+        for (slot, negated), others in beside.items()
+    )
 
 
 def _clause_counts(spec: Spec) -> Counts:
@@ -445,6 +502,7 @@ def _clause_counts(spec: Spec) -> Counts:
         "slots that nothing concludes": sum(where not in forced for where in slots),
         "implication triangles": _implication_triangles(implied),
         "implication diamonds": _diamonds(list(implied)),
+        "slots beside a chain end": _slots_beside_a_chain_end(implied),
     }
 
 

@@ -435,12 +435,13 @@ def _matched_cyclic_rewiring(
                     break
                 shortest = min(length, shortest or length)
         else:
-            if not shortest or _walk_count(succ, 4) != walks:
+            if not shortest:
                 continue
             rewired = _swapped_edges(before, i, j)
             _, pred = _neighbour_masks(n, rewired)
             if (
                 _start_to_end_distances(succ, pred) == distances
+                and _walk_count(succ, 4) == walks
                 and not _has_shortcut_edge(succ)
                 and _pattern_counts(succ, pred) == counts
             ):
