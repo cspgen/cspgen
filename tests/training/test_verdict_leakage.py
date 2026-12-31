@@ -1,0 +1,106 @@
+"""Simple counts in a training prompt must not reveal the verdict (issue #77).
+
+The rules, limits, sample sizes and scoring live in ``verdict_leakage.py``. To print
+the observed accuracies as a table, run ``python -m tests.training.verdict_leakage``.
+"""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
+
+import pytest
+
+import scripts.training.build_curriculum_dataset as bcd
+from tests.training.verdict_leakage import (
+    COUNTS,
+    LIMITS,
+    SIZE_PROFILES,
+    draw_pair,
+    fixed_hash_pool,
+    pair_exclusion_without_search,
+    pairs_for,
+    rule_accuracy,
+    score_case,
+)
+
+
+@pytest.fixture(scope="module")
+def pool() -> Iterator[ProcessPoolExecutor]:
+    with fixed_hash_pool() as executor:
+        yield executor
+
+
+@pytest.mark.parametrize("profile", SIZE_PROFILES)
+@pytest.mark.parametrize("theory", bcd.ALL_SINGLE_THEORIES)
+def test_no_simple_count_reveals_the_verdict(
+    pool: ProcessPoolExecutor, theory: str, profile: str
+) -> None:
+    n_pairs = pairs_for(theory, profile)
+    limit = LIMITS[theory]
+    scores = pool.submit(score_case, theory, profile, n_pairs).result()
+    leaks = [score for score in scores if score.accuracy > limit]
+    if leaks:
+        lines = [
+            f"  {score.accuracy:.3f} +/- {score.standard_error:.3f}  {score.rule}"
+            for score in leaks
+        ]
+        pytest.fail(
+            f"{theory} ({profile}): {len(leaks)} count rule(s) guess the verdict above "
+            f"the limit of {limit:.2f} on {n_pairs} pairs:\n" + "\n".join(lines),
+            pytrace=False,
+        )
+
+
+def test_every_theory_has_rules_and_a_limit() -> None:
+    assert set(COUNTS) == set(LIMITS) == set(bcd.ALL_SINGLE_THEORIES)
+
+
+def test_pair_exclusion_samples_match_the_full_pipeline() -> None:
+    # The leak test skips the exponential plan search. Rerun the smallest draws of each
+    # slack with the search on. draw_pair replaces a draw that the search rejects, so a
+    # rejection would show up here as a different puzzle.
+    with pair_exclusion_without_search():
+        drawn = {i: draw_pair("pair_exclusion", "default", i) for i in range(40)}
+    by_size = sorted(drawn, key=lambda i: len(drawn[i][0]["objects"]))
+    slack = {i: twins[0]["capacity"] - twins[0]["tau"] for i, twins in drawn.items()}
+    for wanted in sorted(set(slack.values())):
+        for index in [i for i in by_size if slack[i] == wanted][:2]:
+            solved_twins = draw_pair("pair_exclusion", "default", index)
+            assert [spec["sat"] for spec in solved_twins] == [True, False]
+            for stubbed, solved in zip(drawn[index], solved_twins, strict=True):
+                for field in ("objects", "escort", "predation", "capacity", "sat"):
+                    assert stubbed[field] == solved[field]
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_perfect_rule_scores_one_in_either_direction(sign: int) -> None:
+    pairs = [(sign * (10.0 + i % 7), sign * (i % 7 + 1.0)) for i in range(50)]
+    assert rule_accuracy(pairs) == (1.0, 0.0)
+
+
+def test_equal_twins_score_exactly_one_half() -> None:
+    assert rule_accuracy([(float(i % 9),) * 2 for i in range(50)]) == (0.5, 0.0)
+
+
+def test_a_partly_informative_rule_scores_its_expected_accuracy() -> None:
+    # A quarter of the pairs differ, so a cut-off gets 1/4 * 1 + 3/4 * 1/2 = 0.625.
+    pairs = [(1.0, 1.0) if i % 8 > 1 else (1.0, 0.0) for i in range(80)]
+    assert rule_accuracy(pairs)[0] == 0.625
+
+
+def test_noise_scores_about_one_half() -> None:
+    rng = random.Random(0)
+    accuracies = [
+        rule_accuracy([(rng.random(), rng.random()) for _ in range(200)])[0]
+        for _ in range(50)
+    ]
+    assert abs(sum(accuracies) / len(accuracies) - 0.5) < 0.02
+    assert max(accuracies) < 0.6
+
+
+def test_cut_off_is_not_scored_on_the_pairs_it_was_fitted_on() -> None:
+    # Each half separates perfectly, but in opposite directions.
+    pairs = [(1.0, 0.0) if i % 2 else (0.0, 1.0) for i in range(20)]
+    assert rule_accuracy(pairs)[0] == 0.0

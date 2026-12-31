@@ -57,6 +57,7 @@ from verifiers.rlvr_reward import (
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 # Bound on frontier L2 user prompts at the default slack and deficit ranges.
 _FRONTIER_PROMPT_CHARS = 5600
+_FRONTIER_COVER_PROMPT_CHARS = 6800
 _EXISTING_PROFILE_REQUESTS_SHA256 = (
     "58d5cb40d5492a4e1f2895e920156e894c2d40d73abbf116807f12de9c28ebd3"
 )
@@ -759,14 +760,15 @@ def test_eval_matched_size_profile_and_audit(tmp_path: Path) -> None:
         if theory == "critical_path_scheduling":
             assert 5 <= len(spec["entities"]) <= 7
         elif theory == "step_precedence":
-            assert 4 <= len(spec["entities"]) <= 7
+            assert 7 <= len(spec["entities"]) <= 9
         elif theory == "parallel_workflow_cover":
-            assert 6 <= len(spec["entities"]) <= 9
+            assert 14 <= len(spec["entities"]) <= 17
         elif theory == "bipartite_vertex_cover":
-            assert 2 <= spec["tau"] <= 3
-            assert len(spec["vertices"]) <= 10
+            assert 20 <= len(spec["vertices"]) <= 22
+            assert 5 <= spec["tau"] <= 10
         elif theory == "weighted_exclusion":
-            assert 3.0 <= spec["cut_weight"] <= 5.0
+            assert 7 <= len(spec["entities"]) <= 9
+            assert 4.0 <= spec["cut_weight"] <= 26.0
 
     audit = audit_dataset([out_dir], verify_oracles=True, strict=True)
     assert audit["ok"] is True
@@ -774,7 +776,7 @@ def test_eval_matched_size_profile_and_audit(tmp_path: Path) -> None:
 
 def test_max_prompt_chars_enforcement(tmp_path: Path) -> None:
     out_dir = tmp_path / "capped_prompts"
-    cap = 2000
+    cap = 3500  # About a fifth of eval_matched bipartite_vertex_cover prompts fit.
     manifest = build_curriculum_dataset(
         seed=42,
         pairs_per_theory=2,
@@ -979,9 +981,9 @@ def test_training_batch_structural_twins_balanced_sentences_and_oracles(
 # (synthesizer attribute patched in build_curriculum_dataset, requested-size keyword)
 _SIZE_REQUEST: dict[str, tuple[str, str]] = {
     "critical_path_scheduling": ("synthesize_critical_path_scheduling_pair", "target_n"),
-    "weighted_exclusion": ("synthesize_weighted_exclusion_pair", "target_cut_weight"),
+    "weighted_exclusion": ("synthesize_weighted_exclusion_pair", "n_entities"),
     "parallel_workflow_cover": ("synthesize_parallel_workflow_cover_pair", "n"),
-    "bipartite_vertex_cover": ("synthesize_bipartite_vertex_cover_pair", "target_tau"),
+    "bipartite_vertex_cover": ("synthesize_bipartite_vertex_cover_pair", "n_vertices"),
     "pair_exclusion": ("synthesize_pair_exclusion_pair", "target_tau"),
     "step_precedence": ("synthesize_step_precedence_pair", "target_n"),
     "binary_clause_logic": ("synthesize_binary_clause_logic_pair", "n"),
@@ -1044,14 +1046,22 @@ def _assert_sat_unsat_twins(sat_spec: dict[str, Any], unsat_spec: dict[str, Any]
     assert theory.solve(unsat_spec).sat is False
 
 
+def _frontier_prompt_limit(theory: str) -> int:
+    if theory == "bipartite_vertex_cover":
+        return _FRONTIER_COVER_PROMPT_CHARS
+    return _FRONTIER_PROMPT_CHARS
+
+
 def _assert_frontier_shape(spec: dict[str, Any]) -> None:
     theory = spec["theory"]
     if theory == "bipartite_vertex_cover":
-        assert 7 <= spec["tau"] <= 8
+        assert 24 <= len(spec["vertices"]) <= 26
+        assert 7 <= spec["tau"] <= 12
         degrees = Counter(v for edge in spec["edges"] for v in edge)
         assert min(degrees[v] for v in spec["vertices"]) >= 3
     elif theory == "weighted_exclusion":
-        assert 10.0 <= spec["cut_weight"] <= 14.0
+        assert 16 <= len(spec["entities"]) <= 18
+        assert 14.0 <= spec["cut_weight"] <= 53.0
         degrees = Counter(v for edge in spec["conflicts"] for v in edge)
         assert min(degrees[v] for v in spec["entities"]) >= 3
     elif theory == "critical_path_scheduling":
@@ -1059,7 +1069,7 @@ def _assert_frontier_shape(spec: dict[str, Any]) -> None:
         assert 20 <= spec["critical_path_length"] <= 36
         assert max(spec["durations"].values()) > 4
     elif theory == "parallel_workflow_cover":
-        assert 16 <= len(spec["entities"]) <= 24
+        assert 22 <= len(spec["entities"]) <= 28
     elif theory == "pair_exclusion":
         tau = len(nx.max_weight_matching(nx.Graph(spec["predation"]), maxcardinality=True))
         assert 3 <= tau <= 6
@@ -1097,7 +1107,7 @@ def test_frontier_batch_all_theories(tmp_path: Path) -> None:
     for rec in records:
         pairs.setdefault(rec["pair_id"], {})[rec["sat"]] = rec
         _assert_frontier_shape(rec["spec"])
-        assert len(rec["prompt"]) <= _FRONTIER_PROMPT_CHARS
+        assert len(rec["prompt"]) <= _frontier_prompt_limit(rec["theory"])
     assert len(pairs) == 16
     for pair in pairs.values():
         sat_spec, unsat_spec = pair[True]["spec"], pair[False]["spec"]
@@ -1269,79 +1279,46 @@ def test_frontier_caps_prompt_length_at_default_ranges(
         output_dir=out_dir,
     )
     for rec in _read_all_records(out_dir, manifest):
-        assert len(rec["prompt"]) <= _FRONTIER_PROMPT_CHARS, rec["record_id"]
+        assert len(rec["prompt"]) <= _frontier_prompt_limit(rec["theory"]), rec["record_id"]
         if rec["theory"] == "parallel_workflow_cover":
             assert 24 <= len(rec["spec"]["entities"]) <= 32
 
 
-def test_capped_frontier_pair_keeps_smallest_when_all_draws_exceed_the_cap() -> None:
-    sizes = iter([50, 45, 48] + [60] * 100)
-    drawn: list[int] = []
-
-    def _synthesize(seed: int) -> tuple[dict[str, Any], dict[str, Any]]:
-        drawn.append(seed)
-        size = next(sizes)
-        return {"size": size}, {"size": -size}
-
-    pair = bcd._capped_frontier_pair(_synthesize, lambda sat_spec: sat_spec["size"], 40, 7)
-    assert pair == ({"size": 45}, {"size": -45})
-    assert len(drawn) == len(set(drawn)) == bcd._FRONTIER_CAP_DRAWS
-    assert drawn[0] == 7
-
-
-def test_capped_frontier_pair_stops_at_the_first_draw_within_the_cap() -> None:
-    sizes = iter([50, 40, 30])
-    pair = bcd._capped_frontier_pair(
-        lambda _seed: ({"size": next(sizes)}, {}), lambda sat_spec: sat_spec["size"], 40, 7
-    )
-    assert pair == ({"size": 40}, {})
-
-
-@pytest.mark.parametrize("slack", range(4))
-@pytest.mark.parametrize("deficit", range(1, 4))
-def test_frontier_parallel_workflow_cover_prefers_random_dags(
-    slack: int, deficit: int, capture_request: Callable[..., dict[str, Any]]
+@pytest.mark.parametrize("profile", ["eval_matched", "default", "frontier"])
+def test_parallel_workflow_cover_draws_width_and_task_count_independently(
+    profile: str, capture_request: Callable[..., dict[str, Any]]
 ) -> None:
-    request = capture_request("parallel_workflow_cover", "frontier", 0, slack, deficit)
-    assert request.get("varied_ends", False) is (slack <= 2 and deficit <= 2)
+    for slack in range(5):
+        for deficit in range(1, 5):
+            tasks: dict[int, set[int]] = {}
+            for seed in range(400):
+                request = capture_request(
+                    "parallel_workflow_cover", profile, seed, slack, deficit
+                )
+                assert request["randomize_trap_shape"] is True
+                tasks.setdefault(request["target_antichain_size"], set()).add(request["n"])
+            assert len(tasks) >= 2
+            assert min(tasks) >= deficit + 2
+            assert len({(min(ns), max(ns)) for ns in tasks.values()}) == 1
 
 
-def test_frontier_parallel_workflow_cover_falls_back_to_narrow_traps(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    real, calls = bcd.synthesize_parallel_workflow_cover_pair, []
-
-    def _no_random_dag(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        calls.append(kwargs)
-        if kwargs.get("varied_ends"):
-            raise RuntimeError("retries exhausted")
-        return real(**kwargs)
-
-    monkeypatch.setattr(bcd, "synthesize_parallel_workflow_cover_pair", _no_random_dag)
-    for seed in range(12):
-        calls.clear()
-        sat_spec, unsat_spec = bcd._synthesize_scalar_theory_pair(
-            "parallel_workflow_cover",
-            random.Random(seed),
-            2,
-            1 + seed % 2,
-            check_nontriviality=True,
-            size_profile="frontier",
-        )
-        assert [bool(c.get("varied_ends")) for c in calls[:2]] == [True, False]
-        assert 24 <= len(sat_spec["entities"]) <= 32
-        # Wider traps make DedupIndex's exact isomorphism check exponential.
-        assert sat_spec["Antichain_size"] <= 8
-        _assert_sat_unsat_twins(sat_spec, unsat_spec)
-        _assert_gate4_clean(sat_spec, unsat_spec)
+def test_staggered_optima_chain_sat_bounds_to_unsat_bounds() -> None:
+    assert bcd._staggered_optima(2, 10, 2, 2) == [4, 8]
+    assert bcd._staggered_optima(2, 9, 0, 2) == [4, 6, 8, 5, 7, 9]
+    # The range grows when not even one step fits.
+    assert bcd._staggered_optima(4, 6, 3, 4) == [8]
+    for slack in range(4):
+        for deficit in range(1, 5):
+            optima = bcd._staggered_optima(2, 20, slack, deficit)
+            assert min(optima) - deficit == 2 and max(optima) + slack == 20
 
 
-@pytest.mark.parametrize(("slack", "pairs", "max_accuracy"), [(0, 150, 0.76), (1, 80, 0.86)])
+@pytest.mark.parametrize(("slack", "pairs", "max_accuracy"), [(0, 50, 0.72), (1, 50, 0.76)])
 def test_frontier_source_and_sink_counts_do_not_reveal_the_verdict(
     slack: int, pairs: int, max_accuracy: float
 ) -> None:
     # Best threshold on workers - max(sources, sinks). Plain random DAGs reach about 0.85 at
-    # slack 0 and 0.96 at slack 1; the default profile reaches about 0.68 and 0.79.
+    # slack 0 and 0.96 at slack 1. The budget alone already gives about 0.58 and 0.63.
     rng = random.Random(11)
     margins: list[tuple[int, bool]] = []
     for i in range(pairs):

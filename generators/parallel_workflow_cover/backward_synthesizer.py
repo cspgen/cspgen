@@ -29,6 +29,7 @@ import networkx as nx
 
 from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_json_aware
 from cspgen._paths import output_root
+from generators.parallel_workflow_cover.randomized_trap import randomize_trap
 from theories.parallel_workflow_cover.prefilter import prefilter
 from theories.parallel_workflow_cover.solver import ParallelWorkflowCoverTheory
 from theories.parallel_workflow_cover.spec_models import (
@@ -39,6 +40,7 @@ from verifiers.gates import run_gates
 _THEORY = ParallelWorkflowCoverTheory()
 _MAX_COLLISION_RETRIES = 10_000
 _TRAP_DEPTH_NODES = {0: 2, 1: 6, 2: 14}
+_RANDOMIZED_TRAP_RETRIES = 20
 
 
 def _validate_seed(seed: int | None) -> None:
@@ -188,6 +190,47 @@ def _build_multi_chain_trap_dag(
     relabeled = nx.relabel_nodes(reduced, mapping)
     deps = sorted([u, v] for u, v in relabeled.edges())
     return entities, deps
+
+
+def _random_trap_depths(n: int, target_alpha: int, min_gap: int, rng: random.Random) -> list[int]:
+    """Pick one of the ways to split min_gap over floor(target_alpha / 2) chain pairs."""
+    pair_count = target_alpha // 2
+    choices = []
+    for deep in range(min_gap // 2 + 1):
+        shallow = min_gap - 2 * deep
+        depths = [2] * deep + [1] * shallow + [0] * (pair_count - deep - shallow)
+        nodes = sum(_TRAP_DEPTH_NODES[d] for d in depths) + target_alpha % 2
+        if len(depths) == pair_count and nodes <= n:
+            choices.append(depths)
+    if not choices:
+        raise ValueError(
+            f"no trap with target_antichain_size={target_alpha} and min_gap={min_gap} "
+            f"fits in n={n} tasks"
+        )
+    return rng.choice(choices)
+
+
+def _build_randomized_trap_dag(
+    n: int, target_alpha: int, min_gap: int, max_ends: int, rng: random.Random
+) -> tuple[list[str], list[list[str]]]:
+    """Build a greedy-trap DAG on n tasks of width target_alpha with a random shape."""
+    G = nx.DiGraph()
+    for idx, depth in enumerate(_random_trap_depths(n, target_alpha, min_gap, rng)):
+        nodes, edges = _build_nested_pair_edges(depth, f"g{idx}")
+        G.add_nodes_from(nodes)
+        G.add_edges_from(edges)
+    if target_alpha % 2 == 1:
+        G.add_node("single_0")
+    for idx in range(n - G.number_of_nodes()):
+        others = list(G.nodes())
+        if rng.random() < 0.5:
+            G.add_edges_from((f"pad_{idx}", v) for v in others)
+        else:
+            G.add_edges_from((v, f"pad_{idx}") for v in others)
+    entities = [f"task_{i}" for i in range(n)]
+    names = rng.sample(entities, n)
+    dependencies = randomize_trap(G, target_alpha, min_gap, max_ends, rng)
+    return entities, sorted([names[u], names[v]] for u, v in dependencies)
 
 
 def _sample_dag(entities: list[str], p: float, rng: random.Random) -> list[list[str]]:
@@ -356,8 +399,13 @@ def _synthesize_core_targeted_nontrivial(
     slack: int,
     deficit: int,
     check_nontriviality: bool,
+    *,
+    randomized_n: int | None = None,
 ) -> tuple[dict, dict, object]:
-    """Construct a planted multi-chain greedy-trap DAG for slack > 0 or Gate 4."""
+    """Construct a planted multi-chain greedy-trap DAG for slack > 0 or Gate 4.
+
+    With randomized_n, build a randomly shaped trap on that many tasks instead.
+    """
     k = target_antichain_size
     if not isinstance(k, int) or isinstance(k, bool):
         raise TypeError(f"target_antichain_size must be int, got {type(k).__name__}")
@@ -379,24 +427,33 @@ def _synthesize_core_targeted_nontrivial(
 
     min_gap = slack + 1 if (slack > 0 or check_nontriviality) else 0
     rng = random.Random(seed)
-    entities, deps = _build_multi_chain_trap_dag(
-        target_alpha=k,
-        min_gap=min_gap,
-        add_bottleneck=(k >= 3),
-        extra_pad=0,
-        rng=rng,
-    )
-    sat_spec = {
-        "theory": "parallel_workflow_cover",
-        "entities": entities,
-        "dependencies": deps,
-        "workers": k + slack,
-    }
-    outcome = _certify_and_gate_candidate(
-        sat_spec,
-        deficit=deficit,
-        check_nontriviality=check_nontriviality,
-    )
+    # A randomized trap can still miss a gate: ties in greedy peeling depend on task names.
+    for _ in range(1 if randomized_n is None else _RANDOMIZED_TRAP_RETRIES):
+        if randomized_n is None:
+            entities, deps = _build_multi_chain_trap_dag(
+                target_alpha=k,
+                min_gap=min_gap,
+                add_bottleneck=(k >= 3),
+                extra_pad=0,
+                rng=rng,
+            )
+        else:
+            entities, deps = _build_randomized_trap_dag(
+                randomized_n, k, slack + 1, k - deficit, rng
+            )
+        sat_spec = {
+            "theory": "parallel_workflow_cover",
+            "entities": entities,
+            "dependencies": deps,
+            "workers": k + slack,
+        }
+        outcome = _certify_and_gate_candidate(
+            sat_spec,
+            deficit=deficit,
+            check_nontriviality=check_nontriviality,
+        )
+        if outcome is not None:
+            break
     if outcome is None or outcome[0]["Antichain_size"] != k:
         raise RuntimeError(
             f"Planted multi-chain trap failed certification for target_antichain_size={k}, "
@@ -628,6 +685,7 @@ def synthesize_pair(
     check_nontriviality: bool = False,
     prefer_general_small: bool = False,
     varied_ends: bool = False,
+    randomize_trap_shape: bool = False,
 ) -> tuple[dict, dict]:
     """
     Return (certified SAT dict, certified UNSAT dict) for a parallel_workflow_cover puzzle.
@@ -637,9 +695,19 @@ def synthesize_pair(
 
     varied_ends=True samples random DAGs (never planted traps) and shares entry and exit
     tasks in most of them, so that source and sink counts do not reveal the verdict.
+
+    randomize_trap_shape=True honours both n and target_antichain_size: it builds a greedy
+    trap of exactly that size and width, then rewires it so that its edge, source, sink,
+    degree and level counts say little about the width.
     """
     _validate_slack_deficit_params(slack, deficit, check_nontriviality)
-    if target_antichain_size is not None:
+    if randomize_trap_shape:
+        if target_antichain_size is None:
+            raise ValueError("randomize_trap_shape=True requires target_antichain_size")
+        sat_dict, twin, result_unsat = _synthesize_core_targeted_nontrivial(
+            target_antichain_size, seed, slack, deficit, check_nontriviality, randomized_n=n
+        )
+    elif target_antichain_size is not None:
         if slack == 0 and deficit == 1 and not check_nontriviality:
             sat_dict, twin, result_unsat = _synthesize_core_targeted(
                 target_antichain_size, seed

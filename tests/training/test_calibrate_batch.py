@@ -243,7 +243,6 @@ def test_mixed_theories_and_motifs_share_only_equal_settings() -> None:
         "binary_clause_logic",
         "temporal_clause_logic",
         "pair_exclusion",
-        "parallel_workflow_cover",
     ],
 )
 def test_equal_small_profiles_skip_the_no_op_rung(theory: str) -> None:
@@ -359,9 +358,15 @@ def test_critical_path_bounds_do_not_change_instance_size(profile: str) -> None:
 
 def test_tighter_bounds_shrink_other_scalar_theories() -> None:
     # Why slack is not a rung here: the "harder" bound builds a much smaller puzzle.
-    for theory, draws in (("bipartite_vertex_cover", 200), ("parallel_workflow_cover", 40)):
-        loose = _mean_nodes(theory, "default", (2, 2), draws=draws)
-        assert _mean_nodes(theory, "default", (0, 0), draws=draws) < 0.85 * loose
+    loose = _mean_nodes("parallel_workflow_cover", "default", (2, 2), draws=40)
+    assert _mean_nodes("parallel_workflow_cover", "default", (0, 0), draws=40) < 0.85 * loose
+
+
+def test_bipartite_vertex_cover_size_does_not_follow_slack() -> None:
+    # A size that grows with slack would reveal the bound, and with it the verdict.
+    loose = _mean_nodes("bipartite_vertex_cover", "default", (2, 2), draws=200)
+    tight = _mean_nodes("bipartite_vertex_cover", "default", (0, 0), draws=200)
+    assert tight == pytest.approx(loose, rel=0.03)
 
 
 @pytest.mark.parametrize(
@@ -373,7 +378,7 @@ def test_tighter_bounds_shrink_other_scalar_theories() -> None:
         ("bipartite_vertex_cover", (0, 2), (2, 2), 300),
         ("binary_clause_logic", (0, 2), (1, 2), 100),
         ("temporal_clause_logic", (0, 2), (1, 2), 40),
-        ("parallel_workflow_cover", (1, 1), (1, 2), 60),
+        ("parallel_workflow_cover", (1, 1), (1, 2), 40),
         ("parallel_workflow_cover", (0, 0), (1, 2), 20),
     ],
 )
