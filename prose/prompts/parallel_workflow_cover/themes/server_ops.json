@@ -23,6 +23,22 @@
     "TrimThread",
     "CheckRunner",
     "StagePool",
-    "DeployLane"
+    "DeployLane",
+    "CronTicker",
+    "BackfillCrew",
+    "CacheLoader",
+    "DiffEngine",
+    "QueueReader",
+    "ArchiveVault",
+    "CodeGenerator",
+    "HashFarm",
+    "ReportWriter",
+    "SchemaParser",
+    "ImageResizer",
+    "MailDaemon",
+    "PolicyGuard",
+    "TokenMinter",
+    "ShadowCanary",
+    "LogTailer"
   ]
 }

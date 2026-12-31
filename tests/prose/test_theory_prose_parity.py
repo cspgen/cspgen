@@ -7,6 +7,7 @@ binary_clause_logic, and temporal_clause_logic.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -469,6 +470,31 @@ def test_all_core_suite_themes_pack_hygiene_and_render_clean(
     assert findings == [], (
         f"{theory_name} theme={theme_name} L{preset.distribution_level}: {findings}"
     )
+
+
+@pytest.mark.parametrize(
+    "theory_name,first_names_sha256",
+    [
+        (
+            "bipartite_vertex_cover",
+            "62ad32b1e8e8339a171c59a0bd0b880fdaf126475b264f6c6bacaf420a852bce",
+        ),
+        (
+            "parallel_workflow_cover",
+            "933645b7de3dbb4b1b916017945f4ed458151867eca7be75e837d89c06c9cb4f",
+        ),
+    ],
+)
+def test_extended_themes_keep_their_first_24_names(
+    theory_name: str, first_names_sha256: str
+) -> None:
+    """Names are assigned in order, so these names fix the prose of existing records."""
+    digest = hashlib.sha256()
+    themes_dir = Path(__file__).resolve().parents[2] / "prose" / "prompts" / theory_name / "themes"
+    for theme_name in ("lab_protocol", "logistics", "server_ops"):
+        theme_json = json.loads((themes_dir / f"{theme_name}.json").read_text(encoding="utf-8"))
+        digest.update(json.dumps(theme_json["entity_names"][:24]).encode())
+    assert digest.hexdigest() == first_names_sha256
 
 
 _RELATION_FIELD: dict[str, str] = {

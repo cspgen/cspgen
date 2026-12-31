@@ -23,6 +23,22 @@
     "BargeHaven",
     "FuelDepo",
     "CraneGantry",
-    "CoastPoint"
+    "CoastPoint",
+    "LighthouseRock",
+    "FerryRamp",
+    "SailLoft",
+    "IceVault",
+    "RopeWalk",
+    "BoatShed",
+    "NetStore",
+    "SeaWall",
+    "OilTerminal",
+    "RailSpur",
+    "FishMarket",
+    "SandBar",
+    "TugBerth",
+    "KelpCove",
+    "WatchHill",
+    "MarinaSteps"
   ]
 }
