@@ -31,6 +31,7 @@ import argparse
 import contextlib
 import copy
 import io
+import itertools
 import json
 import math
 import random
@@ -73,7 +74,10 @@ from verifiers.gates import run_gates
 
 TARGET_FIELDS = ("target_tau", "target_L_min", "target_N_paths")
 # Graphs compared per candidate under varied_degrees=True.
-_VARIED_COVER_DRAWS = 30
+_VARIED_COVER_DRAWS = 60
+# Target for the fewest objects whose conflict counts add up to all conflicts. Three is
+# within reach for tau = 3 to 5; larger tau needs one more.
+_VARIED_COVER_BUSIEST = 3
 
 
 def _in_range(value, target) -> bool:
@@ -315,9 +319,9 @@ def _pick_varied_cover(
     """Return the admissible sampled graph that is closest to random degree-count targets.
 
     A plain sample has more objects with several conflicts, and a smaller share of
-    conflicts on the busiest object, the larger tau is. The targets for these counts are
-    drawn without looking at tau, which weakens that link. Graphs that a max-degree greedy
-    cover solves are marked down.
+    conflicts on the busiest objects, the larger tau is. The targets for these counts do
+    not depend on tau, which weakens that link. Graphs that a max-degree greedy cover
+    solves are marked down.
     """
     n = len(non_escort)
     top_share_target = rng.uniform(0.4, 0.6)
@@ -329,11 +333,14 @@ def _pick_varied_cover(
         edges = _sample_varied_cover(non_escort, target_tau, slack, rng)
         if edges is None:
             return None
-        degrees = Counter(v for edge in edges for v in edge)
+        degrees = sorted(Counter(v for edge in edges for v in edge).values(), reverse=True)
+        # Fewest objects whose conflict counts add up to all conflicts: a bound on tau.
+        busiest = next(k for k in itertools.count(1) if sum(degrees[:k]) >= len(edges))
         score = (
-            50 * abs(max(degrees.values()) / len(edges) - top_share_target)
-            + abs(sum(d >= 2 for d in degrees.values()) - hubs2_target)
-            + abs(sum(d >= 3 for d in degrees.values()) - hubs3_target)
+            50 * abs(degrees[0] / len(edges) - top_share_target)
+            + 8 * abs(busiest - _VARIED_COVER_BUSIEST)
+            + abs(sum(d >= 2 for d in degrees) - hubs2_target)
+            + abs(sum(d >= 3 for d in degrees) - hubs3_target)
         )
         if score >= best_score:
             continue
