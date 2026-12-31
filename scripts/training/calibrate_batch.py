@@ -219,9 +219,9 @@ def _config_argv(config: Mapping[str, Any]) -> list[str]:
 def _size_rung_differs(name: str, profile: str, settings: Mapping[str, Any]) -> bool:
     """Return True iff `profile` builds larger instances here than the rung below it."""
     if profile == FRONTIER_SIZE_PROFILE:
-        # Search cost caps pair_exclusion, which leaves no room to grow at these bounds.
+        # At these bounds slack and deficit alone set the pair_exclusion size.
         deficit, slack = settings["deficit_range"][0], settings["slack_range"][0]
-        return name != "pair_exclusion" or not (deficit >= 3 or (deficit == 2 and slack >= 2))
+        return name != "pair_exclusion" or max(3, 2 * deficit) + slack <= 6
     if name in ("pair_exclusion", "binary_clause_logic", "temporal_clause_logic"):
         return False
     return True

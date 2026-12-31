@@ -424,12 +424,12 @@ def test_pair_exclusion_frontier_rung_matches_the_builder(monkeypatch: pytest.Mo
         for deficit in range(1, 5):
             grows = mean_objects("frontier", slack, deficit) > mean_objects(
                 "default", slack, deficit
-            ) + 0.5
+            ) + 0.25
             settings = {"slack_range": (slack, slack), "deficit_range": (deficit, deficit)}
             assert cal._size_rung_differs("pair_exclusion", "frontier", settings) == grows
 
     # With nothing left to change, the ladder must say so instead of naming a profile.
-    capped = {"slack_range": (2, 2), "deficit_range": (2, 2)}
+    capped = {"slack_range": (3, 3), "deficit_range": (2, 2)}
     record = _only(_report(_trials("pair_exclusion", 20, 20)), capped)
     assert (record["action"], record["changes"]) == ("exhausted", [])
 

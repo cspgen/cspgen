@@ -31,10 +31,13 @@ import argparse
 import contextlib
 import copy
 import io
+import itertools
 import json
+import math
 import random
 import sys
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Callable, Sequence
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -70,6 +73,11 @@ from theories.pair_exclusion.spec_models import (
 from verifiers.gates import run_gates
 
 TARGET_FIELDS = ("target_tau", "target_L_min", "target_N_paths")
+# Graphs compared per candidate under varied_degrees=True.
+_VARIED_COVER_DRAWS = 60
+# Target for the fewest objects whose conflict counts add up to all conflicts. Three is
+# within reach for tau = 3 to 5; larger tau needs one more.
+_VARIED_COVER_BUSIEST = 3
 
 
 def _in_range(value, target) -> bool:
@@ -221,6 +229,126 @@ def _sample_predation_split_cover(
             if rng.random() < p_extra:
                 _add(v, u)
     return edges
+
+
+def _sample_varied_cover(
+    non_escort: list[str], target_tau: int, slack: int, rng: random.Random
+) -> list[list[str]] | None:
+    """Sample one connected bipartite graph with tau(G) = target_tau and uneven degrees.
+
+    Unlike _sample_predation_split_cover, the cover may sit on either side in any split,
+    one cover object may hold most conflicts, and satellites may have several. Every edge
+    has an end in the cover L1 u R1, and each cover object keeps a private satellite, so
+    tau is exact. Both sides hold at least target_tau + slack objects, as Gate 4 needs.
+    """
+    n = len(non_escort)
+    capacity = target_tau + slack
+    if target_tau < 2 or n < 2 * capacity + 1:
+        return None
+    n_left = rng.randint(capacity, n - capacity)
+    if rng.random() < 0.5:
+        n_left = rng.choice((capacity, n - capacity))
+    # A side without cover objects leaves no neighbours for the other side's satellites.
+    splits = list(range(1, target_tau))
+    if n_left == target_tau:
+        splits.append(target_tau)
+    if n - n_left == target_tau:
+        splits.append(0)
+    a = rng.choice(splits)
+    b = target_tau - a
+    verts = list(non_escort)
+    rng.shuffle(verts)
+    left, right = verts[:n_left], verts[n_left:]
+    L1, L2, R1, R2 = left[:a], left[a:], right[:b], right[b:]
+    skew = rng.uniform(0.0, 6.0)
+    p_top, p_other, p_bridge = rng.random(), rng.uniform(0.0, 0.6), rng.random()
+
+    edges: dict[tuple[str, str], None] = {}  # (left, right) keys in insertion order
+    for cover, satellites, cover_is_left in ((L1, R2, True), (R1, L2, False)):
+        if not cover:
+            continue
+        weights = [rng.random() ** skew + 1e-9 for _ in cover]
+        top = cover[weights.index(max(weights))]
+        for i, sat in enumerate(satellites):
+            owner = cover[i] if i < len(cover) else rng.choices(cover, weights)[0]
+            for hub in cover:
+                if hub == owner or rng.random() < (p_top if hub == top else p_other):
+                    edges[(hub, sat) if cover_is_left else (sat, hub)] = None
+    for u in L1:
+        for v in R1:
+            if rng.random() < p_bridge:
+                edges[(u, v)] = None
+
+    # Join the components with edges that also have an end in the cover.
+    cover_set = set(L1 + R1)
+    graph = nx.Graph(list(edges))
+    first, *others = [[v for v in verts if v in comp] for comp in nx.connected_components(graph)]
+    left_set = set(left)
+    for comp in others:
+        u, v = rng.choice([
+            (u, v) for u in first for v in comp
+            if (u in left_set) != (v in left_set) and (u in cover_set or v in cover_set)
+        ])
+        edges[(u, v) if u in left_set else (v, u)] = None
+        first += comp
+
+    # Neither the order nor the first name of a conflict may point to the cover.
+    result = [[u, v] if rng.random() < 0.5 else [v, u] for u, v in edges]
+    rng.shuffle(result)
+    return result
+
+
+def _greedy_cover_size(edges: list[list[str]]) -> int:
+    """Size of the cover found by repeatedly taking an object with the most open conflicts."""
+    size = 0
+    while edges:
+        degrees = Counter(v for edge in edges for v in edge)
+        top = min(degrees, key=lambda v: (-degrees[v], v))
+        edges = [edge for edge in edges if top not in edge]
+        size += 1
+    return size
+
+
+def _pick_varied_cover(
+    non_escort: list[str],
+    target_tau: int,
+    slack: int,
+    rng: random.Random,
+    is_admissible: Callable[[list[list[str]]], bool],
+) -> list[list[str]] | None:
+    """Return the admissible sampled graph that is closest to random degree-count targets.
+
+    A plain sample has more objects with several conflicts, and a smaller share of
+    conflicts on the busiest objects, the larger tau is. The targets for these counts do
+    not depend on tau, which weakens that link. Graphs that a max-degree greedy cover
+    solves are marked down.
+    """
+    n = len(non_escort)
+    top_share_target = rng.uniform(0.4, 0.6)
+    hubs2_target = rng.randint(3, max(3, n - 2))
+    hubs3_target = rng.randint(2, max(2, (n + 1) // 2))
+    best: list[list[str]] | None = None
+    best_score = math.inf
+    for _ in range(_VARIED_COVER_DRAWS):
+        edges = _sample_varied_cover(non_escort, target_tau, slack, rng)
+        if edges is None:
+            return None
+        degrees = sorted(Counter(v for edge in edges for v in edge).values(), reverse=True)
+        # Fewest objects whose conflict counts add up to all conflicts: a bound on tau.
+        busiest = next(k for k in itertools.count(1) if sum(degrees[:k]) >= len(edges))
+        score = (
+            50 * abs(degrees[0] / len(edges) - top_share_target)
+            + 8 * abs(busiest - _VARIED_COVER_BUSIEST)
+            + abs(sum(d >= 2 for d in degrees) - hubs2_target)
+            + abs(sum(d >= 3 for d in degrees) - hubs3_target)
+        )
+        if score >= best_score:
+            continue
+        if _greedy_cover_size(edges) == target_tau:
+            score += 8
+        if score < best_score and is_admissible(edges):
+            best, best_score = edges, score
+    return best
 
 
 def _count_backtracking_steps(raw_path: list[dict] | None) -> int:
@@ -425,6 +553,7 @@ def synthesize_pair(
     deficit: int = 1,
     check_nontriviality: bool = False,
     quiet: bool = False,
+    varied_degrees: bool = False,
 ) -> tuple[dict, dict]:
     """Synthesize a certified SAT+UNSAT pair. Raises RuntimeError if infeasible."""
     sat_dict = synthesize(
@@ -448,6 +577,7 @@ def synthesize_pair(
         deficit=deficit,
         check_nontriviality=check_nontriviality,
         quiet=quiet,
+        varied_degrees=varied_degrees,
     )
     if sat_dict is None:
         raise RuntimeError("no certifiable pair_exclusion spec found within budget")
@@ -751,7 +881,8 @@ def _synthesize_parallel_seeds(target_tau, n_objects, target_L_min, target_N_pat
                                 budget, seed, tighten, prune, max_degree, edge_range,
                                 from_vector, vector_sample, npaths_cap, workers,
                                 *, slack: int = 0, deficit: int = 1,
-                                check_nontriviality: bool = False):
+                                check_nontriviality: bool = False,
+                                varied_degrees: bool = False):
     """Level 1 multiprocessing pool: race N workers over disjoint seed chunks."""
     import multiprocessing as _mp
 
@@ -766,6 +897,7 @@ def _synthesize_parallel_seeds(target_tau, n_objects, target_L_min, target_N_pat
         from_vector=from_vector, vector_sample=vector_sample,
         npaths_cap=npaths_cap, workers=None,
         slack=slack, deficit=deficit, check_nontriviality=check_nontriviality,
+        varied_degrees=varied_degrees,
     )
     ctx = _mp.get_context('spawn')
     pool = ctx.Pool(processes=workers, initializer=_init_worker)
@@ -1006,8 +1138,9 @@ def _synthesize_planted_loop(budget, non_escort, escort, target_tau, rng,
                               target_N_paths, tighten, prune, theory,
                               npaths_cap, tighten_workers,
                               *, slack: int = 0, deficit: int = 1,
-                              check_nontriviality: bool = False):
-    """Stochastic budget loop: planted K_{tau,k} or split-cover sampling with structural clamps.
+                              check_nontriviality: bool = False,
+                              varied_degrees: bool = False):
+    """Stochastic budget loop: planted K_{tau,k}, split-cover or varied-cover sampling.
 
     Iterates up to budget times, generating seeded graphs and testing candidates.
     Returns the first certified spec dict that passes all gates, or None upon
@@ -1015,8 +1148,23 @@ def _synthesize_planted_loop(budget, non_escort, escort, target_tau, rng,
     """
     use_split_cover = slack > 0 or check_nontriviality
     seen_hashes: set = set()
+
+    def _is_admissible(edges: list[list[str]]) -> bool:
+        return _passes_planted_prefilter(
+            _build_candidate(
+                non_escort, escort, edges, target_tau, target_tau, target_L_min,
+                target_N_paths, slack=slack,
+            ),
+            non_escort, edges, target_tau, target_tau, target_L_min,
+            slack, deficit, check_nontriviality, theory,
+        )
+
     for _ in range(budget):
-        if use_split_cover:
+        if varied_degrees:
+            edges = _pick_varied_cover(non_escort, target_tau, slack, rng, _is_admissible)
+            if edges is None:
+                continue
+        elif use_split_cover:
             edges = _sample_predation_split_cover(non_escort, target_tau, slack, rng)
             if edges is None:
                 return None
@@ -1081,6 +1229,7 @@ def _validate_synthesize_args(
     slack: int = 0,
     deficit: int = 1,
     check_nontriviality: bool = False,
+    varied_degrees: bool = False,
 ) -> None:
     """Validate scalar and flag boundaries for synthesize() with bool exclusion (R7)."""
     if not isinstance(allow_catalog_fallback, bool):
@@ -1091,6 +1240,10 @@ def _validate_synthesize_args(
         raise ValueError(
             f"check_nontriviality must be a bool, got {check_nontriviality!r}"
         )
+    if not isinstance(varied_degrees, bool):
+        raise ValueError(f"varied_degrees must be a bool, got {varied_degrees!r}")
+    if varied_degrees and (from_vector is not None or vector_sample):
+        raise ValueError("varied_degrees cannot be combined with from_vector or vector_sample")
     if isinstance(slack, bool) or not isinstance(slack, int) or slack < 0:
         raise ValueError(f"slack must be a non-negative integer, got {slack!r}")
     if isinstance(deficit, bool) or not isinstance(deficit, int) or deficit < 1:
@@ -1147,7 +1300,8 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
                slack: int = 0,
                deficit: int = 1,
                check_nontriviality: bool = False,
-               quiet: bool = False):
+               quiet: bool = False,
+               varied_degrees: bool = False):
     """Synthesize and certify a pair_exclusion puzzle matching target criteria.
 
     Routes through the tiered dispatch hierarchy (parallel seeds -> canonical
@@ -1225,6 +1379,11 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
     check_nontriviality : bool, default False
         Enforce Gate 4 non-triviality bounds (`tau + slack < U_triv` and
         `tau - deficit >= L_triv`) during synthesis.
+    varied_degrees : bool, default False
+        Sample graphs whose size, degree counts and edge orientation say little about
+        tau(G), so that they do not reveal the verdict of a SAT/UNSAT twin. Requires
+        target_tau >= 2 and n_objects >= 2 * (target_tau + slack) + 2. Skips the catalog
+        and cannot be combined with from_vector or vector_sample.
 
     Returns
     -------
@@ -1253,6 +1412,7 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
         slack=slack,
         deficit=deficit,
         check_nontriviality=check_nontriviality,
+        varied_degrees=varied_degrees,
     )
 
     rng = random.Random(seed)
@@ -1264,6 +1424,8 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
     if _is_nontrivial_slack_infeasible(
         target_tau, len(non_escort), slack, deficit, check_nontriviality
     ):
+        return None
+    if varied_degrees and (target_tau < 2 or n_objects < 2 * (target_tau + slack) + 2):
         return None
 
     # -- Route workers to Level 1 (seed racing) or Level 2 (parallel tighten) --
@@ -1282,6 +1444,7 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
             tighten, prune, max_degree, edge_range, from_vector, vector_sample,
             npaths_cap, workers,
             slack=slack, deficit=deficit, check_nontriviality=check_nontriviality,
+            varied_degrees=varied_degrees,
         )
 
     # -- Single-shot: build canonical graph from 8-vector ---------------------
@@ -1293,8 +1456,10 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
         )
 
     # -- Catalog path (automatic when catalog exists) -------------------------
-    # Skip when vector_sample=True or non-default slack/deficit/nontriviality is requested.
-    if not vector_sample and slack == 0 and deficit == 1 and not check_nontriviality:
+    # Skip when vector_sample=True, varied_degrees=True or non-default
+    # slack/deficit/nontriviality is requested.
+    if (not vector_sample and slack == 0 and deficit == 1 and not check_nontriviality
+            and not varied_degrees):
         cat_result = _synthesize_from_catalog(
             n_objects, target_tau, target_L_min, target_N_paths, seed,
             tighten, prune, theory, tighten_workers,
@@ -1318,6 +1483,7 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
         dedup, target_L_min, target_N_paths, tighten, prune, theory,
         npaths_cap, tighten_workers,
         slack=slack, deficit=deficit, check_nontriviality=check_nontriviality,
+        varied_degrees=varied_degrees,
     )
 
 
