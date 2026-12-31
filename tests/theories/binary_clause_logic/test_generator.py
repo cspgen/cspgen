@@ -247,8 +247,8 @@ def test_generator_cli_target_true_count_roundtrip():
     ("kwargs", "match"),
     [
         ({"n": 7}, "requires balanced_twin=True"),
-        ({"n": 5, "balanced_twin": True}, "requires n >= 6"),
-        ({"balanced_twin": True}, "requires n >= 6"),
+        ({"n": 6, "balanced_twin": True}, "requires n >= 7"),
+        ({"balanced_twin": True}, "requires n >= 7"),
     ],
 )
 def test_mirrored_twins_rejects_unsupported_arguments(kwargs, match):
@@ -277,7 +277,7 @@ def _graph_without_assertion(spec: dict) -> nx.Graph:
     return graph
 
 
-@pytest.mark.parametrize("n", [6, 7, 8, 14])
+@pytest.mark.parametrize("n", [7, 8, 9, 14])
 def test_mirrored_twins_differ_only_in_two_antecedent_signs(n):
     theory = BinaryClauseLogicTheory()
     for seed in range(8):
@@ -297,10 +297,9 @@ def test_mirrored_twins_differ_only_in_two_antecedent_signs(n):
             for spec in (sat, unsat)
         ]
         assert literals[0] == literals[1]
-        if n > 6:
-            # Every count of triangles, diamonds or longer patterns is therefore equal.
-            assert nx.is_isomorphic(
-                _graph_without_assertion(sat),
-                _graph_without_assertion(unsat),
-                edge_match=lambda a, b: a["kind"] == b["kind"],
-            )
+        # Every count of triangles, diamonds or longer patterns is therefore equal.
+        assert nx.is_isomorphic(
+            _graph_without_assertion(sat),
+            _graph_without_assertion(unsat),
+            edge_match=lambda a, b: a["kind"] == b["kind"],
+        )

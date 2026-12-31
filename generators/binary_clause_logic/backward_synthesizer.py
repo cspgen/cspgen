@@ -305,17 +305,15 @@ def _make_mirrored_twins(
     Swapping a_iT with b_iF and uT with uF turns one twin into the other, except that the
     assertion sits at the end of the other chain. So the twins have the same number of every
     clause pattern that does not reach from the assertion to u, and only following a chain
-    to its end tells which of uT and uF holds. With 6 propositions the second chain is one
-    clause shorter than the first.
+    to its end tells which of uT and uF holds. That needs chains of equal length, so n >= 7.
     """
     n = len(propositions)
     longest = max(2, (n - 3) // 2)
     length = rng.randint(max(2, longest - 2), longest)
-    second = min(length, n - 3 - length)
     order = rng.sample(propositions, n)
     pivot, first_chain = order[0], order[1 : 1 + length]
-    second_chain = order[1 + length : 1 + length + second]
-    others = order[1 + length + second :]
+    second_chain = order[1 + length : 1 + 2 * length]
+    others = order[1 + 2 * length :]
 
     def _clause(ante: tuple[str, bool], cons: tuple[str, bool]) -> dict:
         """Return ante -> cons, for (variable, holds in the forced assignment) literals."""
@@ -345,7 +343,7 @@ def _make_mirrored_twins(
             depths[target] = depths[parent] + 1
             shared.append(_clause((parent, True), (target, True)))
         else:
-            hop = rng.randrange(second) if idx else 0
+            hop = rng.randrange(length) if idx else 0
             depths[target] = length - hop
             shared.append(_clause((first_chain[hop], True), (target, True)))
             shared.append(_clause((second_chain[hop], False), (target, True)))
@@ -437,8 +435,8 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     _validate_synth_params(n, budget, target_true_count)
     if mirrored_twins and not balanced_twin:
         raise ValueError("mirrored_twins requires balanced_twin=True")
-    if mirrored_twins and (n is None or n < 6):
-        raise ValueError(f"mirrored_twins requires n >= 6, got {n!r}")
+    if mirrored_twins and (n is None or n < 7):
+        raise ValueError(f"mirrored_twins requires n >= 7, got {n!r}")
 
     rng = random.Random(seed)
 
@@ -566,7 +564,7 @@ def synthesize_pair(
     and clause-type counts by replacing a binary clause with a contradicting clause
     of the same type over already-forced variables.
 
-    mirrored_twins=True (requires balanced_twin=True and n >= 6) builds both twins as mirror
+    mirrored_twins=True (requires balanced_twin=True and n >= 7) builds both twins as mirror
     images that differ only in where the assertion sits; see _make_mirrored_twins.
 
     Raises RuntimeError if budget is exhausted.

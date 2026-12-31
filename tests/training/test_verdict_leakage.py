@@ -19,15 +19,18 @@ import scripts.training.build_curriculum_dataset as bcd
 from generators.pair_exclusion.backward_synthesizer import synthesize_pair
 from tests.training.verdict_leakage import (
     COUNTS,
-    ESTIMATE_LIMITS,
     LIMITS,
+    OWN_LIMITS,
     SIZE_PROFILES,
     Rule,
+    _chains_of_length,
     _diamonds,
     _implication_triangles,
     _implications,
     _loops_of_length,
     _neighbours,
+    _shortest_start_to_end,
+    _slots_beside_a_chain_end,
     fit_rules,
     fixed_hash_pool,
     limit_for,
@@ -69,7 +72,7 @@ def test_no_simple_count_reveals_the_verdict(
 
 def test_every_theory_has_rules_and_a_limit() -> None:
     assert set(COUNTS) == set(LIMITS) == set(bcd.ALL_SINGLE_THEORIES)
-    for limits in (*LIMITS.values(), *ESTIMATE_LIMITS.values()):
+    for limits in (*LIMITS.values(), *OWN_LIMITS.values()):
         assert set(limits) == set(SIZE_PROFILES)
 
 
@@ -183,3 +186,32 @@ def test_loops_diamonds_and_triangles_are_counted_once() -> None:
     path = [implies("a", "b"), b_implies_c]
     assert _implication_triangles(_implications(path)) == 0
     assert _implication_triangles(_implications([*path, implies("a", "c")])) == 1
+
+
+def test_chains_and_start_to_end_distances() -> None:
+    # Two starts, a and x, and two ends, e and z; the nearest ones are two edges apart.
+    edges = [("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("x", "c"), ("c", "z")]
+    assert [_chains_of_length(edges, length) for length in (1, 3, 4, 5)] == [6, 4, 1, 0]
+    assert _shortest_start_to_end(edges) == 2
+    cycle = [("a", "b"), ("b", "a")]
+    assert _chains_of_length(cycle, 5) == 2
+    assert _shortest_start_to_end(cycle) == -1
+    assert _shortest_start_to_end([*cycle, ("s", "a"), ("p", "q")]) == 1
+
+
+def test_slots_beside_a_chain_end_read_implications_as_clauses() -> None:
+    def lit(name: str) -> dict[str, Any]:
+        return {"var": name.lstrip("-"), "negated": name.startswith("-")}
+
+    def clause(a: str, b: str) -> dict[str, Any]:
+        return {"type": "disjunction", "literals": [lit(a), lit(b)]}
+
+    # p and q each appear with both signs, r and s with one, around the slot u.
+    clauses = [
+        clause("u", "p"), clause("u", "q"), clause("-u", "r"), clause("-u", "s"),
+        clause("-p", "t"), clause("-q", "t"),
+    ]
+    assert _slots_beside_a_chain_end(_implications(clauses)) == 1
+    clauses[0] = {"type": "implication", "ante": lit("-u"), "cons": lit("p")}
+    assert _slots_beside_a_chain_end(_implications(clauses)) == 1
+    assert _slots_beside_a_chain_end(_implications([*clauses, clause("-r", "t")])) == 0

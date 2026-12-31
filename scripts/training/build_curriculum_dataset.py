@@ -174,7 +174,7 @@ _PWC_SIZES: dict[str, tuple[int, int, int, int]] = {
     "frontier": (22, 3, 6, 12),
 }
 # Task, step, proposition counts of the theories whose size ignores slack and deficit.
-# Below 12 steps hardly any step_precedence graph has a cyclic twin with the same small
+# Below 14 steps too few step_precedence graphs have a cyclic twin with the same small
 # patterns. Frontier temporal_clause_logic, with horizon 4, stays under the synthesizer's
 # 60-effective-clause cap: 8 * (4 + 1) = 40.
 _FIXED_SIZES: dict[str, dict[str, tuple[int, int]]] = {
@@ -182,13 +182,13 @@ _FIXED_SIZES: dict[str, dict[str, tuple[int, int]]] = {
         "eval_matched": (5, 7), "default": (6, 9), "frontier": (12, 16)
     },
     "step_precedence": {
-        "eval_matched": (12, 13), "default": (13, 14), "frontier": (15, 16)
+        "eval_matched": (14, 14), "default": (14, 14), "frontier": (15, 16)
     },
     "binary_clause_logic": {
-        "eval_matched": (6, 8), "default": (6, 8), "frontier": (12, 16)
+        "eval_matched": (7, 8), "default": (7, 8), "frontier": (12, 16)
     },
     "temporal_clause_logic": {
-        "eval_matched": (3, 4), "default": (3, 4), "frontier": (7, 8)
+        "eval_matched": (4, 4), "default": (4, 4), "frontier": (7, 8)
     },
 }
 PROMPT_STYLE_SYSTEM_PROMPTS: dict[str, str] = {

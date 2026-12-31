@@ -496,8 +496,8 @@ def test_paired_decoys_differ_only_in_two_antecedent_polarities(n: int, horizon:
             "and no paired_decoys",
         ),
         ({"n": 4, "horizon": 1, "balanced_twin": True}, "horizon >= 2"),
-        ({"n": 2, "horizon": 3, "balanced_twin": True}, "requires n >= 3"),
-        ({"balanced_twin": True}, "requires n >= 3"),
+        ({"n": 3, "horizon": 3, "balanced_twin": True}, "requires n >= 4"),
+        ({"balanced_twin": True}, "requires n >= 4"),
     ],
 )
 def test_mirrored_twins_rejects_unsupported_arguments(kwargs: dict[str, Any], match: str) -> None:
@@ -528,7 +528,7 @@ def _stepped_graph_without_assertion(spec: dict[str, Any]) -> nx.Graph:
     return graph
 
 
-@pytest.mark.parametrize(("n", "horizon"), [(3, 2), (3, 3), (4, 2), (4, 3), (8, 4)])
+@pytest.mark.parametrize(("n", "horizon"), [(4, 2), (4, 3), (5, 3), (8, 4)])
 def test_mirrored_twins_differ_only_in_two_antecedent_signs(n: int, horizon: int) -> None:
     for seed in range(5):
         sat, unsat = synthesize_pair(
@@ -545,10 +545,9 @@ def test_mirrored_twins_differ_only_in_two_antecedent_signs(n: int, horizon: int
             for spec in (sat, unsat)
         ]
         assert mentions[0] == mentions[1]
-        if n > 3:
-            # Every count of triangles, diamonds or longer patterns is therefore equal.
-            assert nx.is_isomorphic(
-                _stepped_graph_without_assertion(sat),
-                _stepped_graph_without_assertion(unsat),
-                edge_match=lambda a, b: a["kind"] == b["kind"],
-            )
+        # Every count of triangles, diamonds or longer patterns is therefore equal.
+        assert nx.is_isomorphic(
+            _stepped_graph_without_assertion(sat),
+            _stepped_graph_without_assertion(unsat),
+            edge_match=lambda a, b: a["kind"] == b["kind"],
+        )

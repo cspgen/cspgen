@@ -819,8 +819,8 @@ def _sample_mirrored_twins(
 
     Swapping the two chains turns one twin into the other, except that the assertion sits
     at the end of the other chain. So stepped clauses form every pattern that does not reach
-    from the assertion to u equally often in both twins. With 3 propositions the second
-    chain is one clause shorter than the first. Smaller puzzles may share a stepless clause.
+    from the assertion to u equally often in both twins. That needs chains of equal length,
+    so at least 4 propositions. Smaller puzzles may share a stepless clause.
     """
     propositions = [f"prop_{i}" for i in range(actual_n)]
     model = _sample_target_model(
@@ -845,12 +845,11 @@ def _sample_mirrored_twins(
         a, b = rng.sample(propositions, 2)
         first_chain.append((a, t))
         second_chain.append((b, t))
-    longest = max(1, (actual_n - 2) // 2)
-    first_extra = rng.randint(max(1, longest - 1), longest)
-    second_extra = min(first_extra, actual_n - 2 - first_extra)
+    longest = (actual_n - 2) // 2
+    extra = rng.randint(max(1, longest - 1), longest)
     initial = [(p, 0) for p in rng.sample(propositions, actual_n)]
-    first_chain += initial[: first_extra + 1]
-    second_chain += initial[first_extra + 1 : first_extra + second_extra + 2]
+    first_chain += initial[: extra + 1]
+    second_chain += initial[extra + 1 : 2 * extra + 2]
 
     clauses: list[dict[str, Any]] = [
         {"type": "assertion", "lit": _true_lit(*first_chain[-1], model)}
@@ -934,9 +933,9 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     if mirrored_twins:
         if not balanced_twin or paired_decoys:
             raise ValueError("mirrored_twins requires balanced_twin=True and no paired_decoys")
-        if n is None or n < 3 or horizon is None or horizon < 2:
+        if n is None or n < 4 or horizon is None or horizon < 2:
             raise ValueError(
-                f"mirrored_twins requires n >= 3 and horizon >= 2, got {n!r} and {horizon!r}"
+                f"mirrored_twins requires n >= 4 and horizon >= 2, got {n!r} and {horizon!r}"
             )
     rng = random.Random(seed)
 
@@ -1073,7 +1072,7 @@ def synthesize_pair(
     paired_decoys=True (requires balanced_twin=True) also makes both twins name the same
     (proposition, step) slots equally often; see _make_paired_decoy_twins.
 
-    mirrored_twins=True (requires balanced_twin=True, n >= 3 and horizon >= 2) builds both
+    mirrored_twins=True (requires balanced_twin=True, n >= 4 and horizon >= 2) builds both
     twins as mirror images that differ only in where the assertion sits; see
     _sample_mirrored_twins.
     """

@@ -39,6 +39,7 @@ from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cache
 from itertools import accumulate, product
 from math import comb, inf
 from typing import Any
@@ -57,6 +58,7 @@ from theories.pair_exclusion.solver import (
 Spec = dict[str, Any]
 Counts = dict[str, float]
 COVER_ESTIMATE = "k - estimated cover (hubs + half the other edges)"
+LOOPS_OF_6 = "loops of 6 steps"
 SIZE_PROFILES: tuple[str, ...] = tuple(sorted(bcd._VALID_SIZE_PROFILES))
 DEFAULT_SEED = 77
 
@@ -82,17 +84,22 @@ LIMITS: dict[str, dict[str, float]] = {
     "weighted_exclusion": {"eval_matched": 0.64, "default": 0.63, "frontier": 0.59},
     "critical_path_scheduling": {"eval_matched": 0.72, "default": 0.66, "frontier": 0.64},
     "parallel_workflow_cover": {"eval_matched": 0.89, "default": 0.86, "frontier": 0.78},
-    "step_precedence": {"eval_matched": 0.58, "default": 0.58, "frontier": 0.58},
-    "binary_clause_logic": {"eval_matched": 0.56, "default": 0.56, "frontier": 0.56},
+    "step_precedence": {"eval_matched": 0.62, "default": 0.62, "frontier": 0.58},
+    "binary_clause_logic": {"eval_matched": 0.58, "default": 0.58, "frontier": 0.56},
     "temporal_clause_logic": {"eval_matched": 0.55, "default": 0.55, "frontier": 0.55},
 }
 
-# Rules that estimate the optimum itself, with their own limits. They combine several
-# counts into a rough solution of the puzzle, so a high score is not a shortcut around
-# the reasoning. A limit still keeps them from silently getting better.
-ESTIMATE_LIMITS: dict[tuple[str, str], dict[str, float]] = {
+# Rules with their own limits, which keep them from silently getting better.
+OWN_LIMITS: dict[tuple[str, str], dict[str, float]] = {
+    # Combines several counts into a rough solution of the puzzle, so a high score is not a
+    # shortcut around the reasoning.
     ("bipartite_vertex_cover", COVER_ESTIMATE): {
         "eval_matched": 0.88, "default": 0.87, "frontier": 0.96
+    },
+    # A directed 6-cycle is itself such a loop, and too few graphs have an acyclic twin
+    # with another loop to match it. It averages 0.60 and varies by 0.05 on 60 pairs.
+    ("step_precedence", LOOPS_OF_6): {
+        "eval_matched": 0.73, "default": 0.73, "frontier": 0.70
     },
 }
 
@@ -100,11 +107,11 @@ ESTIMATE_LIMITS: dict[tuple[str, str], dict[str, float]] = {
 # independent: a pair scores 0, 0.5 or 1, so the standard error is at most
 # 0.5 / sqrt(pairs). For "high bound means SAT" a pair scores 0.5 or 1, so it is at most
 # 0.25 / sqrt(pairs): 0.018 at 200 pairs, 0.046 at 30. parallel_workflow_cover takes about
-# 0.2 s per pair and step_precedence 0.06-0.1 s; the others 0.02 s or less. Use --pairs
+# 0.2 s per pair and so does step_precedence; the others 0.02 s or less. Use --pairs
 # for a precise figure. The frontier parallel_workflow_cover sample is larger because the
 # leak it must detect, 0.87 for "workers - widest level", is closer to today's 0.70.
-# step_precedence needs few pairs because its twins share every count used here, so its
-# score has no spread; the old generators scored 0.67 (frontier) and 0.85.
+# step_precedence needs few pairs because its twins share nearly every count used here, so
+# its score varies little; the old generators scored 0.67-0.69 (frontier) and 0.85-0.97.
 _DEFAULT_PAIRS = 200
 _PAIRS: dict[tuple[str, str], int] = {
     **{("pair_exclusion", profile): 400 for profile in SIZE_PROFILES},
@@ -113,13 +120,13 @@ _PAIRS: dict[tuple[str, str], int] = {
     ("parallel_workflow_cover", "default"): 30,
     ("parallel_workflow_cover", "eval_matched"): 50,
     ("parallel_workflow_cover", "frontier"): 70,
-    **{("step_precedence", profile): 40 for profile in SIZE_PROFILES},
+    **{("step_precedence", profile): 60 for profile in SIZE_PROFILES},
 }
 
 
 def limit_for(theory: str, profile: str, rule: str) -> float:
     """Return the highest accuracy allowed for one rule."""
-    return ESTIMATE_LIMITS.get((theory, rule), LIMITS[theory])[profile]
+    return OWN_LIMITS.get((theory, rule), LIMITS[theory])[profile]
 
 
 def pairs_for(theory: str, profile: str) -> int:
@@ -166,6 +173,36 @@ def _diamonds(edges: Sequence[Sequence[Any]]) -> int:
         (a, d) for a, middle in following.items() for b in middle for d in following.get(b, ())
     )
     return sum(comb(count, 2) for (a, d), count in routes.items() if a != d)
+
+
+def _chains_of_length(edges: Sequence[Sequence[Any]], length: int) -> int:
+    """Count directed walks along `length` edges; steps may repeat."""
+    ending = Counter({node: 1 for edge in edges for node in edge})
+    for _ in range(length):
+        longer: Counter[Any] = Counter()
+        for a, b in edges:
+            longer[b] += ending[a]
+        ending = longer
+    return ending.total()
+
+
+def _shortest_start_to_end(edges: Sequence[Sequence[Any]]) -> int:
+    """Return the fewest edges from a node without inputs to a node without outputs.
+
+    Nodes without any edge do not count. Returns -1 if no such route exists.
+    """
+    following: dict[Any, set[Any]] = {}
+    for a, b in edges:
+        following.setdefault(a, set()).add(b)
+    layer = seen = set(following) - {b for _, b in edges}
+    hops = 0
+    while layer:
+        if any(node not in following for node in layer):
+            return hops
+        layer = {b for a in layer for b in following[a]} - seen
+        seen = seen | layer
+        hops += 1
+    return -1
 
 
 def _bound_counts(bound: float, n_nodes: int, n_edges: int) -> Counts:
@@ -345,7 +382,10 @@ def _step_precedence_counts(spec: Spec) -> Counts:
         "loops of 3 steps": _loops_of_length(linked, 3),
         "loops of 4 steps": _loops_of_length(linked, 4),
         "loops of 5 steps": _loops_of_length(linked, 5),
+        LOOPS_OF_6: _loops_of_length(linked, 6),
         "diamonds (A->B->D and A->C->D)": _diamonds(dependencies),
+        "chains of 5 dependencies": _chains_of_length(dependencies, 5),
+        "fewest dependencies from a start to an end": _shortest_start_to_end(dependencies),
     }
 
 
@@ -388,6 +428,26 @@ def _implication_triangles(edges: set[tuple[Any, Any]]) -> int:
         for b in following.get(c, set()) & following[a]
     )
     return found // 2  # Each triangle also appears as its contrapositive.
+
+
+def _slots_beside_a_chain_end(edges: set[tuple[Any, Any]]) -> int:
+    """Count slots whose neighbours show a chain that stops one clause away.
+
+    Read every clause as "a or b", so that "X implies Y" is "not X or Y". Counted are the
+    slots with two such clauses for either sign, where the neighbours for one sign all
+    appear with both signs and those for the other sign all appear with a single sign.
+    """
+    # An implication a -> b is the clause "not a or b".
+    beside: dict[tuple[Any, bool], list[Any]] = {}
+    for (*slot, negated), (*other, _) in edges:
+        beside.setdefault((tuple(slot), not negated), []).append(tuple(other))
+    signs = Counter(slot for slot, _ in beside)
+    return sum(
+        len(others) == len(beside.get((slot, not negated), ())) == 2
+        and all(signs[other] == 2 for other in others)
+        and all(signs[other] == 1 for other in beside[slot, not negated])
+        for (slot, negated), others in beside.items()
+    )
 
 
 def _clause_counts(spec: Spec) -> Counts:
@@ -452,6 +512,7 @@ def _clause_counts(spec: Spec) -> Counts:
         "slots that nothing concludes": sum(where not in forced for where in slots),
         "implication triangles": _implication_triangles(implied),
         "implication diamonds": _diamonds(list(implied)),
+        "slots beside a chain end": _slots_beside_a_chain_end(implied),
     }
 
 
@@ -614,8 +675,12 @@ def pair_exclusion_without_search() -> Iterator[None]:
 def draw_pair(
     theory: str, profile: str, index: int, seed: int = DEFAULT_SEED
 ) -> tuple[Spec, Spec]:
-    """Draw one twin pair the way ``_generate_single_theory_slice`` draws it."""
-    rng = random.Random(f"{seed}/{theory}/{profile}/{index}")
+    """Draw one twin pair the way ``_generate_single_theory_slice`` draws it.
+
+    The random seed leaves the profile out, so profiles that request the same puzzles get
+    the same sample.
+    """
+    rng = random.Random(f"{seed}/{theory}/{index}")
     for _ in range(100):
         sub_seed = rng.randint(0, 2**31 - 1)
         try:
@@ -637,13 +702,25 @@ def draw_pair(
     raise RuntimeError(f"no {theory}/{profile} pair in 100 attempts")
 
 
+# eval_matched and default request the same puzzles in these theories: solve them once.
+_CACHED_SYNTHESIZERS = {
+    name: cache(getattr(bcd, name))
+    for name in (
+        "synthesize_pair_exclusion_pair",
+        "synthesize_step_precedence_pair",
+        "synthesize_binary_clause_logic_pair",
+        "synthesize_temporal_clause_logic_pair",
+    )
+}
+
+
 def score_case(
     theory: str, profile: str, n_pairs: int, seed: int = DEFAULT_SEED
 ) -> list[RuleScore]:
     """Draw n_pairs twin pairs and score every rule of the theory on them."""
     if os.environ.get("PYTHONHASHSEED") != "0":
         raise RuntimeError("score_case needs PYTHONHASHSEED=0; call it through fixed_hash_pool")
-    with pair_exclusion_without_search():
+    with pair_exclusion_without_search(), mock.patch.dict(vars(bcd), _CACHED_SYNTHESIZERS):
         twins = [draw_pair(theory, profile, index, seed) for index in range(n_pairs)]
     return score_rules(theory, twins)
 
@@ -688,8 +765,8 @@ def main() -> None:
             started = time.perf_counter()
             scores = pool.submit(score_case, theory, profile, n_pairs, seed).result()
             seconds = time.perf_counter() - started
-            plain = [s for s in scores if (theory, s.rule) not in ESTIMATE_LIMITS]
-            estimates = [s for s in scores if (theory, s.rule) in ESTIMATE_LIMITS]
+            plain = [s for s in scores if (theory, s.rule) not in OWN_LIMITS]
+            estimates = [s for s in scores if (theory, s.rule) in OWN_LIMITS]
             for score in plain[: args.top] + estimates:
                 limit = limit_for(theory, profile, score.rule)
                 verdict = "ABOVE" if score.accuracy > limit else "ok"
