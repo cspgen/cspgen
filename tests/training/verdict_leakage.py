@@ -72,9 +72,10 @@ DEFAULT_SEED = 77
 # values, a cut-off on it scores about 0.5 + mean(slack + deficit) / (2 * R): with the
 # default mean of 2.5, 0.75 for R = 5 and 0.63 for R = 10. weighted_exclusion has the
 # widest range. pair_exclusion has the narrowest, because its search cost is exponential
-# in the object count.
+# in the object count: at 14 or 15 objects no generator can bring the capacity alone below
+# about 0.83. Its best rules, at 0.89, compare the capacity with the busiest objects.
 LIMITS: dict[str, float] = {
-    "pair_exclusion": 0.88,
+    "pair_exclusion": 0.92,
     "bipartite_vertex_cover": 0.82,
     "weighted_exclusion": 0.70,
     "critical_path_scheduling": 0.74,
@@ -99,6 +100,7 @@ ESTIMATE_LIMITS: dict[tuple[str, str], float] = {
 # --pairs for a precise figure.
 _DEFAULT_PAIRS = 200
 _PAIRS: dict[tuple[str, str], int] = {
+    **{("pair_exclusion", profile): 400 for profile in SIZE_PROFILES},
     **{("bipartite_vertex_cover", profile): 400 for profile in SIZE_PROFILES},
     **{("critical_path_scheduling", profile): 400 for profile in SIZE_PROFILES},
     ("parallel_workflow_cover", "default"): 40,
