@@ -113,7 +113,7 @@ def _infer_json_type(action: argparse.Action) -> str:
         ),
     ):
         return "boolean"
-    if action.nargs in ("+", "*"):
+    if action.nargs in ("+", "*") or isinstance(action, argparse._AppendAction):
         return "array"
     if action.type is int:
         return "integer"
