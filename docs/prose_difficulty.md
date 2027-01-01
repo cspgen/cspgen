@@ -44,6 +44,8 @@ Verbosity and distribution distance (how far apart the pieces of a rule are spre
 | `L7` - Cross-document with override hierarchy | Conceptual / deferred | Rule in Doc A; exception in Doc B; exception revoked in Doc C with priority ordering | Belief revision: parse hierarchy, prune inactive rules, construct active rule set | Constraint collision - documents merged into flat context; contradictory rules yield false impossibility |
 | `L8` - All axes combined | Conceptual / deferred | Levels `L1`-`L7` applied simultaneously | Apply all techniques from `L1`-`L7` simultaneously | Compounding failure at any layer propagates to schema extraction |
 
+The `L0`-`L2` template rows describe the default `"flat"` layout. The `"grouped"` and `"manifest"` layouts do not consistently keep `L2`'s double negation; see [the two-path prose guide](guides/two_path_prose_guide.md#1-proseparameters--canonical-presets-proseprose_paramspy).
+
 **Chekhov's Gun and semantic inflation are sender-side wrapper checks, not distribution levels.** They operate orthogonally to the level table as design constraints applied before a wrapper is deployed.
 
 ### Scope notes per level

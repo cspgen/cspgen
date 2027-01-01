@@ -26,6 +26,11 @@ Orthogonal `layout` modes (selected via `preset.with_layout(layout)` or `datacla
 - `"grouped"`: pure continuous prose using contiguous neutral range compression (plus explicit isolated-entity sentences) and partition-blind anchor grouping.
 - `"manifest"`: short natural-language rule header followed by a compact Markdown table (single-newline delimited so `render_macro_dag()` preserves `"\n\n"` phase boundaries).
 
+> [!IMPORTANT]
+> **`distribution_level` is only a reliable difficulty label within `"flat"`.** The structured layouts do not consistently keep `L2`'s per-constraint double negation, so do not compare levels across layouts, and record `layout` next to the level in training or eval data.
+> - `"grouped"`: many `L2` constraint sentences are plain positives (e.g. `step_precedence`: *"t4 waits until t2 finishes."*). Double negation survives mainly in some `binary_clause_logic` rules and some `temporal_clause_logic` disjunctions.
+> - `"manifest"`: tables do not vary in difficulty by level; clause-logic tables only swap value words (`true`/`active`/`holds`). Any other difference is in the header sentence, and `step_precedence` output is identical at `L0`, `L1`, and `L2` for the same names.
+
 ---
 
 ## 2. Per-Theory Renderers & Supported Configs
