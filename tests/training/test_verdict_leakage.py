@@ -26,6 +26,7 @@ from tests.training.verdict_leakage import (
     SIZE_PROFILES,
     Rule,
     _chains_of_length,
+    _cover_estimates,
     _diamonds,
     _implication_triangles,
     _implications,
@@ -71,6 +72,31 @@ def test_no_simple_count_reveals_the_verdict(
             f"well on {n_pairs} pairs:\n" + "\n".join(lines),
             pytrace=False,
         )
+
+
+@pytest.mark.parametrize(
+    ("profile", "limit"), [("eval_matched", 0.70), ("default", 0.68), ("frontier", 0.64)]
+)
+def test_worker_budget_alone_says_little(profile: str, limit: float) -> None:
+    # Exact accuracy of the best cut-off on the budget, over every width that can be drawn.
+    # It has no sampling noise, so it notices a narrower range of widths that lifts the
+    # sampled scores by only 0.02-0.04. Budgets that stop at 5 give 0.74.
+    slacks, deficits = (
+        range(low, high + 1)
+        for low, high in (bcd.DEFAULT_SLACK_RANGE, bcd.DEFAULT_DEFICIT_RANGE)
+    )
+
+    def accuracy(cut_off: int) -> float:
+        return statistics.fmean(
+            statistics.fmean(
+                ((width + slack >= cut_off) + (width - deficit < cut_off)) / 2
+                for width in bcd._parallel_workflow_cover_widths(slack, deficit, profile)
+            )
+            for slack in slacks
+            for deficit in deficits
+        )
+
+    assert max(map(accuracy, range(2, 20))) <= limit
 
 
 def test_every_theory_has_rules_and_a_limit() -> None:
@@ -214,6 +240,23 @@ def test_loops_diamonds_and_triangles_are_counted_once() -> None:
     path = [implies("a", "b"), b_implies_c]
     assert _implication_triangles(_implications(path)) == 0
     assert _implication_triangles(_implications([*path, implies("a", "c")])) == 1
+
+
+def test_cover_estimates_count_busy_objects_and_missed_conflicts() -> None:
+    # Hub a has three conflicts. The path c - d - e - f touches it only at c.
+    pairs = [("d", "c"), ("d", "e"), ("a", "p"), ("a", "q"), ("a", "c"), ("e", "f")]
+    assert _cover_estimates(pairs) == {
+        "conflicts without an object that has 2+": 0,
+        "objects with 2+ conflicts and conflicts without them": 4,
+        "objects with 2+ conflicts and half the conflicts without them": 4,
+        "conflicts without an object that has 3+": 3,
+        "objects with 3+ conflicts and conflicts without them": 4,
+        "objects with 3+ conflicts and half the conflicts without them": 2.5,
+        "conflicts without an object that has 4+": 6,
+        "objects with 4+ conflicts and conflicts without them": 6,
+        "objects with 4+ conflicts and half the conflicts without them": 3,
+        "conflicts picked down the list without reusing an object": 3,
+    }
 
 
 def test_chains_and_start_to_end_distances() -> None:

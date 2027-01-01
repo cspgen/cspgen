@@ -61,6 +61,10 @@ Spec = dict[str, Any]
 Counts = dict[str, float]
 BOUND_WITH = "bound with "
 BUSY_PAIRS = "conflicts between two objects with 3+ conflicts"
+BUSY_AND_MISSED = "objects with 3+ conflicts and conflicts without them"
+BUSY_AND_HALF = "objects with 3+ conflicts and half the conflicts without them"
+HUBS_AND_MISSED = "objects with 4+ conflicts and conflicts without them"
+HUBS_AND_HALF = "objects with 4+ conflicts and half the conflicts without them"
 COVER_ESTIMATE = "k - estimated cover (hubs + half the other edges)"
 LOOPS_OF_6 = "loops of 6 steps"
 SIZE_PROFILES: tuple[str, ...] = tuple(sorted(bcd._VALID_SIZE_PROFILES))
@@ -81,14 +85,14 @@ DEFAULT_SEED = 77
 # default mean of 2.5, 0.75 for R = 5 and 0.63 for R = 10. weighted_exclusion has the
 # widest range. pair_exclusion has the narrowest, because its search cost is exponential
 # in the object count: at 14 or 15 objects no generator can bring the capacity alone below
-# about 0.83. The capacity alone scores 0.85, and the best rule averages 0.895 with a
-# standard deviation of 0.01 over 30 samples.
+# about 0.83. The capacity alone scores 0.86, and the best rule without a limit of its own
+# averages 0.89 with a standard deviation of 0.006 over 17 samples of 800 pairs.
 LIMITS: dict[str, dict[str, float]] = {
-    "pair_exclusion": {"eval_matched": 0.92, "default": 0.92, "frontier": 0.92},
+    "pair_exclusion": {"eval_matched": 0.91, "default": 0.91, "frontier": 0.91},
     "bipartite_vertex_cover": {"eval_matched": 0.80, "default": 0.79, "frontier": 0.81},
     "weighted_exclusion": {"eval_matched": 0.64, "default": 0.63, "frontier": 0.59},
     "critical_path_scheduling": {"eval_matched": 0.72, "default": 0.66, "frontier": 0.64},
-    "parallel_workflow_cover": {"eval_matched": 0.89, "default": 0.86, "frontier": 0.78},
+    "parallel_workflow_cover": {"eval_matched": 0.83, "default": 0.78, "frontier": 0.78},
     "step_precedence": {"eval_matched": 0.62, "default": 0.62, "frontier": 0.58},
     "binary_clause_logic": {"eval_matched": 0.58, "default": 0.58, "frontier": 0.56},
     "temporal_clause_logic": {"eval_matched": 0.55, "default": 0.55, "frontier": 0.55},
@@ -106,34 +110,48 @@ OWN_LIMITS: dict[tuple[str, str], dict[str, float]] = {
     ("step_precedence", LOOPS_OF_6): {
         "eval_matched": 0.73, "default": 0.73, "frontier": 0.70
     },
+    # Estimates of the optimum, see _cover_estimates. A capacity of at least BUSY_AND_MISSED
+    # proves SAT, and at tau 4 with deficit 2 that sum nearly always is the optimum. It
+    # decided 0.998 of the puzzles when nearly every graph had tau such objects and missed
+    # conflicts. Now it averages 0.926, and 0.950 with its own cut-off at every capacity. The
+    # other three average 0.91-0.93. This leak is smaller, not gone: in a search over the
+    # graphs that pass Gate 4 at 14 objects, no mix brought every count below about 0.90.
+    # Each limit is the average on 800 pairs plus about 2.5 standard deviations.
+    ("pair_exclusion", f"capacity - {BUSY_AND_MISSED}"): dict.fromkeys(SIZE_PROFILES, 0.95),
+    ("pair_exclusion", f"capacity - {BUSY_AND_HALF}"): dict.fromkeys(SIZE_PROFILES, 0.93),
+    ("pair_exclusion", f"capacity - {HUBS_AND_HALF}"): dict.fromkeys(SIZE_PROFILES, 0.94),
+    ("pair_exclusion", BOUND_WITH + BUSY_AND_MISSED): dict.fromkeys(SIZE_PROFILES, 0.97),
+    ("pair_exclusion", BOUND_WITH + BUSY_AND_HALF): dict.fromkeys(SIZE_PROFILES, 0.95),
+    ("pair_exclusion", BOUND_WITH + HUBS_AND_MISSED): dict.fromkeys(SIZE_PROFILES, 0.95),
+    ("pair_exclusion", BOUND_WITH + HUBS_AND_HALF): dict.fromkeys(SIZE_PROFILES, 0.95),
 }
 
 # Rules that use a different cut-off on a count at every value of the bound. They find
 # estimates of the optimum that no rule above spells out: the first fix of pair_exclusion
-# passed those, but scored 0.97 here. The best of these rules now
-# averages 0.91, with a standard deviation of 0.01 over 30 samples. It cannot go much lower:
-# every conflict that the 4 busiest objects do not hold is one that a cover needs more
-# objects for, and graphs that hide it show more conflicts between busy objects instead.
+# passed those, but scored 0.97 here. The best of these rules without a limit of its own now
+# averages 0.915, with a standard deviation of 0.006 over 17 samples of 800 pairs.
 BOUND_WITH_LIMITS: dict[str, dict[str, float]] = {
-    "pair_exclusion": {"eval_matched": 0.94, "default": 0.94, "frontier": 0.93},
+    "pair_exclusion": {"eval_matched": 0.93, "default": 0.93, "frontier": 0.93},
 }
 
 # Pairs per case. The unit is the pair, not the puzzle, because twins are not
 # independent: a pair scores 0, 0.5 or 1, so the standard error is at most
 # 0.5 / sqrt(pairs). For "high bound means SAT" a pair scores 0.5 or 1, so it is at most
 # 0.25 / sqrt(pairs): 0.018 at 200 pairs, 0.046 at 30. parallel_workflow_cover takes about
-# 0.2 s per pair and so does step_precedence; the others 0.02 s or less. Use --pairs
-# for a precise figure. The frontier parallel_workflow_cover sample is larger because the
-# leak it must detect, 0.87 for "workers - widest level", is closer to today's 0.70.
+# 0.3 s per pair and step_precedence 0.2 s; the others 0.02 s or less. Use --pairs for a
+# precise figure. parallel_workflow_cover still needs 200 pairs: with 30, a generator whose
+# worker budgets stop at 5 passed. The best rule averages 0.740 (default) and 0.772
+# (eval_matched) there, against 0.81 with such budgets. The frontier leak to detect, 0.87
+# for "workers - widest level", is far enough from today's 0.70 for a smaller sample.
 # step_precedence needs few pairs because its twins share nearly every count used here, so
 # its score varies little; the old generators scored 0.67-0.69 (frontier) and 0.85-0.97.
 _DEFAULT_PAIRS = 200
 _PAIRS: dict[tuple[str, str], int] = {
-    **{("pair_exclusion", profile): 400 for profile in SIZE_PROFILES},
+    **{("pair_exclusion", profile): 800 for profile in SIZE_PROFILES},
     **{("bipartite_vertex_cover", profile): 400 for profile in SIZE_PROFILES},
     **{("critical_path_scheduling", profile): 400 for profile in SIZE_PROFILES},
-    ("parallel_workflow_cover", "default"): 30,
-    ("parallel_workflow_cover", "eval_matched"): 50,
+    ("parallel_workflow_cover", "default"): 200,
+    ("parallel_workflow_cover", "eval_matched"): 200,
     ("parallel_workflow_cover", "frontier"): 70,
     **{("step_precedence", profile): 60 for profile in SIZE_PROFILES},
 }
@@ -141,9 +159,11 @@ _PAIRS: dict[tuple[str, str], int] = {
 
 def limit_for(theory: str, profile: str, rule: str) -> float:
     """Return the highest accuracy allowed for one rule."""
+    if (theory, rule) in OWN_LIMITS:
+        return OWN_LIMITS[theory, rule][profile]
     if rule.startswith(BOUND_WITH):
         return BOUND_WITH_LIMITS[theory][profile]
-    return OWN_LIMITS.get((theory, rule), LIMITS[theory])[profile]
+    return LIMITS[theory][profile]
 
 
 def pairs_for(theory: str, profile: str) -> int:
@@ -283,7 +303,34 @@ def _pair_exclusion_counts(spec: Spec) -> Counts:
         **_naming_order_counts(capacity, pairs),
         "capacity - (objects - 2) // 2": capacity - (len(objects) - 2) // 2,
         f"capacity - {BUSY_PAIRS}": capacity - _conflict_counts(spec)[BUSY_PAIRS],
+        **{f"capacity - {name}": capacity - count for name, count in _cover_estimates(pairs).items()},
     }
+
+
+def _cover_estimates(pairs: Sequence[Sequence[str]]) -> Counts:
+    """Estimate the optimum of pair_exclusion by counting the busy objects and what they miss.
+
+    The objects with `least` or more conflicts, plus one object for every conflict between
+    two others, always cover everything. So a capacity of at least that sum proves SAT, and
+    where no smaller cover exists the sum is the optimum itself.
+    """
+    degree = Counter(name for pair in pairs for name in pair)
+    counts: Counts = {}
+    for least in (2, 3, 4):
+        busy = sum(d >= least for d in degree.values())
+        missed = [pair for pair in pairs if max(degree[name] for name in pair) < least]
+        counts[f"conflicts without an object that has {least}+"] = len(missed)
+        counts[f"objects with {least}+ conflicts and conflicts without them"] = busy + len(missed)
+        counts[f"objects with {least}+ conflicts and half the conflicts without them"] = (
+            busy + len(missed) / 2
+        )
+    # Go down the list and pick every conflict whose two objects are both new.
+    used: set[str] = set()
+    for pair in pairs:
+        if used.isdisjoint(pair):
+            used.update(pair)
+    counts["conflicts picked down the list without reusing an object"] = len(used) // 2
+    return counts
 
 
 def _conflict_counts(spec: Spec) -> Counts:
@@ -303,6 +350,7 @@ def _conflict_counts(spec: Spec) -> Counts:
     counts["objects next to a one-conflict object"] = len(
         {name for others in linked.values() if len(others) == 1 for name in others}
     )
+    counts.update(_cover_estimates(pairs))
     return counts
 
 

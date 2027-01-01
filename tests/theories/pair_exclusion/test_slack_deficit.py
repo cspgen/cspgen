@@ -10,6 +10,7 @@ import networkx as nx
 import pytest
 
 from generators.pair_exclusion.backward_synthesizer import (
+    _count_conflicts,
     _sample_varied_cover,
     _varied_conflict_target,
     synthesize,
@@ -435,7 +436,7 @@ def test_varied_cover_keeps_tau_exact_and_leaves_gate4_room(tau: int, slack: int
     nodes = [f"o{i}" for i in range(1, n + 1)]
     first_names = set()
     for _ in range(30):
-        target = _varied_conflict_target(n, rng)
+        target = _varied_conflict_target(n, tau, slack, 1, rng)
         sample = _sample_varied_cover(nodes, tau, slack, target, rng)
         assert sample is not None
         distance, edges = sample
@@ -445,8 +446,10 @@ def test_varied_cover_keeps_tau_exact_and_leaves_gate4_room(tau: int, slack: int
         assert nx.is_connected(graph)
         assert min(map(len, nx.bipartite.sets(graph))) >= tau + slack
         assert len(nx.max_weight_matching(graph, maxcardinality=True)) == tau
-        degrees = sorted((degree for _, degree in graph.degree()), reverse=True)
-        assert distance > 0 or degrees == target.degrees
+        counts = _count_conflicts({name: set(graph[name]) for name in graph})
+        assert (distance == 0) == (counts == target)
+        # Busy objects and one object per missed conflict cover every conflict.
+        assert counts.busy + counts.missed >= tau
         first_names.add(len({edge[0] for edge in edges}))
     # The split-cover sampler names a cover object first in every conflict.
     assert first_names != {tau}
@@ -454,40 +457,50 @@ def test_varied_cover_keeps_tau_exact_and_leaves_gate4_room(tau: int, slack: int
     assert _sample_varied_cover(nodes, tau, (n + 1) // 2 - tau, target, rng) is None
 
 
-@pytest.mark.parametrize("n", range(5, 21))
-def test_varied_conflict_target_has_possible_degrees(n: int) -> None:
+def test_count_conflicts_matches_a_hand_count() -> None:
+    # Hub a has four conflicts, b has three, and c - d and d - e touch neither.
+    edges = [("a", "p"), ("a", "q"), ("a", "r"), ("a", "b"), ("b", "s"), ("b", "c"), ("c", "d"), ("d", "e")]
+    graph = nx.Graph(edges)
+    counts = _count_conflicts({name: set(graph[name]) for name in graph})
+    assert counts._asdict() == {
+        "conflicts": 8, "busy": 2, "missed": 2, "beside_two": 1, "beside_four": -3,
+        "hub_cover": 2 * 1 + 4,
+    }
+
+
+@pytest.mark.parametrize("n", [5, 9, 13, 14, 20])
+def test_varied_conflict_target_never_claims_too_small_a_cover(n: int) -> None:
     rng = random.Random(n)
-    for _ in range(200):
-        degrees = _varied_conflict_target(n, rng).degrees
-        assert len(degrees) == n
-        assert min(degrees) >= 1
-        assert degrees == sorted(degrees, reverse=True)
-        if n >= 10:
-            assert nx.is_graphical(degrees)
+    for tau in range(2, n // 2 + 1):
+        for slack, deficit in ((0, 1), (1, 1), (0, 2), (2, 3)):
+            for _ in range(50):
+                target = _varied_conflict_target(n, tau, slack, deficit, rng)
+                assert target.busy + target.missed >= tau
+                assert target.busy >= 2
+                assert target.missed >= 0
 
 
 @pytest.mark.parametrize("n", [13, 14])
-def test_conflict_counts_hardly_depend_on_tau(n: int) -> None:
+def test_busy_objects_and_missed_conflicts_do_not_add_up_to_tau(n: int) -> None:
+    # Both used to hold: the sum was tau in 92% of the graphs, and rose with it one for one.
     rng = random.Random(5)
     nodes = [f"o{i}" for i in range(1, n + 1)]
-    means = {}
+    sums, conflicts = {}, {}
     for tau in (4, 5, 6):
-        counts = []
-        for _ in range(60):
-            target = _varied_conflict_target(n, rng)
+        found = []
+        for _ in range(80):
+            target = _varied_conflict_target(n, tau, 0, 1, rng)
             sample = _sample_varied_cover(nodes, tau, 0, target, rng)
             assert sample is not None
             degree = Counter(name for edge in sample[1] for name in edge)
-            counts.append((
-                len(sample[1]),
-                len(sample[1]) - sum(sorted(degree.values())[-3:]),
-                sum(min(degree[a], degree[b]) >= 3 for a, b in sample[1]),
-            ))
-        means[tau] = [sum(column) / len(counts) for column in zip(*counts, strict=True)]
-    # Conflicts, conflicts without the three busiest objects, and conflicts between two
-    # objects that have three or more each.
-    for values in zip(*means.values(), strict=True):
-        assert max(values) - min(values) < 1
+            busy = {name for name, count in degree.items() if count >= 3}
+            found.append((len(busy) + sum(busy.isdisjoint(e) for e in sample[1]), len(sample[1])))
+        sums[tau] = [total for total, _ in found]
+        conflicts[tau] = sum(count for _, count in found) / len(found)
+        assert sums[tau].count(tau) <= 0.7 * len(found)
+    means = [sum(values) / len(values) for values in sums.values()]
+    assert max(means) - min(means) < 1.3
+    assert max(conflicts.values()) - min(conflicts.values()) < 1
 
 
 @pytest.mark.parametrize(("tau", "slack", "deficit", "check"), [

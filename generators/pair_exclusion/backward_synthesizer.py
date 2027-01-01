@@ -31,7 +31,6 @@ import argparse
 import contextlib
 import copy
 import io
-import itertools
 import json
 import math
 import operator
@@ -233,69 +232,72 @@ def _sample_predation_split_cover(
 class _ConflictCounts(NamedTuple):
     """Counts that a reader can take from the list of conflicts of a puzzle."""
 
-    degrees: list[int]  # Conflicts of each non-escort object, most first.
-    busy_pairs: int  # Conflicts between two objects that have three or more each.
-    leaf_partners: int  # Objects in conflict with an object that has no other conflict.
+    conflicts: int
+    busy: int  # Objects with three or more conflicts.
+    missed: int  # Conflicts between two objects that are not busy.
+    beside_two: int  # Conflicts minus the summed conflicts of the two busiest objects.
+    beside_four: int  # The same for the four busiest objects.
+    hub_cover: int  # Twice the objects with four or more conflicts, plus those they miss.
+
+
+# Weight of each count, and of busy + missed, in the distance between a graph and its target.
+_COUNT_WEIGHTS = _ConflictCounts(1, 1, 3, 1, 1, 1)
+_APPARENT_WEIGHT = 5
+# Weights of busy + missed = 4, 5, ..., 8 at slack 0 and at a larger slack. Only at slack 0
+# can the SAT capacity equal the UNSAT capacity of a usual pair, so those SAT twins look the
+# most like they need more objects than they do.
+_APPARENT_TAU_WEIGHTS = ((2, 4, 9, 7, 4), (5, 11, 4, 1, 1))
+_MISSED_WEIGHTS = (9, 4, 4, 1, 2)  # Of 0, 1, ..., 4 missed conflicts.
 
 
 def _count_conflicts(linked: dict[str, set[str]]) -> _ConflictCounts:
-    busy = {v for v, others in linked.items() if len(others) > 2}
+    degrees = sorted(map(len, linked.values()), reverse=True)
+    conflicts = sum(degrees) // 2
+
+    def busy_and_missed(least: int) -> tuple[int, int]:
+        quiet = {v for v, others in linked.items() if len(others) < least}
+        return len(linked) - len(quiet), sum(len(linked[v] & quiet) for v in quiet) // 2
+
+    hubs, beside_hubs = busy_and_missed(4)
     return _ConflictCounts(
-        sorted(map(len, linked.values()), reverse=True),
-        sum(len(linked[v] & busy) for v in busy) // 2,
-        len({next(iter(others)) for others in linked.values() if len(others) == 1}),
+        conflicts,
+        *busy_and_missed(3),
+        conflicts - sum(degrees[:2]),
+        conflicts - sum(degrees[:4]),
+        2 * hubs + beside_hubs,
     )
 
 
-def _varied_conflict_target(n: int, rng: random.Random) -> _ConflictCounts:
-    """Draw the counts that a graph with n non-escort objects should have, without using tau.
+def _varied_conflict_target(
+    n: int, target_tau: int, slack: int, deficit: int, rng: random.Random
+) -> _ConflictCounts:
+    """Draw the counts that a graph with n non-escort objects should have.
 
-    Few graphs with tau 4 pass Gate 4 at a deficit of 2: with 13 non-escort objects there
-    are about 180. Their cover is two hubs on each side, no other object has more than two
-    conflicts, and at least two conflicts join two hubs. So every tau aims at counts that
-    such a graph can have. Half the degrees also fit tau 5 and 6 exactly. The other half
-    belong to a random graph of this kind, which keeps the puzzles diverse. tau 3 can only
-    come close, because its cover of three objects holds every conflict.
+    The busy objects and one object for every conflict they miss always form a cover, so
+    busy + missed is at least tau. In most graphs it equals tau, and then it settles both
+    twins. So the draw starts from an apparent optimum for that sum which depends on tau
+    only as far as it must, and the other counts follow from the apparent optimum.
 
-    Graphs with equal degrees but another tau must differ in their busy pairs: the four
-    hubs cover everything at tau 4, but miss at least one conflict at tau 5 and two at
-    tau 6, and with equal degrees each missed conflict adds a busy pair. Drawing the busy
-    pairs separately spreads this difference over both counts.
+    The smallest tau that Gate 4 allows leaves little choice: at tau = 2 * deficit, two
+    conflicts touch all others, so the cover is their four objects and busy + missed is
+    nearly always tau. So these pairs, over a quarter of a batch, cannot hide their optimum.
     """
-    if n < 11 or rng.random() < 0.5:
-        # The three busiest objects hold all conflicts but one. The four busiest hold two
-        # more than all, the only value that both tau 4 and tau 6 can reach.
-        n_edges = n + rng.randint(1, 4)
-        first = n // 2 + rng.randint(0, 1)
-        rest = n_edges - 1 - first
-        most = max(3, rest // 2)
-        # With tau 6 the second busiest object rarely has n // 2 conflicts or more.
-        third = rng.randint(min(most, max(3, rest - n // 2 + 1)), most)
-        hubs = [first, max(1, rest - third), third, 3]
-        n_shared = min(n_edges - n + 2, n - 4)
+    if target_tau <= max(3, 2 * deficit):
+        apparent = target_tau + rng.randint(0, 1)
     else:
-        while True:
-            # On each side, n_both satellites conflict with both opposite hubs and the
-            # others with one of them. Every hub has a satellite of its own.
-            n_left = rng.randint((n - 1) // 2 - 1, n - (n - 1) // 2 + 1)
-            hubs = [1, 1, 1, 1]
-            n_shared = 0
-            for hub, n_satellites in ((0, n - n_left - 2), (2, n_left - 2)):
-                low, high = sorted(rng.randint(0, n_satellites - 2) for _ in range(2))
-                n_both = n_satellites - 2 - high
-                hubs[hub] += low + 1 + n_both
-                hubs[hub + 1] += high - low + 1 + n_both
-                n_shared += n_both
-            n_bridges = rng.randint(2, 4)
-            for i in range(n_bridges - 2):
-                hubs[i] += 1
-                hubs[i + 2] += 1
-            # Conflicts that the three busiest objects do not hold.
-            left_over = n - 4 + n_shared + n_bridges - sum(sorted(hubs)[1:])
-            if n_shared >= 3 and 0 <= left_over <= 3:
-                break
-    degrees = sorted([*hubs, *[2] * n_shared, *[1] * (n - 4 - n_shared)], reverse=True)
-    return _ConflictCounts(degrees, rng.randint(2, 4), rng.randint(3, 5))
+        weights = _APPARENT_TAU_WEIGHTS[min(slack, 1)]
+        low = 4 + max(0, target_tau - 6)
+        apparent = max(target_tau, rng.choices(range(low, low + len(weights)), weights)[0])
+    missed = rng.choices(range(len(_MISSED_WEIGHTS)), _MISSED_WEIGHTS)[0]
+    missed = min(missed, apparent - 2)
+    return _ConflictCounts(
+        conflicts=n + rng.randint(-1, 4),
+        busy=apparent - missed,
+        missed=missed,
+        beside_two=apparent + rng.randint(-2, 1),
+        beside_four=apparent + rng.randint(-8, -6),
+        hub_cover=apparent + 3,
+    )
 
 
 def _sample_varied_cover(
@@ -348,17 +350,11 @@ def _sample_varied_cover(
             linked[v].add(u)
             component = {w: new if part == old else part for w, part in component.items()}
 
-    # Comparing running totals keeps the share of the busiest objects close to the target.
-    target_totals = list(itertools.accumulate(target.degrees))
-
     def distance() -> int:
         counts = _count_conflicts(linked)
-        totals = itertools.accumulate(counts.degrees)
-        return (
-            sum(map(abs, map(operator.sub, totals, target_totals)))
-            + 3 * abs(counts.busy_pairs - target.busy_pairs)
-            + 2 * abs(counts.leaf_partners - target.leaf_partners)
-        )
+        gaps = map(abs, map(operator.sub, counts, target))
+        apparent_gap = counts.busy + counts.missed - target.busy - target.missed
+        return sum(map(operator.mul, _COUNT_WEIGHTS, gaps)) + _APPARENT_WEIGHT * abs(apparent_gap)
 
     def flip(edges: set[tuple[str, str]]) -> None:
         for u, v in edges:
@@ -416,16 +412,17 @@ def _pick_varied_cover(
     non_escort: list[str],
     target_tau: int,
     slack: int,
+    deficit: int,
     rng: random.Random,
     is_admissible: Callable[[list[list[str]]], bool],
 ) -> list[list[str]] | None:
     """Return the admissible sampled graph that is closest to random target counts.
 
     The number of conflicts, and how they spread over the objects, normally grows with
-    tau. The target does not depend on tau, so these counts say little about it. Graphs
-    that a max-degree greedy cover solves are marked down.
+    tau. The target is drawn to hide that; see _varied_conflict_target. Graphs that a
+    max-degree greedy cover solves are marked down.
     """
-    target = _varied_conflict_target(len(non_escort), rng)
+    target = _varied_conflict_target(len(non_escort), target_tau, slack, deficit, rng)
     best: list[list[str]] | None = None
     best_score = math.inf
     for _ in range(_VARIED_COVER_DRAWS):
@@ -1252,7 +1249,9 @@ def _synthesize_planted_loop(budget, non_escort, escort, target_tau, rng,
 
     for _ in range(budget):
         if varied_degrees:
-            edges = _pick_varied_cover(non_escort, target_tau, slack, rng, _is_admissible)
+            edges = _pick_varied_cover(
+                non_escort, target_tau, slack, deficit, rng, _is_admissible
+            )
             if edges is None:
                 continue
         elif use_split_cover:
@@ -1471,10 +1470,11 @@ def synthesize(target_tau: int, n_objects: int, target_L_min=None,
         Enforce Gate 4 non-triviality bounds (`tau + slack < U_triv` and
         `tau - deficit >= L_triv`) during synthesis.
     varied_degrees : bool, default False
-        Draw the degrees without looking at target_tau, then search for a graph that has
-        them, so that they do not reveal the verdict of a SAT/UNSAT twin. Requires
-        target_tau >= 2 and n_objects >= 2 * (target_tau + slack) + 2. Skips the catalog
-        and cannot be combined with from_vector or vector_sample.
+        Draw how many objects seem to be needed and how the conflicts spread over the
+        objects, then search for a graph like that, so that these counts say less about the
+        verdict of a SAT/UNSAT twin. Requires target_tau >= 2 and
+        n_objects >= 2 * (target_tau + slack) + 2. Skips the catalog and cannot be combined
+        with from_vector or vector_sample.
 
     Returns
     -------

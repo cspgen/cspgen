@@ -60,7 +60,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FRONTIER_PROMPT_CHARS = 5600
 _FRONTIER_COVER_PROMPT_CHARS = 6800
 _EXISTING_PROFILE_REQUESTS_SHA256 = (
-    "e168dab66044ac986b9ab8b0307f79d87c135b91283e8461e4a8eb857ca4bebc"
+    "b4741d45dfbc866e4e9f2586709ada4784313bff9487ca680b730771638c2193"
 )
 
 
@@ -1195,13 +1195,15 @@ def test_frontier_requests_larger_sizes_than_default(
                 assert max(frontier) > max(default)
             elif theory == "pair_exclusion":
                 # tau + slack is capped at 6 (search cost) unless the lowest tau is already
-                # above that. Three pairs in four take one end of the range.
+                # above that. With slack every pair takes the highest value. Without, the
+                # lowest two are spread, and the highest too at deficit 1.
                 low = max(3, 2 * deficit)
                 high = max(low, 6 - slack)
-                usual = high if deficit == 1 else low
+                allowed = {high}
+                if slack == 0 and high > low:
+                    allowed = {low, low + 1, high} if deficit == 1 else {low, low + 1}
                 for taus in (default, frontier):
-                    assert set(taus) <= set(range(low, high + 1))
-                    assert taus.count(usual) > len(taus) / 2
+                    assert set(taus) == allowed
                 objects = [
                     sum(capture_request(theory, p, s, slack, deficit)["n_objects"]
                         for s in range(40))
@@ -1264,7 +1266,7 @@ def test_pair_exclusion_object_count_does_not_reveal_the_verdict(
     profile: str, capture_request: Callable[..., dict[str, Any]]
 ) -> None:
     pairs = []
-    for seed in range(40):
+    for seed in range(400):
         for slack in range(3):
             for deficit in (1, 2):
                 request = capture_request("pair_exclusion", profile, seed, slack, deficit)
@@ -1275,9 +1277,13 @@ def test_pair_exclusion_object_count_does_not_reveal_the_verdict(
         for deficit in (1, 2):
             counts = {n for n, _, s, d in pairs if (s, d) == (slack, deficit)}
             assert counts == ({14, 15} if profile == "frontier" else {14})
+    # Without slack, the optimum varies for either deficit. A single value would let an
+    # estimate of the optimum settle every puzzle.
+    for deficit, taus in ((1, {3, 4, 6}), (2, {4, 5})):
+        assert {tau for _, tau, s, d in pairs if (s, d) == (0, deficit)} == taus
     # Best cut-off on capacity - (n_objects - 2) // 2, which used to be right every time.
-    # Gate 4 puts the lowest reachable accuracy at 14-15 objects and tau >= 3 at 0.83. A
-    # quarter of the pairs take any tau, which adds about 0.01.
+    # Gate 4 puts the lowest reachable accuracy at 14-15 objects and tau >= 3 at 0.83.
+    # Spreading the optimum without slack adds about 0.03.
     sat = [tau + s - (n - 2) // 2 for n, tau, s, _ in pairs]
     unsat = [tau - d - (n - 2) // 2 for n, tau, _, d in pairs]
     best = max(
