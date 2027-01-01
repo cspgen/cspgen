@@ -877,11 +877,129 @@ def test_cli_build_manifest_flags_and_warnings(
     assert "no records for" not in warnings
 
     flags = ("--seed", "6", "--size-profile", "eval_matched", "--pairs-per-motif", "3")
-    config, warnings = run(*flags, size_profile="default", counts_by_slice={"macro_dag:skip": 4})
+    config, warnings = run(*flags, size_profile="default")
     assert (config["size_profile"], config["seed"]) == ("eval_matched", 6)
     assert "new --seed" not in warnings
-    assert "does not record pairs_per_theory=2, max_attempts_per_pair=80; builder defaults" in warnings
-    assert "no records for single_theory:step_precedence" in warnings
+    assert "does not record max_attempts_per_pair=80; builder defaults" in warnings
+
+
+def _built(*counts: str, **changes: Any) -> dict[str, Any]:
+    return _manifest(counts_by_slice=dict.fromkeys(counts, 4), **changes)
+
+
+def test_each_slice_moves_from_the_settings_of_its_own_manifest() -> None:
+    """Regression: one manifest's settings were applied to slices that it did not build."""
+    critical, weighted = "critical_path_scheduling", "weighted_exclusion"
+    manifests = [
+        _built(f"single_theory:{weighted}", "macro_dag:skip", bridge_modes=["latent"]),
+        _built(f"single_theory:{critical}", size_profile="default", slack_range=[0, 1]),
+    ]
+    report = _report(
+        _trials(critical, 16, 20), _trials(weighted, 16, 20), _trials("skip", 10, 20)
+    )
+    for order in (manifests, manifests[::-1]):
+        result = cal.calibrate_batch(report, built=cal.settings_by_slice(order, {"seed": 9}))
+        assert _changes(_slice(result, critical)) == {"size_profile": "frontier"}
+        assert _config(result, critical)["slack_range"] == "0,1"
+        assert _changes(_slice(result, weighted)) == {"size_profile": "default"}
+        assert _config(result, weighted)["slack_range"] == "0,2"
+        assert _config(result, "skip")["bridge_modes"] == "latent"
+        assert _slice(result, critical)["current_settings"] == {
+            "size_profile": "default", "slack_range": [0, 1], "deficit_range": [1, 2],
+            "bridge_modes": ["explicit", "latent"],
+        }
+        # Only the settings that all slices share are reported once for the whole run.
+        assert result["current_settings"]["seed"] == 9
+        assert not {"size_profile", "slack_range", "bridge_modes"} & set(result["current_settings"])
+        _assert_batches_valid(result)
+
+
+def test_slices_with_equal_settings_from_two_manifests_share_a_batch() -> None:
+    """Each manifest can record only one of the pair counts; the other must not split them."""
+    built = cal.settings_by_slice([
+        _manifest(counts_by_slice={"single_theory:step_precedence": 10}),
+        _manifest(counts_by_slice={"macro_dag:skip": 6}),
+    ])
+    report = _report(_trials("step_precedence", 10, 20), _trials("skip", 10, 20))
+    (batch,) = cal.calibrate_batch(report, built=built)["batches"]
+    assert (batch["config"]["pairs_per_theory"], batch["config"]["pairs_per_motif"]) == (5, 3)
+
+
+def test_slices_without_a_manifest_are_held_and_not_built() -> None:
+    built = cal.settings_by_slice([_built("single_theory:step_precedence")])
+    report = _report(_trials("step_precedence", 10, 20), _trials("weighted_exclusion", 20, 20))
+    result = cal.calibrate_batch(report, built=built)
+    record = _slice(result, "weighted_exclusion")
+    assert (record["band"], record["action"], record["changes"]) == ("saturated", "hold", [])
+    assert (record["batch_id"], record["current_settings"]) == (None, None)
+    assert "No build manifest covers this slice" in record["notes"][-1]
+    assert [batch["slices"] for batch in result["batches"]] == [["single_theory:step_precedence"]]
+    assert "weighted_exclusion" in cal.render_text(result)
+    with pytest.raises(cal.CalibrationError, match="cover none of the slices"):
+        cal.calibrate_batch(_report(_trials("skip", 10, 20)), built=built)
+
+
+def test_built_slices_missing_from_the_report_are_carried_over() -> None:
+    """Regression: these slices used to vanish from the next batch without a warning."""
+    names = [f"single_theory:{name}" for name in builder.ALL_SINGLE_THEORIES]
+    names += [f"macro_dag:{name}" for name in (*builder.MACRO_DAG_MOTIFS, "linear")]
+    built = cal.settings_by_slice([_built(*names, size_profile="default")])
+    result = cal.calibrate_batch(_report(_trials("step_precedence", 20, 20)), built=built)
+    assert [rec["slice"] for rec in result["slices"]] == names
+    _assert_batches_valid(result)
+    assert _config(result, "step_precedence")["size_profile"] == "frontier"
+    for record in result["slices"]:
+        if record["name"] != "step_precedence":
+            assert (record["action"], record["changes"], record["pass_rate"]) == ("hold", [], None)
+            assert "not in this report" in record["notes"][0]
+            assert _config(result, record["name"])["size_profile"] == "default"
+    assert "linear_2" in _slice(result, "negative_scale")["notes"][1]
+
+
+def test_measurement_warnings_ignore_slices_that_were_not_measured() -> None:
+    built = cal.settings_by_slice([
+        _built("single_theory:step_precedence", levels=[0]),
+        _built("macro_dag:negative_scale", levels=[2]),
+    ])
+    report = _report(_trials("step_precedence", 10, 20))
+    assert len(cal.calibrate_batch(report, built=built)["warnings"]) == 1
+
+
+def test_ambiguous_or_unknown_manifest_slices_are_refused() -> None:
+    twice = [_built("macro_dag:skip"), _built("macro_dag:skip", size_profile="default")]
+    with pytest.raises(cal.CalibrationError, match="more than one build manifest"):
+        cal.settings_by_slice(twice)
+    with pytest.raises(cal.CalibrationError, match="unknown slice"):
+        cal.settings_by_slice([_built("macro_dag:made_up")])
+    built = cal.settings_by_slice(twice[:1])
+    with pytest.raises(cal.CalibrationError, match="not both"):
+        cal.calibrate_batch(_report(_trials("skip", 10, 20)), {"seed": 1}, built=built)
+
+
+def test_cli_accepts_one_manifest_per_batch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "report.json"
+    report.write_text(
+        json.dumps(_report(_trials("step_precedence", 10, 20), _trials("skip", 10, 20), _trials("fan_in", 10, 20))),
+        encoding="utf-8",
+    )
+    args = [str(report), "--json"]
+    assert cal.main(args) == 0
+    assert "eval-pilot never reports negative_scale" in capsys.readouterr().out
+    for idx, names in enumerate((["single_theory:step_precedence"], ["macro_dag:skip", "macro_dag:negative_scale"])):
+        path = tmp_path / f"manifest_{idx}.json"
+        path.write_text(json.dumps(_built(*names)), encoding="utf-8")
+        args += ["--build-manifest", str(path)]
+    assert cal.main(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    warnings = " ".join(payload["warnings"])
+    assert "no records for macro_dag:fan_in, so" in warnings
+    assert "no trials for macro_dag:negative_scale;" in warnings
+    assert "never reports" not in warnings
+    assert sorted(name for batch in payload["batches"] for name in batch["slices"]) == [
+        "macro_dag:negative_scale", "macro_dag:skip", "single_theory:step_precedence",
+    ]
 
 
 def test_cli_warns_about_existing_output_directories(

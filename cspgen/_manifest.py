@@ -990,14 +990,14 @@ STAGES: list[dict[str, Any]] = [
             "(size profile for theories, plus slack/deficit for critical_path_scheduling; bridge "
             "mode for motifs) and never changes prose levels."
         ),
-        "reads": "One eval-pilot JSON report; optionally a build-training-batch manifest.json (--build-manifest).",
+        "reads": "One eval-pilot JSON report; optionally one or more build-training-batch manifest.json files (--build-manifest).",
         "writes": "Optional JSON result (--output); stdout (--json or a text summary with runnable commands).",
         "positional_args": ["report"],
         "input_schema": {
             "type": "object",
             "properties": {
                 "report": {"type": "string", "description": "Positional. eval-pilot JSON report path (non-oracle run)."},
-                "build_manifest": {"type": "string", "description": "Read current settings from this build-training-batch manifest.json (flags override it)."},
+                "build_manifest": {"type": "array", "items": {"type": "string"}, "description": "Repeatable flag. Read current settings from these build-training-batch manifest.json files, one per batch (flags override them). Each slice uses the manifest that built it."},
                 "size_profile": {"type": "string", "enum": ["eval_matched", "default", "frontier"], "description": "Current size profile (default: eval_matched)."},
                 "slack_range": {"type": "string", "description": "Current SAT slack range MIN,MAX (default: 0,2)."},
                 "deficit_range": {"type": "string", "description": "Current UNSAT deficit range MIN,MAX (default: 1,2)."},
@@ -1034,7 +1034,7 @@ STAGES: list[dict[str, Any]] = [
                         "infra_error_trials": {"type": "integer"},
                     },
                 },
-                "current_settings": {"type": "object"},
+                "current_settings": {"type": "object", "description": "Settings shared by every slice; those that differ between build manifests are only in slices[].current_settings."},
                 "slices": {
                     "type": "array",
                     "items": {
@@ -1043,7 +1043,8 @@ STAGES: list[dict[str, Any]] = [
                             "slice": {"type": "string"},
                             "kind": {"type": "string", "enum": ["single_theory", "macro_dag"]},
                             "name": {"type": "string"},
-                            "batch_id": {"type": "string"},
+                            "batch_id": {"type": ["string", "null"], "description": "Null when build manifests were given but none covers this slice."},
+                            "current_settings": {"type": ["object", "null"], "description": "size_profile, slack_range, deficit_range and bridge_modes before any move; null when unknown."},
                             "band": {"type": "string", "enum": ["collapsed", "below_band", "in_band", "above_band", "saturated", "insufficient_data"]},
                             "action": {"type": "string", "enum": ["ease", "hold", "harden", "exhausted"]},
                             "confidence": {"type": "string", "enum": ["ok", "low"]},
@@ -1092,6 +1093,7 @@ STAGES: list[dict[str, Any]] = [
             "Trials that failed with receiver_error, missing_response or invalid_response_entry are excluded from pass rates. Reports without 'trials' and --oracle reports are refused.",
             "Apply one recommendation per re-evaluated checkpoint: eval-pilot --canonical-suite scores a fixed held-out set, so reapplying the same report only climbs the ladder further. Every result carries this warning.",
             "A slice whose failures are mostly truncated or unparseable is held with a note instead of being eased. MacroDAG trials labelled 'other' or 'unknown' are skipped with a warning.",
+            "With --build-manifest, a built slice that the report does not cover is carried over unchanged, and an evaluated slice that no manifest covers is held with a null batch_id. A slice may appear in only one manifest.",
             "Prose levels and prompt style are carried through unchanged; collapsed slices may carry an advisory diagnostic note instead.",
             "Exit codes: 0 on success, 1 on an unusable report, invalid settings, or an --output that is empty or names an input file.",
         ],

@@ -13,7 +13,7 @@ import json
 import os
 import shlex
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -24,6 +24,7 @@ from scripts.training.build_curriculum_dataset import (
     ALL_SINGLE_THEORIES,
     DEFAULT_DEFICIT_RANGE,
     DEFAULT_SLACK_RANGE,
+    LEGACY_MACRO_DAG_MOTIFS,
     MACRO_DAG_MOTIFS,
     PROMPT_STYLE_SYSTEM_PROMPTS,
     _parse_csv_tuple,
@@ -79,12 +80,27 @@ _FORMAT_REASONS = frozenset({"parse_error", "invalid_sat_flag"})
 # eval-pilot motif labels for topologies that match no named motif.
 _UNCLASSIFIED_MOTIFS = ("other", "unknown")
 _REPORT_MOTIFS = (*MACRO_DAG_MOTIFS, *_UNCLASSIFIED_MOTIFS)
+# eval-pilot labels motifs by topology, which counts this one as linear_2.
+_UNREPORTED_MOTIF = "negative_scale"
+# Every slice the builder can build, in its own order.
+_BUILDER_SLICES = (
+    *(("single_theory", name) for name in ALL_SINGLE_THEORIES),
+    *(("macro_dag", name) for name in (*MACRO_DAG_MOTIFS, *LEGACY_MACRO_DAG_MOTIFS)),
+)
 
 _REUSE_WARNING = (
     "Apply one recommendation per re-evaluated checkpoint. eval-pilot --canonical-suite "
     "scores a fixed held-out set, so its pass rates do not respond to these settings and "
     "feeding the same report back only climbs the ladder further. Where possible, evaluate "
     "specs built at the current settings (see the training dataset guide)."
+)
+
+
+_KNOBS = ("size_profile", *_RANGE_LIMITS, "bridge_modes")
+_CARRIED_NOTE = "Built last time but not in this report; carried over at its current settings."
+_UNCOVERED_NOTE = (
+    "No build manifest covers this slice, so its current settings are unknown; it is held and "
+    "left out of the batches. Add the manifest it was built with as another --build-manifest."
 )
 
 
@@ -174,6 +190,35 @@ def settings_from_manifest(manifest: Any) -> dict[str, Any]:
         if records:
             settings[key] = records[0] // 2
     return settings
+
+
+def settings_by_slice(
+    manifests: Sequence[Any], flags: Mapping[str, Any] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Map every slice that the manifests built to the settings it was built with.
+
+    `flags` override every manifest. A pair count that one manifest cannot record, because
+    it has no slices of that kind, comes from the first manifest that does record it.
+    """
+    recorded = [settings_from_manifest(manifest) for manifest in manifests]
+    pair_counts: dict[str, Any] = {}
+    for settings in recorded:
+        for key in ("pairs_per_theory", "pairs_per_motif"):
+            if key in settings:
+                pair_counts.setdefault(key, settings[key])
+    known = {f"{kind}:{name}" for kind, name in _BUILDER_SLICES}
+    built: dict[str, dict[str, Any]] = {}
+    for manifest, settings in zip(manifests, recorded, strict=True):
+        for name in manifest["counts_by_slice"]:
+            if name not in known:
+                raise CalibrationError(f"build manifest has an unknown slice: {name!r}")
+            if name in built:
+                raise CalibrationError(
+                    f"{name} is in more than one build manifest, so its current settings are "
+                    "ambiguous; pass only the manifest that its evaluated specs came from"
+                )
+            built[name] = {**pair_counts, **settings, **(flags or {})}
+    return built
 
 
 def _csv(val: Sequence[Any]) -> str:
@@ -465,14 +510,16 @@ def _recommend_slice(
     settings: Mapping[str, Any],
     min_trials: int,
     measured_bridge_mode: str,
+    *,
+    movable: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return (slice record, recommended settings) for one evaluated slice."""
+    """Return (slice record, recommended settings) for one slice."""
     passed, valid = tally["passed"], tally["total"] - tally["infra"]
     band = classify_band(passed, valid, min_trials)
     direction, requested = _BAND_MOVES[band]
     # Mostly truncated or unparseable failures call for an output fix, not an easier puzzle.
     output_blocked = direction == _EASIER and 2 * tally["bad_output"] >= valid - passed
-    if output_blocked:
+    if output_blocked or not movable:
         direction, requested = 0, 0
     moved, applied = climb_ladder(kind, name, settings, direction, requested)
 
@@ -536,32 +583,56 @@ def _json_value(val: Any) -> Any:
 def _report_warnings(
     report: Mapping[str, Any],
     records: Sequence[Mapping[str, Any]],
-    settings: Mapping[str, Any],
+    settings: Mapping[str, Mapping[str, Any]],
 ) -> list[str]:
-    """Flag mismatches between what was measured and what will be built."""
+    """Flag mismatches between what was measured and what will be built.
+
+    `settings` maps each slice that goes into a batch to its current settings.
+    """
     warnings = [_REUSE_WARNING]
     if all(rec["band"] == "insufficient_data" for rec in records):
         warnings.append("No slice has enough valid trials; every setting is held.")
-    levels = sorted({lvl for rec in records for lvl in rec["evaluated_levels"]})
-    if set(levels) != set(settings["levels"]):
+    measured = [rec for rec in records if rec["total_trials"] and rec["slice"] in settings]
+    levels = sorted({lvl for rec in measured for lvl in rec["evaluated_levels"]})
+    built_levels = _union(settings[rec["slice"]]["levels"] for rec in measured)
+    if set(levels) != set(built_levels):
         warnings.append(
             f"Pass rates were measured at prose level(s) {_csv(levels)} but batches use "
-            f"levels {_csv(settings['levels'])}."
+            f"levels {_csv(built_levels)}."
         )
-    has_motifs = any(rec["kind"] == "macro_dag" for rec in records)
-    if has_motifs and set(settings["bridge_modes"]) != {report["bridge_mode"]}:
+    modes = _union(
+        settings[rec["slice"]]["bridge_modes"] for rec in measured if rec["kind"] == "macro_dag"
+    )
+    if modes and set(modes) != {report["bridge_mode"]}:
         warnings.append(
             f"MacroDAG pass rates were measured with bridge_mode {report['bridge_mode']} but "
-            f"the current settings use {_csv(settings['bridge_modes'])}."
+            f"the current settings use {_csv(modes)}."
         )
-    if settings["require_unsat_cert"] and report.get("require_unsat_cert") is not True:
+    if report.get("require_unsat_cert") is not True and any(
+        settings[rec["slice"]]["require_unsat_cert"] for rec in measured
+    ):
         warnings.append(
             "Pass rates were measured without --require-unsat-cert but batches require UNSAT "
             "certificates, so training pass rates may be lower."
         )
-    if has_motifs and settings["max_prompt_chars"] is not None:
+    if any(
+        rec["kind"] == "macro_dag" and settings[rec["slice"]]["max_prompt_chars"] is not None
+        for rec in records
+        if rec["slice"] in settings
+    ):
         warnings.append("max_prompt_chars is dropped from MacroDAG batches (not supported there).")
     return warnings
+
+
+def _union(groups: Iterable[Sequence[Any]]) -> tuple[Any, ...]:
+    """Merge sequences, keeping the first position of each item."""
+    return tuple(dict.fromkeys(item for group in groups for item in group))
+
+
+def _shared_settings(settings: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Return the settings that every slice agrees on."""
+    first = settings[0]
+    return {key: val for key, val in first.items() if all(other[key] == val for other in settings)}
 
 
 def calibrate_batch(
@@ -570,17 +641,23 @@ def calibrate_batch(
     *,
     min_trials: int = DEFAULT_MIN_TRIALS,
     output_root: str = DEFAULT_OUTPUT_ROOT,
+    built: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Map an eval-pilot report plus current builder settings to next-batch configs.
 
     `current` overrides build-training-batch defaults by input_schema key, with ranges
-    and lists given as Python sequences. Raises CalibrationError on unusable input.
+    and lists given as Python sequences. `built` replaces it with settings per slice (see
+    settings_by_slice): a built slice without trials is carried over unchanged, and an
+    evaluated slice that was not built is held and left out of the batches, because its
+    current settings are unknown. Raises CalibrationError on unusable input.
     """
     if not _is_int(min_trials) or min_trials < 1:
         raise CalibrationError(f"min_trials must be an integer >= 1, got {min_trials!r}")
     if not isinstance(output_root, str) or not output_root.strip():
         raise CalibrationError("output_root must be a non-empty path")
-    settings = resolve_settings(current)
+    if built is not None and current:
+        raise CalibrationError("pass either current or built settings, not both")
+    defaults = resolve_settings(current)
     tallies = _read_report(report)
     skipped = {
         name: tallies.pop(("macro_dag", name))["total"]
@@ -593,15 +670,42 @@ def calibrate_batch(
             "infrastructure error"
         )
 
+    evaluated = {f"{kind}:{name}" for kind, name in tallies}
+    if built is None:
+        settings = dict.fromkeys(evaluated, defaults)
+    else:
+        settings = {name: resolve_settings(known) for name, known in built.items()}
+        if not evaluated & settings.keys():
+            raise CalibrationError("the build manifests cover none of the slices in the report")
+
     records: list[dict[str, Any]] = []
     groups: dict[tuple[Any, ...], tuple[dict[str, Any], list[dict[str, Any]]]] = {}
-    for (kind, name), tally in tallies.items():
+    for kind, name in _BUILDER_SLICES:
+        key = f"{kind}:{name}"
+        if key not in evaluated and key not in settings:
+            continue
+        now = settings.get(key)
         record, moved = _recommend_slice(
-            kind, name, tally, settings, min_trials, report["bridge_mode"]
+            kind,
+            name,
+            tallies.get((kind, name)) or _new_tally(),
+            now or defaults,
+            min_trials,
+            report["bridge_mode"],
+            movable=now is not None,
         )
+        record["current_settings"] = now and {knob: _json_value(now[knob]) for knob in _KNOBS}
         records.append(record)
+        if now is None:
+            record["batch_id"] = None
+            record["notes"].append(_UNCOVERED_NOTE)
+            continue
+        if key not in evaluated:
+            record["notes"] = [_CARRIED_NOTE]
+            if name == _UNREPORTED_MOTIF:
+                record["notes"].append("eval-pilot counts this motif's trials as linear_2.")
         # A prompt cap cannot be combined with MacroDAG slices, so split by kind.
-        split = kind if settings["max_prompt_chars"] is not None else ""
+        split = kind if now["max_prompt_chars"] is not None else ""
         groups.setdefault((split, *moved.values()), (moved, []))[1].append(record)
 
     batches: list[dict[str, Any]] = []
@@ -637,7 +741,10 @@ def calibrate_batch(
             "total_trials": sum(rec["total_trials"] for rec in records),
             "infra_error_trials": sum(rec["infra_error_trials"] for rec in records),
         },
-        "current_settings": {key: _json_value(val) for key, val in settings.items()},
+        "current_settings": {
+            key: _json_value(val)
+            for key, val in _shared_settings(list(settings.values())).items()
+        },
         "slices": records,
         "batches": batches,
         "warnings": warnings,
@@ -659,7 +766,7 @@ def render_text(result: Mapping[str, Any]) -> str:
         lines.append(
             f"{rec['slice']}: {rec['passed_trials']}/{rec['valid_trials']} ({rate}) "
             f"{rec['band']}, {rec['action']}{f' [{moves}]' if moves else ''}, "
-            f"confidence={rec['confidence']}, {rec['batch_id']}"
+            f"confidence={rec['confidence']}, {rec['batch_id'] or 'not in a batch'}"
         )
         lines.extend(f"  - {note}" for note in rec["notes"])
     for batch in result["batches"]:
@@ -676,8 +783,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add = parser.add_argument
     add("report", help="eval-pilot JSON report path.")
-    add("--build-manifest", help="Read current settings from this build-training-batch "
-        "manifest.json (flags override it).")
+    add("--build-manifest", action="append", metavar="MANIFEST",
+        help="Read current settings from this build-training-batch manifest.json (flags "
+        "override it). Repeat it once per batch; each slice uses its own manifest.")
     add("--size-profile", choices=list(SIZE_PROFILE_LADDER),
         help="Current size profile (default: eval_matched).")
     add("--slack-range", type=lambda raw: _parse_int_range(raw, minimum=0), metavar="MIN,MAX",
@@ -734,25 +842,33 @@ def _settings_from_flags(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _manifest_warnings(
-    result: Mapping[str, Any], manifest: Mapping[str, Any], known: Mapping[str, Any]
+    result: Mapping[str, Any], built: Mapping[str, Mapping[str, Any]]
 ) -> list[str]:
-    """Flag settings and slices that the build manifest says nothing about."""
+    """Flag settings and slices that the build manifests or the report say nothing about."""
     warnings: list[str] = []
+    # Every slice records the same keys, because settings_by_slice fills in pair counts.
+    recorded = next(iter(built.values()))
     lost = [
         f"{key}={_text(val)}"
         for key, val in result["current_settings"].items()
-        if key not in known
+        if key not in recorded
     ]
     if lost:
         warnings.append(
             f"The build manifest does not record {', '.join(lost)}; builder defaults are used."
         )
-    built = manifest["counts_by_slice"]
-    absent = [rec["slice"] for rec in result["slices"] if rec["slice"] not in built]
+    records = result["slices"]
+    absent = [rec["slice"] for rec in records if rec["batch_id"] is None]
     if absent:
         warnings.append(
-            f"The build manifest has no records for {', '.join(absent)}; its settings may not "
-            "be the ones those slices were last built with."
+            f"The build manifest has no records for {', '.join(absent)}, so their current "
+            "settings are unknown and they are not in any batch. Pass one --build-manifest "
+            "per batch that was evaluated."
+        )
+    carried = [rec["slice"] for rec in records if rec["batch_id"] and not rec["total_trials"]]
+    if carried:
+        warnings.append(
+            f"The report has no trials for {', '.join(carried)}; carried over unchanged."
         )
     return warnings
 
@@ -761,19 +877,27 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     """Load the inputs, calibrate, and add warnings that need the filesystem."""
     report = _load_json(args.report, "report")
     flags = _settings_from_flags(args)
-    known, manifest = flags, None
-    if args.build_manifest is not None:
-        manifest = _load_json(args.build_manifest, "build manifest")
-        known = {**settings_from_manifest(manifest), **flags}
-    result = calibrate_batch(
-        report, known, min_trials=args.min_trials, output_root=args.output_root
-    )
-    if manifest is not None:
-        result["warnings"].extend(_manifest_warnings(result, manifest, known))
+    manifest_paths = args.build_manifest or []
+    if manifest_paths:
+        manifests = [_load_json(path, "build manifest") for path in manifest_paths]
+        built = settings_by_slice(manifests, flags)
+        result = calibrate_batch(
+            report, min_trials=args.min_trials, output_root=args.output_root, built=built
+        )
+        result["warnings"].extend(_manifest_warnings(result, built))
         if "seed" not in flags:
             result["warnings"].append(
                 "The seed comes from the build manifest; pass a new --seed so held slices do "
                 "not regenerate the previous batch."
+            )
+    else:
+        result = calibrate_batch(
+            report, flags, min_trials=args.min_trials, output_root=args.output_root
+        )
+        if any(rec["kind"] == "macro_dag" for rec in result["slices"]):
+            result["warnings"].append(
+                f"eval-pilot never reports {_UNREPORTED_MOTIF} (it counts as linear_2), so no "
+                "batch includes it. Pass --build-manifest to carry it over."
             )
     dirs = [batch["config"]["output_dir"] for batch in result["batches"]]
     existing = [path for path in dirs if (builder_output_root() / path).exists()]
@@ -785,8 +909,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.output is not None:
         if not args.output.strip():
             raise CalibrationError("--output must be a non-empty path")
-        for path in (args.report, args.build_manifest):
-            if path and os.path.exists(args.output) and os.path.samefile(args.output, path):
+        for path in (args.report, *manifest_paths):
+            if os.path.exists(args.output) and os.path.samefile(args.output, path):
                 raise CalibrationError(f"--output would overwrite the input file {path!r}")
         _write_json_payload(args.output, result)
     return result

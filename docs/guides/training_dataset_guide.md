@@ -389,7 +389,7 @@ python3 -m cspgen calibrate-batch /tmp/eval_l2_latent.json \
   --output /tmp/next_batch.json
 ```
 
-Current settings default to those of `build-training-batch`; `--build-manifest` or explicit flags replace them. Builder settings are global per run, so the output has one record per slice (`slices`) and groups slices with equal settings into `batches`, each with a `config` and an equivalent `argv`.
+Current settings default to those of `build-training-batch`; `--build-manifest` or explicit flags replace them. Calibration often emits several batches with different settings, so repeat `--build-manifest` once per batch when you calibrate from them: each slice starts from the manifest that built it. Builder settings are global per run, so the output has one record per slice (`slices`) and groups slices with equal settings into `batches`, each with a `config` and an equivalent `argv`.
 
 | Pass rate | Band | Move |
 |---|---|---|
@@ -413,7 +413,8 @@ Bounds are left alone elsewhere because the builder sizes the instance from the 
 - **API errors:** trials failing with `receiver_error`, `missing_response` or `invalid_response_entry` are excluded from pass rates. Reports without `trials`, and `--oracle` reports, are refused.
 - **Output problems:** a slice is held, not eased, when at least half of its failures were truncated or did not parse. Raise `eval-pilot --max-tokens` or fix the answer format, then re-measure.
 - **Confidence:** `confidence` is `low` when the 95% Wilson interval reaches into a band that would call for a different direction.
-- **Motif labels:** `eval-pilot` classifies motifs by topology, so `budget_*` skeletons count toward `linear_2` and `negative_scale` never appears in a report. Trials labelled `other` or `unknown` are skipped with a warning.
+- **Motif labels:** `eval-pilot` classifies motifs by topology, so `budget_*` skeletons count toward `linear_2` and `negative_scale` never appears in a report. It is carried over when a `--build-manifest` includes it; without one it is left out, with a warning. Trials labelled `other` or `unknown` are skipped with a warning.
+- **Slices on one side only:** with `--build-manifest`, a slice that was built but is not in the report is carried over unchanged. A slice that is in the report but in no manifest is held and left out of the batches (`batch_id` is null), because its current settings are unknown. Both cases are listed in `warnings`. A slice may be in only one manifest.
 - **Repeated data:** a held slice built with the previous seed can regenerate the previous batch; pass a new `--seed`.
 
 #### One recommendation per checkpoint
@@ -449,7 +450,7 @@ python3 -m cspgen calibrate-batch /tmp/probe_report.json \
   --build-manifest /tmp/probe/manifest.json --seed 43
 ```
 
-`eval-pilot` renders every spec at one `--level` and `--bridge-mode`, whatever the batch used. Extra MacroDAG twins from `synthesize-dag --mode training` can be passed the same way, alone or together with `--canonical-suite`.
+`eval-pilot` renders every spec at one `--level` and `--bridge-mode`, whatever the batch used. To probe several emitted batches, build each one with its own settings, put all the extracted specs in one `eval-pilot` run, and pass every probe's manifest to `calibrate-batch`. Extra MacroDAG twins from `synthesize-dag --mode training` can be passed the same way, alone or together with `--canonical-suite`.
 
 ### Four core research targets
 
