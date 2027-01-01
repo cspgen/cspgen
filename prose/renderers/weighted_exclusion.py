@@ -5,6 +5,12 @@ from __future__ import annotations
 import math
 
 from prose.prose_params import ProseParameters, UnsupportedParameterCombinationError
+from prose.renderers._layout import (
+    format_entity_count_phrase,
+    format_list_prose,
+    format_markdown_table,
+    group_undirected_edges,
+)
 from prose.renderers._ordering import canonical_seed, crc32_index, crc32_permute
 from theories.weighted_exclusion.valid_state import validate_semantics
 
@@ -43,6 +49,12 @@ BUDGET_POOLS: dict[int, list[str]] = {
         "The total weight of selected items is never permitted above {budget}, ",
         "Choosing items whose weights sum to more than {budget} fails to satisfy the limit, ",
     ],
+}
+
+_GROUPED_CONFLICT_TEMPLATES: dict[int, str] = {
+    0: "Item {u} conflicts with {partners}.",
+    1: "Item {u} clashes with {partners}.",
+    2: "Item {u} is incompatible with {partners}.",
 }
 
 _REQUIRED_KEYS = ("entities", "conflicts", "weights", "budget")
@@ -145,12 +157,6 @@ def render(
         seed_parts.append(f"budget:{budget_str}")
     seed = canonical_seed("weighted_exclusion", seed_parts)
 
-    display_names = [name_map.get(str(ent), str(ent)) for ent in entities]
-    sentences = [f"The available items are {', '.join(display_names)}."]
-    for ent in entities:
-        disp = name_map.get(str(ent), str(ent))
-        sentences.append(f"{disp} has weight {_format_number(weights[ent])}.")
-
     if "budget" in latent_bounds:
         budget_clause = (
             f"The total weight of the selected items must stay within {latent_bounds['budget']}, "
@@ -162,21 +168,95 @@ def render(
         )
     else:
         budget_clause = f"The total weight of the selected items may be at most {budget_str}, "
-    sentences.append(
+    budget_rule_sentence = (
         f"{budget_clause}"
         "and every conflicting pair requires selecting at least one of its two members."
     )
 
-    if not conflicts:
-        sentences.append("There are no conflicts among these items.")
+    if params.layout == "flat":
+        display_names = [name_map.get(str(ent), str(ent)) for ent in entities]
+        sentences = [f"The available items are {', '.join(display_names)}."]
+        for ent in entities:
+            disp = name_map.get(str(ent), str(ent))
+            sentences.append(f"{disp} has weight {_format_number(weights[ent])}.")
+
+        sentences.append(budget_rule_sentence)
+
+        if not conflicts:
+            sentences.append("There are no conflicts among these items.")
+            return " ".join(sentences)
+
+        pool = POOLS[level]
+        ordered_conflicts = crc32_permute(conflicts, seed, lambda c: f"{c[0]}:{c[1]}")
+        for raw_u, raw_v in ordered_conflicts:
+            template = pool[crc32_index(f"{raw_u}:{raw_v}", len(pool))]
+            u = name_map.get(str(raw_u), str(raw_u))
+            v = name_map.get(str(raw_v), str(raw_v))
+            sentences.append(template.format(u=u, v=v))
+
         return " ".join(sentences)
 
-    pool = POOLS[level]
-    ordered_conflicts = crc32_permute(conflicts, seed, lambda c: f"{c[0]}:{c[1]}")
-    for raw_u, raw_v in ordered_conflicts:
-        template = pool[crc32_index(f"{raw_u}:{raw_v}", len(pool))]
-        u = name_map.get(str(raw_u), str(raw_u))
-        v = name_map.get(str(raw_v), str(raw_v))
-        sentences.append(template.format(u=u, v=v))
+    def _disp(raw: object) -> str:
+        raw_s = str(raw)
+        return name_map.get(raw_s, raw_s)
 
-    return " ".join(sentences)
+    ordered_entities = crc32_permute(entities, f"{seed}:entities", str)
+    disp_entities = [_disp(ent) for ent in ordered_entities]
+    count_phrase = format_entity_count_phrase(disp_entities, "item", "items")
+    str_conflicts: list[tuple[str, str]] = [(str(u), str(v)) for u, v in conflicts]
+
+    if params.layout == "grouped":
+        sentences = [f"The available items consist of {count_phrase}."]
+        if len(ordered_entities) == 1:
+            ent = ordered_entities[0]
+            sentences.append(f"Item {_disp(ent)} has weight {_format_number(weights[ent])}.")
+        else:
+            weight_items = [
+                f"{_disp(ent)} ({_format_number(weights[ent])})"
+                for ent in ordered_entities
+            ]
+            sentences.append(f"Item weights are {format_list_prose(weight_items)}.")
+        sentences.append(budget_rule_sentence)
+        if not str_conflicts:
+            sentences.append("There are no conflicts among these items.")
+            return " ".join(sentences)
+        conflict_tpl = _GROUPED_CONFLICT_TEMPLATES[level]
+        for anchor, partners in group_undirected_edges(str_conflicts, seed):
+            partners_prose = format_list_prose([_disp(p) for p in partners])
+            sentences.append(conflict_tpl.format(u=_disp(anchor), partners=partners_prose))
+        return " ".join(sentences)
+
+    if params.layout == "manifest":
+        header_parts = [f"Available items ({count_phrase}).", budget_rule_sentence]
+        if not str_conflicts:
+            header_parts.append("There are no conflicts among these items.")
+            rows = [
+                [_disp(ent), _format_number(weights[ent])]
+                for ent in ordered_entities
+            ]
+            table = format_markdown_table(["Item", "Weight"], rows)
+            return f"{' '.join(header_parts)}\n{table}"
+        header_parts.append("Each symmetric conflict pair is listed once below.")
+        anchor_map: dict[str, list[str]] = {
+            anchor: partners
+            for anchor, partners in group_undirected_edges(str_conflicts, seed)
+        }
+        rows = [
+            [
+                _disp(ent),
+                _format_number(weights[ent]),
+                ", ".join(_disp(p) for p in anchor_map[str(ent)])
+                if str(ent) in anchor_map
+                else "-",
+            ]
+            for ent in ordered_entities
+        ]
+        table = format_markdown_table(
+            ["Item", "Weight", "Conflicts (listed once)"],
+            rows,
+        )
+        return f"{' '.join(header_parts)}\n{table}"
+
+    raise UnsupportedParameterCombinationError(
+        f"Unsupported prose layout: {params.layout!r}."
+    )

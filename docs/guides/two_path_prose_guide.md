@@ -11,15 +11,25 @@
 
 ## 1. `ProseParameters` & Canonical Presets (`prose/prose_params.py`)
 
-`render_deterministic()` accepts only the five canonical `ProseParameters` presets (and raises `NotImplementedError` for `L3_PRESET`, which is reserved for `adapt()`):
+`render_deterministic()` accepts the five canonical `ProseParameters` base presets paired with any layout in `VALID_LAYOUTS` (`"flat"`, `"grouped"`, or `"manifest"`, default `"flat"`), and raises `NotImplementedError` for `L3_PRESET` (which is reserved for `adapt()`):
 
-| Preset | `distribution_level` | `lexical_mask` | `thematic_naming` | `embedding` | Role |
-|---|---|---|---|---|---|
-| `L0_PRESET` | 0 | `"explicit"` | `False` | `"isolated"` | Floor template & L0 baseline |
-| `L0_THEMED_PRESET` | 0 | `"explicit"` | `True` | `"isolated"` | Input draft for `adapt()` at L3 |
-| `L1_PRESET` | 1 | `"explicit"` | `True` | `"naturalised"` | Behavioral-verb template |
-| `L2_PRESET` | 2 | `"masked"` | `True` | `"naturalised"` | Local double-negation template |
-| `L3_PRESET` | 3 | `"masked"` | `True` | `"naturalised"` | `adapt()` target only |
+| Preset | `distribution_level` | `lexical_mask` | `thematic_naming` | `embedding` | Default `layout` | Role |
+|---|---|---|---|---|---|---|
+| `L0_PRESET` | 0 | `"explicit"` | `False` | `"isolated"` | `"flat"` | Floor template & L0 baseline |
+| `L0_THEMED_PRESET` | 0 | `"explicit"` | `True` | `"isolated"` | `"flat"` | Input draft for `adapt()` at L3 |
+| `L1_PRESET` | 1 | `"explicit"` | `True` | `"naturalised"` | `"flat"` | Behavioral-verb template |
+| `L2_PRESET` | 2 | `"masked"` | `True` | `"naturalised"` | `"flat"` | Local double-negation template |
+| `L3_PRESET` | 3 | `"masked"` | `True` | `"naturalised"` | `"flat"` | `adapt()` target only |
+
+Orthogonal `layout` modes (selected via `preset.with_layout(layout)` or `dataclasses.replace(preset, layout=layout)`):
+- `"flat"` (default): one sentence per constraint/attribute; preserves historical rendering byte-for-byte.
+- `"grouped"`: pure continuous prose using contiguous neutral range compression (plus explicit isolated-entity sentences) and partition-blind anchor grouping.
+- `"manifest"`: short natural-language rule header followed by a compact Markdown table (single-newline delimited so `render_macro_dag()` preserves `"\n\n"` phase boundaries).
+
+> [!IMPORTANT]
+> **`distribution_level` is only a reliable difficulty label within `"flat"`.** The structured layouts do not consistently keep `L2`'s per-constraint double negation, so do not compare levels across layouts, and record `layout` next to the level in training or eval data.
+> - `"grouped"`: many `L2` constraint sentences are plain positives (e.g. `step_precedence`: *"t4 waits until t2 finishes."*). Double negation survives mainly in some `binary_clause_logic` rules and some `temporal_clause_logic` disjunctions.
+> - `"manifest"`: tables do not vary in difficulty by level; clause-logic tables only swap value words (`true`/`active`/`holds`). Any other difference is in the header sentence, and `step_precedence` output is identical at `L0`, `L1`, and `L2` for the same names.
 
 ---
 

@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from prose.prose_params import ProseParameters, UnsupportedParameterCombinationError
+from prose.renderers._layout import (
+    format_entity_count_phrase,
+    format_isolated_sentence,
+    format_list_prose,
+    format_markdown_table,
+    group_directed_edges,
+)
 from prose.renderers._ordering import canonical_seed, crc32_index, crc32_permute
 
 POOLS: dict[int, list[str]] = {
@@ -66,6 +73,12 @@ WORKERS_POOLS: dict[int, list[str]] = {
     ],
 }
 
+_GROUPED_DEP_TEMPLATES: dict[int, str] = {
+    0: "Task {u} must finish before {targets}.",
+    1: "Task {u} runs ahead of {targets}.",
+    2: "Finishing {u} is a prerequisite for {targets}.",
+}
+
 _REQUIRED_FIELDS = ("entities", "dependencies", "workers")
 
 
@@ -90,6 +103,73 @@ def _validate_render_spec(spec: dict) -> tuple[list, list, int]:
         raise ValueError("render_deterministic: spec['workers'] must be an integer >= 1")
 
     return entities, dependencies, workers
+
+
+def _render_structured(
+    entities: list,
+    dependencies: list,
+    level: int,
+    layout: str,
+    seed: str,
+    rule_sentence: str,
+    latent_entity_set: bool,
+    name_map: dict[str, str],
+) -> str:
+    """Render grouped or manifest layout for parallel_workflow_cover."""
+    def _disp(raw: object) -> str:
+        raw_s = str(raw)
+        return name_map.get(raw_s, raw_s)
+
+    display_names = [_disp(ent) for ent in entities]
+    count_phrase = format_entity_count_phrase(display_names, "task", "tasks")
+    intro_sentence = (
+        f"The candidate workflow covers {count_phrase}."
+        if latent_entity_set
+        else f"The workflow covers {count_phrase}."
+    )
+    str_deps: list[tuple[str, str]] = [(str(a), str(b)) for a, b in dependencies]
+    incident = {a_s for a_s, _ in str_deps} | {b_s for _, b_s in str_deps}
+    isolated_raw = crc32_permute(
+        [str(ent) for ent in entities if str(ent) not in incident],
+        f"{seed}:isolated",
+        str,
+    )
+    isolated_disp = [_disp(ent) for ent in isolated_raw]
+    isolated_sentence = format_isolated_sentence(
+        isolated_disp, "task", "tasks", "ordering dependencies"
+    )
+
+    if layout == "grouped":
+        sentences = [intro_sentence, rule_sentence]
+        if isolated_sentence is not None:
+            sentences.append(isolated_sentence)
+        if not str_deps:
+            return " ".join(sentences)
+        dep_tpl = _GROUPED_DEP_TEMPLATES[level]
+        for src, targets in group_directed_edges(str_deps, seed):
+            targets_prose = format_list_prose([_disp(t) for t in targets])
+            sentences.append(dep_tpl.format(u=_disp(src), targets=targets_prose))
+        return " ".join(sentences)
+
+    if layout == "manifest":
+        header_parts = [intro_sentence, rule_sentence]
+        if not str_deps:
+            if len(isolated_disp) == 1:
+                header_parts.append(f"The task is {isolated_disp[0]}.")
+            else:
+                header_parts.append(f"The tasks are {format_list_prose(isolated_disp)}.")
+            header_parts.append("There are no ordering dependencies among the tasks.")
+            return " ".join(header_parts)
+        if isolated_sentence is not None:
+            header_parts.append(isolated_sentence)
+        rows = [
+            [_disp(src), ", ".join(_disp(t) for t in targets)]
+            for src, targets in group_directed_edges(str_deps, seed)
+        ]
+        table = format_markdown_table(["Task", "Direct successors"], rows)
+        return f"{' '.join(header_parts)}\n{table}"
+
+    raise UnsupportedParameterCombinationError(f"Unsupported prose layout: {layout!r}.")
 
 
 def render(
@@ -144,6 +224,19 @@ def render(
         )
     if latent_entity_set:
         rule_sentence = rule_sentence.replace("each task", "each active task")
+
+    if params.layout != "flat":
+        return _render_structured(
+            entities,
+            dependencies,
+            level,
+            params.layout,
+            seed,
+            rule_sentence,
+            latent_entity_set,
+            name_map,
+        )
+
     intro_sentence = (
         f"The candidate workflow lists tasks {', '.join(display_names)}."
         if latent_entity_set

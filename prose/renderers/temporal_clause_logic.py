@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from prose.prose_params import ProseParameters, UnsupportedParameterCombinationError
+from prose.renderers._layout import (
+    format_entity_count_phrase,
+    format_list_prose,
+    format_markdown_table,
+    group_directed_edges,
+    group_undirected_edges,
+)
 from prose.renderers._ordering import canonical_seed, crc32_index, crc32_permute
 from theories.temporal_clause_logic.valid_state import MAX_HORIZON, validate_semantics
 
@@ -369,6 +376,560 @@ def _render_clause(
     return template.format(**fmt_vars)
 
 
+def _parse_lit_token(tok: str) -> tuple[str, bool, int | None]:
+    var, neg_flag, step_tok = tok.rsplit(":", 2)
+    step = None if step_tok == "all" else int(step_tok)
+    return var, neg_flag == "1", step
+
+
+def _canonical_grouped_clause_key(clause: dict) -> str:
+    """Return orientation-invariant canonical clause key for grouped/manifest seeding."""
+    ctype = clause["type"]
+    if ctype == "assertion":
+        return f"assertion:{_literal_crc_token(clause['lit'])}"
+    if ctype == "implication":
+        return (
+            f"implication:{_literal_crc_token(clause['ante'])}:"
+            f"{_literal_crc_token(clause['cons'])}"
+        )
+    l0, l1 = clause["literals"]
+    t0 = _literal_crc_token(l0)
+    t1 = _literal_crc_token(l1)
+    lo, hi = (t0, t1) if t0 <= t1 else (t1, t0)
+    return f"disjunction:{lo}:{hi}"
+
+
+def _format_literal_base(
+    var: str,
+    negated: bool,
+    name_map: dict[str, str],
+    level: int,
+) -> str:
+    disp = name_map.get(var, var)
+    pos_phrase, neg_phrase = _LIT_PHRASES[level]
+    phrase = neg_phrase if negated else pos_phrase
+    return f"{disp} {phrase}"
+
+
+def _format_literal_compact(
+    var: str,
+    negated: bool,
+    name_map: dict[str, str],
+    level: int,
+) -> str:
+    disp = name_map.get(var, var)
+    val = (("true", "false"), ("active", "inactive"), ("holds", "absent"))[level][
+        int(negated)
+    ]
+    return f"{disp}={val}"
+
+
+def _format_polarity_fragment(
+    vars_disp: list[str],
+    negated: bool,
+    level: int,
+) -> str:
+    if len(vars_disp) == 1:
+        pos_phrase, neg_phrase = _LIT_PHRASES[level]
+        phrase = neg_phrase if negated else pos_phrase
+        return f"{vars_disp[0]} {phrase}"
+    names_prose = format_list_prose(vars_disp)
+    if level == 0:
+        pred = "are false" if negated else "are true"
+    elif level == 1:
+        pred = "are inactive" if negated else "are active"
+    else:
+        pred = "are absent" if negated else "hold"
+    return f"{names_prose} {pred}"
+
+
+def _format_literal_group_base(
+    toks: list[str],
+    name_map: dict[str, str],
+    level: int,
+) -> str:
+    """Format a sequence of same-scope literal tokens by factoring shared polarity."""
+    pos_disp: list[str] = []
+    neg_disp: list[str] = []
+    for tok in toks:
+        var, negated, _ = _parse_lit_token(tok)
+        disp = name_map.get(var, var)
+        if negated:
+            neg_disp.append(disp)
+        else:
+            pos_disp.append(disp)
+    parts: list[str] = []
+    if pos_disp:
+        parts.append(_format_polarity_fragment(pos_disp, False, level))
+    if neg_disp:
+        parts.append(_format_polarity_fragment(neg_disp, True, level))
+    return " and ".join(parts)
+
+
+def _format_scope_implication(
+    ante_tok: str,
+    cons_toks: list[str],
+    name_map: dict[str, str],
+    level: int,
+) -> str:
+    ante_var, ante_neg, _ = _parse_lit_token(ante_tok)
+    ante_phrase = _format_literal_base(ante_var, ante_neg, name_map, level)
+    cons_text = _format_literal_group_base(cons_toks, name_map, level)
+    if level == 0:
+        return f"if {ante_phrase}, {cons_text}"
+    return f"when {ante_phrase}, {cons_text}"
+
+
+def _format_scope_disjunction(
+    anchor_tok: str,
+    partner_toks: list[str],
+    name_map: dict[str, str],
+    level: int,
+) -> str:
+    a_var, a_neg, _ = _parse_lit_token(anchor_tok)
+    a_phrase = _format_literal_base(a_var, a_neg, name_map, level)
+    if len(partner_toks) == 1:
+        b_var, b_neg, _ = _parse_lit_token(partner_toks[0])
+        b_phrase = _format_literal_base(b_var, b_neg, name_map, level)
+        if level == 0:
+            return f"either {a_phrase} or {b_phrase}"
+        if level == 1:
+            return f"{a_phrase} or {b_phrase}"
+        opp_a = _format_literal_base(a_var, not a_neg, name_map, level)
+        opp_b = _format_literal_base(b_var, not b_neg, name_map, level)
+        return f"it is never true that {opp_a} and {opp_b}"
+    partner_text = _format_literal_group_base(partner_toks, name_map, level)
+    if level in (0, 1):
+        return f"unless {a_phrase}, {partner_text}"
+    opp_a = _format_literal_base(a_var, not a_neg, name_map, level)
+    return f"if {opp_a}, {partner_text}"
+
+
+def _build_scope_fragments(
+    *,
+    pos_asserts: list[str],
+    neg_asserts: list[str],
+    imp_edges: list[tuple[str, str]],
+    disj_edges: list[tuple[str, str]],
+    scope_seed: str,
+    level: int,
+    name_map: dict[str, str],
+) -> list[str]:
+    """Build CRC32-scrambled prose fragments for a single temporal scope bucket."""
+    keyed_frags: list[tuple[str, str]] = []
+
+    if pos_asserts:
+        ordered_pos = crc32_permute(pos_asserts, f"{scope_seed}:assert:pos", str)
+        pos_disp = [name_map.get(v, v) for v in ordered_pos]
+        keyed_frags.append(
+            ("assert:pos", _format_polarity_fragment(pos_disp, False, level))
+        )
+    if neg_asserts:
+        ordered_neg = crc32_permute(neg_asserts, f"{scope_seed}:assert:neg", str)
+        neg_disp = [name_map.get(v, v) for v in ordered_neg]
+        keyed_frags.append(
+            ("assert:neg", _format_polarity_fragment(neg_disp, True, level))
+        )
+
+    for ante_tok, cons_toks in group_directed_edges(imp_edges, f"{scope_seed}:imp"):
+        keyed_frags.append(
+            (
+                f"imp:{ante_tok}",
+                _format_scope_implication(ante_tok, cons_toks, name_map, level),
+            )
+        )
+
+    for anchor_tok, partner_toks in group_undirected_edges(
+        disj_edges, f"{scope_seed}:disj"
+    ):
+        keyed_frags.append(
+            (
+                f"disj:{anchor_tok}",
+                _format_scope_disjunction(anchor_tok, partner_toks, name_map, level),
+            )
+        )
+
+    ordered_frags = crc32_permute(
+        keyed_frags,
+        f"{scope_seed}:groups",
+        lambda item: item[0],
+    )
+    return [frag for _, frag in ordered_frags]
+
+
+def _build_scope_manifest_rows(
+    *,
+    scope_label: str,
+    pos_asserts: list[str],
+    neg_asserts: list[str],
+    imp_edges: list[tuple[str, str]],
+    disj_edges: list[tuple[str, str]],
+    scope_seed: str,
+    level: int,
+    name_map: dict[str, str],
+) -> list[tuple[str, list[str]]]:
+    """Build keyed 3-column manifest rows for a single temporal scope."""
+    keyed_rows: list[tuple[str, list[str]]] = []
+
+    if pos_asserts:
+        ordered_pos = crc32_permute(pos_asserts, f"{scope_seed}:fixed:pos", str)
+        pos_str = ", ".join(
+            _format_literal_compact(v, False, name_map, level) for v in ordered_pos
+        )
+        keyed_rows.append((f"{scope_label}:fixed:pos", [scope_label, "always", pos_str]))
+    if neg_asserts:
+        ordered_neg = crc32_permute(neg_asserts, f"{scope_seed}:fixed:neg", str)
+        neg_str = ", ".join(
+            _format_literal_compact(v, True, name_map, level) for v in ordered_neg
+        )
+        keyed_rows.append((f"{scope_label}:fixed:neg", [scope_label, "always", neg_str]))
+
+    for ante_tok, cons_toks in group_directed_edges(imp_edges, f"{scope_seed}:imp"):
+        av, an, _ = _parse_lit_token(ante_tok)
+        cond_str = _format_literal_compact(av, an, name_map, level)
+        req_str = ", ".join(
+            _format_literal_compact(v, n, name_map, level)
+            for v, n, _ in (_parse_lit_token(ct) for ct in cons_toks)
+        )
+        keyed_rows.append(
+            (f"{scope_label}:imp:{ante_tok}", [scope_label, cond_str, req_str])
+        )
+
+    for anchor_tok, partner_toks in group_undirected_edges(
+        disj_edges, f"{scope_seed}:disj"
+    ):
+        av, an, _ = _parse_lit_token(anchor_tok)
+        anchor_str = _format_literal_compact(av, an, name_map, level)
+        if len(partner_toks) == 1:
+            bv, bn, _ = _parse_lit_token(partner_toks[0])
+            partner_str = _format_literal_compact(bv, bn, name_map, level)
+            keyed_rows.append(
+                (
+                    f"{scope_label}:disj:{anchor_tok}",
+                    [scope_label, "either", f"{anchor_str} or {partner_str}"],
+                )
+            )
+        else:
+            req_str = ", ".join(
+                _format_literal_compact(v, n, name_map, level)
+                for v, n, _ in (_parse_lit_token(pt) for pt in partner_toks)
+            )
+            keyed_rows.append(
+                (
+                    f"{scope_label}:disj:{anchor_tok}",
+                    [scope_label, f"unless {anchor_str}", req_str],
+                )
+            )
+
+    return keyed_rows
+
+
+def _partition_clauses(
+    clauses: list[dict],
+) -> tuple[
+    set[str],
+    dict[str, list],
+    dict[int, dict[str, list]],
+    dict[tuple[int, int], list[tuple[str, str]]],
+]:
+    """Partition temporal clauses into stepless, same-step[t], and transitions[(t1, t2)].
+
+    Cross-step disjunctions (A@a v B@b with a < b) are canonically oriented and
+    normalized to the logically equivalent transition implication (~A@a -> B@b)
+    so flipping [l0, l1] <-> [l1, l0] is byte-identical and shared antecedents merge.
+    """
+    used_props: set[str] = set()
+    stepless: dict[str, list] = {
+        "pos": [],
+        "neg": [],
+        "imp": [],
+        "disj": [],
+    }
+    same_step: dict[int, dict[str, list]] = {}
+    transitions: dict[tuple[int, int], list[tuple[str, str]]] = {}
+
+    def _step_bucket(step: int) -> dict[str, list]:
+        if step not in same_step:
+            same_step[step] = {
+                "pos": [],
+                "neg": [],
+                "imp": [],
+                "disj": [],
+            }
+        return same_step[step]
+
+    for clause in clauses:
+        ctype = clause["type"]
+        if ctype == "assertion":
+            lit = clause["lit"]
+            var, negated = lit["var"], lit["negated"]
+            used_props.add(var)
+            bucket = stepless if "step" not in lit else _step_bucket(lit["step"])
+            bucket["neg" if negated else "pos"].append(var)
+        elif ctype == "implication":
+            ante, cons = clause["ante"], clause["cons"]
+            used_props.add(ante["var"])
+            used_props.add(cons["var"])
+            edge = (_literal_crc_token(ante), _literal_crc_token(cons))
+            if "step" not in ante:
+                stepless["imp"].append(edge)
+            elif ante["step"] == cons["step"]:
+                _step_bucket(ante["step"])["imp"].append(edge)
+            else:
+                transitions.setdefault((ante["step"], cons["step"]), []).append(edge)
+        else:
+            l0, l1 = clause["literals"]
+            used_props.add(l0["var"])
+            used_props.add(l1["var"])
+            if "step" not in l0:
+                stepless["disj"].append(
+                    (_literal_crc_token(l0), _literal_crc_token(l1))
+                )
+            elif l0["step"] == l1["step"]:
+                _step_bucket(l0["step"])["disj"].append(
+                    (_literal_crc_token(l0), _literal_crc_token(l1))
+                )
+            else:
+                early, late = (l0, l1) if l0["step"] < l1["step"] else (l1, l0)
+                neg_early = {
+                    "var": early["var"],
+                    "negated": not early["negated"],
+                    "step": early["step"],
+                }
+                transitions.setdefault((early["step"], late["step"]), []).append(
+                    (_literal_crc_token(neg_early), _literal_crc_token(late))
+                )
+
+    return used_props, stepless, same_step, transitions
+
+
+def _render_manifest(
+    *,
+    display_names: list[str],
+    unused_sentence: str,
+    horizon: int,
+    stepless: dict[str, list],
+    same_step: dict[int, dict[str, list]],
+    transitions: dict[tuple[int, int], list[tuple[str, str]]],
+    grouped_seed: str,
+    level: int,
+    name_map: dict[str, str],
+) -> str:
+    """Render temporal_clause_logic in compact 3-column Markdown manifest layout."""
+    tracked_phrase = format_entity_count_phrase(
+        display_names, "tracked proposition", "tracked propositions"
+    )
+    intro = f"{tracked_phrase} across steps 0 through {horizon}."
+    legend = (
+        "Scope 'all' applies at every step, 't=k' applies at step k, and under 'a->b' "
+        "the condition is evaluated at step a and the requirements at step b; "
+        "each condition entails all listed requirements "
+        "('always' is unconditional, 'either' requires at least one, "
+        "'unless X' requires X or all listed items)."
+    )
+    line1_parts = [intro, legend]
+    if unused_sentence:
+        line1_parts.append(unused_sentence)
+
+    keyed_rows: list[tuple[str, list[str]]] = []
+    if stepless["pos"] or stepless["neg"] or stepless["imp"] or stepless["disj"]:
+        keyed_rows.extend(
+            _build_scope_manifest_rows(
+                scope_label="all",
+                pos_asserts=stepless["pos"],
+                neg_asserts=stepless["neg"],
+                imp_edges=stepless["imp"],
+                disj_edges=stepless["disj"],
+                scope_seed=f"{grouped_seed}:all",
+                level=level,
+                name_map=name_map,
+            )
+        )
+    for step in sorted(same_step):
+        bucket = same_step[step]
+        keyed_rows.extend(
+            _build_scope_manifest_rows(
+                scope_label=f"t={step}",
+                pos_asserts=bucket["pos"],
+                neg_asserts=bucket["neg"],
+                imp_edges=bucket["imp"],
+                disj_edges=bucket["disj"],
+                scope_seed=f"{grouped_seed}:step:{step}",
+                level=level,
+                name_map=name_map,
+            )
+        )
+    for t_src, t_dst in sorted(transitions):
+        keyed_rows.extend(
+            _build_scope_manifest_rows(
+                scope_label=f"{t_src}->{t_dst}",
+                pos_asserts=[],
+                neg_asserts=[],
+                imp_edges=transitions[(t_src, t_dst)],
+                disj_edges=[],
+                scope_seed=f"{grouped_seed}:trans:{t_src}:{t_dst}",
+                level=level,
+                name_map=name_map,
+            )
+        )
+
+    ordered_rows = crc32_permute(
+        keyed_rows,
+        f"{grouped_seed}:manifest:rows",
+        lambda item: item[0],
+    )
+    table = format_markdown_table(
+        ["Scope", "Condition", "Requirement"],
+        [row for _, row in ordered_rows],
+    )
+    return f"{' '.join(line1_parts)}\n{table}"
+
+
+def _render_grouped(
+    *,
+    display_names: list[str],
+    count_phrase: str,
+    unused_sentence: str,
+    horizon: int,
+    stepless: dict[str, list],
+    same_step: dict[int, dict[str, list]],
+    transitions: dict[tuple[int, int], list[tuple[str, str]]],
+    grouped_seed: str,
+    level: int,
+    name_map: dict[str, str],
+) -> str:
+    """Render temporal_clause_logic in compact pure-prose grouped layout."""
+    verb = ("evaluated", "monitored", "tracked")[level]
+    prefix = "There is" if len(display_names) == 1 else "There are"
+    intro = f"{prefix} {count_phrase}, {verb} across steps 0 through {horizon}."
+
+    sentences = [intro]
+    if transitions:
+        sentences.append(
+            "In 'from step a to b' rules, each condition applies at step a "
+            "and its outcome applies at step b."
+        )
+    if unused_sentence:
+        sentences.append(unused_sentence)
+
+    keyed_blocks: list[tuple[str, str]] = []
+    if stepless["pos"] or stepless["neg"] or stepless["imp"] or stepless["disj"]:
+        stepless_frags = _build_scope_fragments(
+            pos_asserts=stepless["pos"],
+            neg_asserts=stepless["neg"],
+            imp_edges=stepless["imp"],
+            disj_edges=stepless["disj"],
+            scope_seed=f"{grouped_seed}:all",
+            level=level,
+            name_map=name_map,
+        )
+        keyed_blocks.append(
+            ("all", f"At every step from 0 to {horizon}, {'; '.join(stepless_frags)}.")
+        )
+
+    for step in sorted(same_step):
+        bucket = same_step[step]
+        step_frags = _build_scope_fragments(
+            pos_asserts=bucket["pos"],
+            neg_asserts=bucket["neg"],
+            imp_edges=bucket["imp"],
+            disj_edges=bucket["disj"],
+            scope_seed=f"{grouped_seed}:step:{step}",
+            level=level,
+            name_map=name_map,
+        )
+        keyed_blocks.append((f"step:{step}", f"At step {step}, {'; '.join(step_frags)}."))
+
+    for t_src, t_dst in sorted(transitions):
+        trans_frags = _build_scope_fragments(
+            pos_asserts=[],
+            neg_asserts=[],
+            imp_edges=transitions[(t_src, t_dst)],
+            disj_edges=[],
+            scope_seed=f"{grouped_seed}:trans:{t_src}:{t_dst}",
+            level=level,
+            name_map=name_map,
+        )
+        keyed_blocks.append(
+            (
+                f"trans:{t_src}:{t_dst}",
+                f"From step {t_src} to {t_dst}, {'; '.join(trans_frags)}.",
+            )
+        )
+
+    ordered_blocks = crc32_permute(
+        keyed_blocks,
+        f"{grouped_seed}:blocks",
+        lambda item: item[0],
+    )
+    sentences.extend(block for _, block in ordered_blocks)
+
+    return " ".join(sentences)
+
+
+def _render_grouped_or_manifest(
+    propositions: list[str],
+    clauses: list[dict],
+    horizon: int,
+    params: ProseParameters,
+    name_map: dict[str, str],
+) -> str:
+    """Render temporal_clause_logic in partition-blind 'grouped' or 'manifest' layout."""
+    level = params.distribution_level
+    grouped_seed = canonical_seed(
+        "temporal_clause_logic",
+        [
+            *[f"p:{p}" for p in propositions],
+            f"horizon:{horizon}",
+            *[f"c:{_canonical_grouped_clause_key(c)}" for c in clauses],
+        ],
+    )
+    used_props, stepless, same_step, transitions = _partition_clauses(clauses)
+
+    display_names = [name_map.get(p, p) for p in propositions]
+    count_phrase = format_entity_count_phrase(display_names, "proposition", "propositions")
+
+    unused_raw = [p for p in propositions if p not in used_props]
+    unused_ordered = crc32_permute(unused_raw, f"{grouped_seed}:unused", str)
+    unused_disp = [name_map.get(p, p) for p in unused_ordered]
+    unused_sentence = ""
+    if len(unused_disp) == 1:
+        unused_sentence = (
+            f"Proposition {unused_disp[0]} has no direct rules "
+            f"and may take either value at each step."
+        )
+    elif unused_disp:
+        unused_sentence = (
+            f"Propositions {format_list_prose(unused_disp)} have no direct rules "
+            f"and may take either value at each step."
+        )
+
+    if params.layout == "manifest":
+        return _render_manifest(
+            display_names=display_names,
+            unused_sentence=unused_sentence,
+            horizon=horizon,
+            stepless=stepless,
+            same_step=same_step,
+            transitions=transitions,
+            grouped_seed=grouped_seed,
+            level=level,
+            name_map=name_map,
+        )
+    return _render_grouped(
+        display_names=display_names,
+        count_phrase=count_phrase,
+        unused_sentence=unused_sentence,
+        horizon=horizon,
+        stepless=stepless,
+        same_step=same_step,
+        transitions=transitions,
+        grouped_seed=grouped_seed,
+        level=level,
+        name_map=name_map,
+    )
+
+
 def render(
     spec: dict,
     params: ProseParameters,
@@ -385,6 +946,8 @@ def render(
             f"distribution_level={level}."
         )
     propositions, clauses, horizon = _validate_spec(spec)
+    if params.layout != "flat":
+        return _render_grouped_or_manifest(propositions, clauses, horizon, params, name_map)
     seed = canonical_seed(
         "temporal_clause_logic",
         [
