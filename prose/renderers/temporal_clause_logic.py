@@ -721,7 +721,8 @@ def _render_manifest(
     )
     intro = f"{tracked_phrase} across steps 0 through {horizon}."
     legend = (
-        "Scope 'all' applies at every step, 't=k' at step k, and 'a->b' from step a to b; "
+        "Scope 'all' applies at every step, 't=k' applies at step k, and under 'a->b' "
+        "the condition is evaluated at step a and the requirements at step b; "
         "each condition entails all listed requirements "
         "('always' is unconditional, 'either' requires at least one, "
         "'unless X' requires X or all listed items)."

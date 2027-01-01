@@ -124,7 +124,9 @@ def _render_structured(
             ]
             for ent in ordered_entities
         ]
-        table = format_markdown_table(["Task", "Duration", "Must precede"], rows)
+        table = format_markdown_table(
+            ["Task", "Duration", "Must finish before start of"], rows
+        )
         return f"{intro_sentence} {deadline_rule}\n{table}"
 
     raise UnsupportedParameterCombinationError(f"Unsupported prose layout: {layout!r}.")

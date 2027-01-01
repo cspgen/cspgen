@@ -51,6 +51,16 @@ CAPACITY_POOLS: dict[int, list[str]] = {
 }
 
 
+# The manifest table only lists pairs, so its header must state the safety rule itself.
+_MANIFEST_SAFETY_RULES: dict[int, str] = {
+    0: "no listed pair may be left together on either bank without {escort}.",
+    1: (
+        "the members of a listed pair become dangerous to one another whenever "
+        "they share a bank without {escort}."
+    ),
+    2: "no safe state leaves a listed pair together on either bank without {escort}.",
+}
+
 _BANK_LABELS: dict[str, str] = {
     "L": "left bank",
     "R": "right bank",
@@ -333,7 +343,8 @@ def _render_grouped_or_manifest(
             line1_parts.append(bank_sentence)
         if isolated_sentence:
             line1_parts.append(isolated_sentence)
-        line1_parts.append("Each conflict pair is listed once below.")
+        safety_rule = _MANIFEST_SAFETY_RULES[level].format(escort=escort_label)
+        line1_parts.append(f"Each conflict pair is listed once below, and {safety_rule}")
         rows = [
             (
                 name_map.get(anchor_raw, anchor_raw),

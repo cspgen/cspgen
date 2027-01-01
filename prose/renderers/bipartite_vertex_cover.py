@@ -49,6 +49,17 @@ COVER_BUDGET_POOLS: dict[int, list[str]] = {
     ],
 }
 
+# Flat prose defines "covered" in every edge sentence; grouped and manifest do not, so
+# each of their budget clauses must spell out the chosen-endpoint condition.
+STRUCTURED_COVER_BUDGET_POOLS: dict[int, list[str]] = {
+    1: COVER_BUDGET_POOLS[1],
+    2: [
+        COVER_BUDGET_POOLS[2][0],
+        "Leaving any link without a chosen endpoint is invalid, and selecting beyond {k} {vertex_word} exceeds the allowed limit.",
+        COVER_BUDGET_POOLS[2][2],
+    ],
+}
+
 _GROUPED_EDGE_TEMPLATES: dict[int, str] = {
     0: "Vertex {u} is connected to {partners}.",
     1: "Node {u} links directly to {partners}.",
@@ -177,7 +188,10 @@ def render(
             "so that every link has at least one chosen endpoint."
         )
     elif level in COVER_BUDGET_POOLS:
-        k_pool = COVER_BUDGET_POOLS[level]
+        budget_pools = (
+            COVER_BUDGET_POOLS if params.layout == "flat" else STRUCTURED_COVER_BUDGET_POOLS
+        )
+        k_pool = budget_pools[level]
         cover_clause = k_pool[crc32_index(f"{seed}:k", len(k_pool))].format(
             k=k, vertex_word=vertex_word
         )

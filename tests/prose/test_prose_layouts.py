@@ -8,8 +8,10 @@ input-order/orientation invariance, edge cases, and prompt-length compression.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import random
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -460,6 +462,84 @@ def test_flat_layout_backwards_compatibility_byte_identical(
         spec, preset.with_layout("flat"), theory_name, theme_data=theme_data
     )
     assert out_default == out_explicit
+
+
+def _flat_golden_digest(theory_name: str, preset: ProseParameters) -> str:
+    """Hash flat prose for the representative, isolated, and dense specs of one theory."""
+    specs = (
+        _REPRESENTATIVE_SPECS[theory_name],
+        _build_isolated_neutral_specs()[theory_name][0],
+        _DENSE_SCALED_SPECS[theory_name],
+    )
+    texts = []
+    for spec in specs:
+        theme_data = (
+            load_theme_data(theory_name, "logistics", spec, strict=True)
+            if preset.thematic_naming
+            else None
+        )
+        texts.append(render_deterministic(spec, preset, theory_name, theme_data=theme_data))
+    return hashlib.sha256("\n".join(texts).encode("ascii")).hexdigest()[:16]
+
+
+# Generated from main @ 01016ef, before layouts existed. Update only for an intentional
+# change to flat prose.
+_FLAT_GOLDEN_DIGESTS: dict[str, tuple[str, str, str, str]] = {
+    "pair_exclusion": (
+        "f7b0bc208747301f",
+        "71f0966e97f7da9c",
+        "94054a2c91eff6ce",
+        "684cb126932d46af",
+    ),
+    "step_precedence": (
+        "f919b5720cadec18",
+        "6c4b19645b0abf21",
+        "f0370e7413aedf8c",
+        "11e186fb7c13736e",
+    ),
+    "critical_path_scheduling": (
+        "419f31c690155e5f",
+        "ec1becaab4259961",
+        "b613a316213549fb",
+        "2e5cbbc49ebef6da",
+    ),
+    "bipartite_vertex_cover": (
+        "ae292265a75304bc",
+        "d388150ee59b0742",
+        "1ac6d7aa37607de4",
+        "80faec1f02012e51",
+    ),
+    "weighted_exclusion": (
+        "877478a1a41b2b23",
+        "35280c0c684b103a",
+        "5a70a799731578fc",
+        "616b265ebe75ba21",
+    ),
+    "parallel_workflow_cover": (
+        "9e18d1eaa585aedc",
+        "b8a4fe7195f6c5c0",
+        "6bdee9dc8b276747",
+        "56fbed63d3b85807",
+    ),
+    "binary_clause_logic": (
+        "da9138dd14589f30",
+        "5252f1bcc49a3e8d",
+        "8b0ce8ea38f79762",
+        "884d1c4fa6c86ebb",
+    ),
+    "temporal_clause_logic": (
+        "ac9f05aa30be6f9c",
+        "7ecb35c6a69d4419",
+        "c32cf43f0c26a5f7",
+        "76dda11ce0910544",
+    ),
+}
+
+
+@pytest.mark.parametrize("theory_name", _CORE_THEORIES)
+def test_flat_layout_matches_pre_layout_golden_digests(theory_name: str) -> None:
+    digests = tuple(_flat_golden_digest(theory_name, p) for p in _DETERMINISTIC_PRESETS)
+    assert digests == _FLAT_GOLDEN_DIGESTS[theory_name]
 
 
 # ---------------------------------------------------------------------------
@@ -1980,3 +2060,86 @@ def test_prose_checks_manifest_cheat_format_correction_does_not_forbid_tables() 
         assert len(strict_cheat) == 1
         assert "Do not use tables" in strict_cheat[0].correction
 
+
+# Every structured prompt must state its theory's rule, not only list the data. Each
+# pattern accepts the wordings used across presets and CRC32-selected templates.
+_RULE_STATEMENTS: dict[str, dict[str, str]] = {
+    "pair_exclusion": {
+        "grouped": (
+            r"Without Farmer, \S+ may not be left unattended with "
+            r"|Left unsupervised by Farmer, \S+ clashes with "
+            r"|Without Farmer, \S+ is never safe alongside "
+        ),
+        "manifest": (
+            r"no listed pair may be left together on either bank without Farmer\."
+            r"|dangerous to one another whenever they share a bank without Farmer\."
+            r"|no safe state leaves a listed pair together on either bank without Farmer\."
+        ),
+    },
+    "step_precedence": {
+        "grouped": r" must precede | is required before | waits? until \S+ finishes",
+        "manifest": r"\| Must precede \|",
+    },
+    "critical_path_scheduling": {
+        "grouped": (
+            r"must finish before .* can begin"
+            r"|is required before starting "
+            r"|may (?:not )?start before \S+ finishes"
+        ),
+        "manifest": r"\| Must finish before start of \|",
+    },
+    "bipartite_vertex_cover": dict.fromkeys(
+        _STRUCTURED_LAYOUTS,
+        r"every link has at least one chosen endpoint"
+        r"|at least one endpoint of every connection is picked"
+        r"|every corridor meets at least one selected node"
+        r"|leave no link devoid of a chosen endpoint"
+        r"|any link without a chosen endpoint is invalid"
+        r"|every shared edge must have at least one chosen member",
+    ),
+    "weighted_exclusion": dict.fromkeys(
+        _STRUCTURED_LAYOUTS,
+        r"every conflicting pair requires selecting at least one of its two members",
+    ),
+    "parallel_workflow_cover": dict.fromkeys(
+        _STRUCTURED_LAYOUTS, r"direct(?:ly)? or transitive"
+    ),
+    "binary_clause_logic": {
+        "grouped": r"\b(?:[Ii]f|[Ww]hen|[Ee]ither|[Vv]alid states|never true that)\b",
+        "manifest": r"Each condition entails all listed requirements",
+    },
+    "temporal_clause_logic": {
+        "grouped": r"each condition applies at step a and its outcome applies at step b",
+        "manifest": (
+            r"under 'a->b' the condition is evaluated at step a "
+            r"and the requirements at step b"
+        ),
+    },
+}
+# Varying the bound changes the CRC32 seed, so every budget template gets exercised.
+_BOUND_FIELDS: dict[str, str] = {
+    "pair_exclusion": "capacity",
+    "critical_path_scheduling": "deadline",
+    "bipartite_vertex_cover": "k",
+    "weighted_exclusion": "budget",
+    "parallel_workflow_cover": "workers",
+}
+
+
+@pytest.mark.parametrize("theory_name", _CORE_THEORIES)
+@pytest.mark.parametrize("layout", _STRUCTURED_LAYOUTS)
+@pytest.mark.parametrize("preset", _DETERMINISTIC_PRESETS, ids=_preset_id)
+def test_structured_layouts_state_the_theory_rule(
+    theory_name: str,
+    layout: str,
+    preset: ProseParameters,
+) -> None:
+    rule = re.compile(_RULE_STATEMENTS[theory_name][layout])
+    bound_field = _BOUND_FIELDS.get(theory_name)
+    for bound in range(1, 31) if bound_field else (None,):
+        spec = copy.deepcopy(_REPRESENTATIVE_SPECS[theory_name])
+        if bound_field:
+            spec[bound_field] = bound
+        out = render_deterministic(spec, preset.with_layout(layout), theory_name)
+        assert rule.search(out), f"{theory_name} {layout} never states its rule: {out}"
+        assert prose_checks.check(out, _UNION_LEAK_PATTERNS, layout=layout) == []
