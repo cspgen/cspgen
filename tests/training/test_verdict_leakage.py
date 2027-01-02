@@ -6,10 +6,9 @@ the observed accuracies as a table, run ``python -m tests.training.verdict_leaka
 
 from __future__ import annotations
 
+import os
 import random
 import statistics
-from collections.abc import Iterator
-from concurrent.futures import ProcessPoolExecutor
 from math import inf
 from typing import Any
 
@@ -25,6 +24,7 @@ from tests.training.verdict_leakage import (
     OWN_LIMITS,
     SIZE_PROFILES,
     Rule,
+    RuleScore,
     _chains_of_length,
     _cover_estimates,
     _diamonds,
@@ -41,23 +41,89 @@ from tests.training.verdict_leakage import (
     pairs_for,
     rule_accuracy,
     rule_per_bound_accuracy,
-    score_case,
+    score_case_group,
 )
+
+# Theories whose eval_matched and default profiles share cached synthesizers in verdict_leakage.
+_SHARED_SMALL_PROFILE_THEORIES = frozenset(
+    {"pair_exclusion", "step_precedence", "binary_clause_logic", "temporal_clause_logic"}
+)
+# Longest-processing-time scheduling weights so slow cases start first on the worker pool.
+_THEORY_PRIORITY = {
+    "parallel_workflow_cover": 0,
+    "step_precedence": 1,
+    "pair_exclusion": 2,
+}
+
+
+def _schedule_case_groups(
+    selected: list[tuple[str, str]],
+) -> list[list[tuple[str, str, int]]]:
+    """Group selected (theory, profile) pairs to keep shared caches together and run heaviest first."""
+    selected_set = set(selected)
+    groups: list[list[tuple[str, str, int]]] = []
+    grouped_keys: set[tuple[str, str]] = set()
+    for theory, profile in selected:
+        if (theory, profile) in grouped_keys:
+            continue
+        if (
+            theory in _SHARED_SMALL_PROFILE_THEORIES
+            and profile in ("default", "eval_matched")
+            and (theory, "default") in selected_set
+            and (theory, "eval_matched") in selected_set
+        ):
+            group = [
+                (theory, "default", pairs_for(theory, "default")),
+                (theory, "eval_matched", pairs_for(theory, "eval_matched")),
+            ]
+            grouped_keys.update({(theory, "default"), (theory, "eval_matched")})
+        else:
+            group = [(theory, profile, pairs_for(theory, profile))]
+            grouped_keys.add((theory, profile))
+        groups.append(group)
+    groups.sort(
+        key=lambda grp: (
+            _THEORY_PRIORITY.get(grp[0][0], 3),
+            -max(n_pairs for _, _, n_pairs in grp),
+            grp[0][0],
+            grp[0][1],
+        )
+    )
+    return groups
 
 
 @pytest.fixture(scope="module")
-def pool() -> Iterator[ProcessPoolExecutor]:
-    with fixed_hash_pool() as executor:
-        yield executor
+def scored_cases(request: pytest.FixtureRequest) -> dict[tuple[str, str], list[RuleScore]]:
+    selected: list[tuple[str, str]] = []
+    for item in request.session.items:
+        if (
+            isinstance(item, pytest.Function)
+            and item.originalname == "test_no_simple_count_reveals_the_verdict"
+            and hasattr(item, "callspec")
+        ):
+            theory = item.callspec.params.get("theory")
+            profile = item.callspec.params.get("profile")
+            if isinstance(theory, str) and isinstance(profile, str):
+                selected.append((theory, profile))
+    if not selected:
+        return {}
+    groups = _schedule_case_groups(selected)
+    jobs = min(len(groups), os.cpu_count() or 1, 4)
+    results: dict[tuple[str, str], list[RuleScore]] = {}
+    with fixed_hash_pool(jobs=jobs) as executor:
+        futures = [executor.submit(score_case_group, group) for group in groups]
+        for future in futures:
+            results.update(future.result())
+    return results
 
 
 @pytest.mark.parametrize("profile", SIZE_PROFILES)
 @pytest.mark.parametrize("theory", bcd.ALL_SINGLE_THEORIES)
 def test_no_simple_count_reveals_the_verdict(
-    pool: ProcessPoolExecutor, theory: str, profile: str
+    scored_cases: dict[tuple[str, str], list[RuleScore]], theory: str, profile: str
 ) -> None:
     n_pairs = pairs_for(theory, profile)
-    scores = pool.submit(score_case, theory, profile, n_pairs).result()
+    scores = scored_cases[(theory, profile)]
     leaks = [
         score for score in scores if score.accuracy > limit_for(theory, profile, score.rule)
     ]

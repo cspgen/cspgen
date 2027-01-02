@@ -359,3 +359,21 @@ def test_randomized_trap_rejects_impossible_requests():
         _randomized_pair(11, 4, slack=1)
     with pytest.raises(ValueError, match="fits in n=40"):
         _randomized_pair(40, 3, slack=2)
+    with pytest.raises(ValueError, match="max_retries"):
+        synthesize_pair(n=18, target_antichain_size=6, max_retries=0, randomize_trap_shape=True)
+
+
+def test_randomized_trap_tight_instance_succeeds_and_honours_max_retries():
+    for seed in (2, 3):
+        sat, unsat = synthesize_pair(
+            n=12,
+            target_antichain_size=4,
+            slack=1,
+            deficit=2,
+            check_nontriviality=True,
+            randomize_trap_shape=True,
+            seed=seed,
+        )
+        assert (sat["sat"], unsat["sat"], sat["Antichain_size"]) == (True, False, 4)
+        assert len(sat["entities"]) == 12
+

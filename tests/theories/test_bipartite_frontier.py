@@ -446,6 +446,7 @@ def test_largest_edge_count_is_reached_and_never_passed(matched: bool) -> None:
     ("cover", {"n_vertices": 20, "n_edges": True}, TypeError, "n_edges"),
     ("cover", {"n_vertices": 13, "n_edges": 20, "slack": 1}, ValueError, "n_vertices"),
     ("cover", {"n_vertices": 20, "n_edges": 18}, ValueError, "n_edges"),
+    ("cover", {"n_vertices": 20, "n_edges": 19, "frontier": True}, ValueError, "n_edges must be >= 43"),
     ("cover", {"n_vertices": 20, "n_edges": 1000}, ValueError, r"n_edges must be <= 67\b"),
     ("cover", {"n_vertices": 20, "n_edges": 25, "unique_cover": True}, ValueError, "combined"),
     ("weighted", {"n_entities": 8}, ValueError, "together"),
@@ -463,3 +464,21 @@ def test_size_parameter_validation(theory, kwargs, error, match) -> None:
             bipartite_vertex_cover_pair(target_tau=6, seed=0, **kwargs)
         else:
             weighted_pair(target_cut_weight=5.0, seed=0, **kwargs)
+
+
+def test_sized_cover_frontier_succeeds_below_reference_tau_edge_floor() -> None:
+    """Feasible sparse frontier targets must not fail just because reference_tau needs more edges."""
+    sat, unsat = bipartite_vertex_cover_pair(
+        target_tau=11,
+        frontier=True,
+        n_vertices=24,
+        n_edges=48,
+        seed=0,
+        max_retries=50,
+    )
+    graph = _graph(sat)
+    assert (len(graph), graph.number_of_edges()) == (24, 48)
+    assert min(d for _, d in graph.degree()) >= 3
+    assert verify_bipartite_vertex_cover_consensus(sat, require_cert=True)
+    assert verify_bipartite_vertex_cover_consensus(unsat, require_cert=True)
+

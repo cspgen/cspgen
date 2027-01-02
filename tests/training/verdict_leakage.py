@@ -876,6 +876,16 @@ def score_case(
     return score_rules(theory, twins)
 
 
+def score_case_group(
+    cases: Sequence[tuple[str, str, int]], seed: int = DEFAULT_SEED
+) -> dict[tuple[str, str], list[RuleScore]]:
+    """Score a group of (theory, profile, n_pairs) cases sequentially in one worker."""
+    return {
+        (theory, profile): score_case(theory, profile, n_pairs, seed)
+        for theory, profile, n_pairs in cases
+    }
+
+
 @contextmanager
 def fixed_hash_pool(jobs: int = 1) -> Iterator[ProcessPoolExecutor]:
     """Yield worker processes that run with PYTHONHASHSEED=0.

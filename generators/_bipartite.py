@@ -299,6 +299,22 @@ def max_sized_cover_edges(
     return most
 
 
+def min_sized_cover_edges(
+    cover_size: int,
+    n_vertices: int,
+    *,
+    bridges: int,
+    min_degree: int,
+) -> int:
+    """Return a lower bound on the edges sized_cover_graph needs for this size."""
+    outside = n_vertices - cover_size
+    return max(
+        n_vertices - 1,
+        max(1, min_degree) * outside + bridges,
+        (min_degree * n_vertices + 1) // 2,
+    )
+
+
 def sized_cover_graph(
     cover_size: int,
     n_vertices: int,

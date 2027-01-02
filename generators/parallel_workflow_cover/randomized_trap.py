@@ -220,9 +220,13 @@ def _walk(
     """Simulated annealing over traps of the given width; returns (distance, covers)."""
     after = _close(covers)
     distance = targets.distance(covers, width, max_ends)
+    best: tuple[float, list[int]] | None = None
     for step in range(_STEPS):
-        if step >= _MIN_STEPS and distance == 0:
-            break
+        if step >= _MIN_STEPS:
+            if best is None or distance < best[0]:
+                best = (distance, covers)
+            if best[0] == 0:
+                break
         if step % _RESHUFFLE_EVERY == 0:
             covers = _reposition(covers, rng)
             after = _close(covers)
@@ -236,7 +240,9 @@ def _walk(
             continue
         if _is_trap(new_after, width, min_gap):
             covers, after, distance = new_covers, new_after, new_distance
-    return distance, covers
+            if step >= _MIN_STEPS and (best is None or distance < best[0]):
+                best = (distance, covers)
+    return best if best is not None else (distance, covers)
 
 
 def randomize_trap(

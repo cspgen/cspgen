@@ -33,6 +33,7 @@ from generators._bipartite import (
     ensure_min_degree,
     match_degrees,
     max_sized_cover_edges,
+    min_sized_cover_edges,
     neutralize,
     resolve_min_degree,
     sized_cover_graph,
@@ -295,13 +296,21 @@ def _validate_size_params(
             f"n_vertices must be >= {2 * (target_tau + slack + 1)} for "
             f"target_tau={target_tau} and slack={slack}, got {n_vertices}"
         )
-    if n_edges < n_vertices - 1:
-        raise ValueError(f"n_edges must be >= n_vertices - 1, got {n_edges}")
+    bridges = min(deficit, target_tau // 2)
+    min_edges = min_sized_cover_edges(
+        target_tau, n_vertices, bridges=bridges, min_degree=min_degree
+    )
+    if n_edges < min_edges:
+        raise ValueError(
+            f"n_edges must be >= {min_edges} for target_tau={target_tau}, "
+            f"n_vertices={n_vertices}, bridges={bridges} and min_degree={min_degree}, "
+            f"got {n_edges}"
+        )
     # The puzzle and the graph whose degrees it copies must both fit.
     max_edges = min(
         max_sized_cover_edges(
             target_tau, n_vertices,
-            surplus=slack + 1, bridges=min(deficit, target_tau // 2), min_degree=min_degree,
+            surplus=slack + 1, bridges=bridges, min_degree=min_degree,
         ),
         max(
             max_sized_cover_edges(
@@ -347,14 +356,22 @@ def _sample_sized_bipartite_graph(
     )
     if graph is None:
         return None
-    reference_tau = _reference_taus(n_vertices, min_degree)[rng.randint(0, 1)]
-    reference = sized_cover_graph(
-        reference_tau, n_vertices, n_edges,
-        surplus=1, bridges=1, min_degree=min_degree, rng=rng,
-    )
-    if reference is None:
-        return None
-    match_degrees(graph, reference.degrees(), min_degree, rng)
+    feasible_refs = [
+        tau
+        for tau in _reference_taus(n_vertices, min_degree)
+        if min_sized_cover_edges(tau, n_vertices, bridges=1, min_degree=min_degree)
+        <= n_edges
+        <= max_sized_cover_edges(tau, n_vertices, surplus=1, bridges=1, min_degree=min_degree)
+    ]
+    if feasible_refs:
+        reference_tau = feasible_refs[rng.randint(0, len(feasible_refs) - 1)]
+        reference = sized_cover_graph(
+            reference_tau, n_vertices, n_edges,
+            surplus=1, bridges=1, min_degree=min_degree, rng=rng,
+        )
+        if reference is None:
+            return None
+        match_degrees(graph, reference.degrees(), min_degree, rng)
     vertices, edges, _ = neutralize(graph.nodes, graph.edges, rng)
     return vertices, edges
 

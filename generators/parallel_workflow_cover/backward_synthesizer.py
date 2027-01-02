@@ -401,6 +401,7 @@ def _synthesize_core_targeted_nontrivial(
     check_nontriviality: bool,
     *,
     randomized_n: int | None = None,
+    max_retries: int = _RANDOMIZED_TRAP_RETRIES,
 ) -> tuple[dict, dict, object]:
     """Construct a planted multi-chain greedy-trap DAG for slack > 0 or Gate 4.
 
@@ -411,6 +412,8 @@ def _synthesize_core_targeted_nontrivial(
         raise TypeError(f"target_antichain_size must be int, got {type(k).__name__}")
     if k < 2:
         raise ValueError(f"target_antichain_size must be >= 2, got {k}")
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 1:
+        raise ValueError(f"max_retries must be a positive int, got {max_retries!r}")
     _validate_seed(seed)
     _validate_slack_deficit_params(slack, deficit, check_nontriviality)
 
@@ -428,7 +431,8 @@ def _synthesize_core_targeted_nontrivial(
     min_gap = slack + 1 if (slack > 0 or check_nontriviality) else 0
     rng = random.Random(seed)
     # A randomized trap can still miss a gate: ties in greedy peeling depend on task names.
-    for _ in range(1 if randomized_n is None else _RANDOMIZED_TRAP_RETRIES):
+    outcome = None
+    for _ in range(1 if randomized_n is None else max_retries):
         if randomized_n is None:
             entities, deps = _build_multi_chain_trap_dag(
                 target_alpha=k,
@@ -711,7 +715,13 @@ def synthesize_pair(
                 "prefer_general_small"
             )
         sat_dict, twin, result_unsat = _synthesize_core_targeted_nontrivial(
-            target_antichain_size, seed, slack, deficit, check_nontriviality, randomized_n=n
+            target_antichain_size,
+            seed,
+            slack,
+            deficit,
+            check_nontriviality,
+            randomized_n=n,
+            max_retries=max_retries,
         )
     elif target_antichain_size is not None:
         if slack == 0 and deficit == 1 and not check_nontriviality:
