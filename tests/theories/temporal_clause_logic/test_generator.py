@@ -8,13 +8,16 @@ import json
 import random
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import networkx as nx
 import pytest
 
 from generators.temporal_clause_logic import backward_synthesizer
 from generators.temporal_clause_logic.backward_synthesizer import (
+    _preserves_critical_disjunction,
     synthesize,
     synthesize_pair,
 )
@@ -482,3 +485,69 @@ def test_paired_decoys_differ_only_in_two_antecedent_polarities(n: int, horizon:
             other = after[key] if key == "ante" else after[key][0]
             assert first == {**other, "negated": not other["negated"]}
             assert first["step"] == horizon - 1
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"n": 4, "horizon": 3}, "requires balanced_twin=True"),
+        (
+            {"n": 4, "horizon": 3, "balanced_twin": True, "paired_decoys": True},
+            "and no paired_decoys",
+        ),
+        ({"n": 4, "horizon": 1, "balanced_twin": True}, "horizon >= 2"),
+        ({"n": 3, "horizon": 3, "balanced_twin": True}, "requires n >= 4"),
+        ({"balanced_twin": True}, "requires n >= 4"),
+    ],
+)
+def test_mirrored_twins_rejects_unsupported_arguments(kwargs: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        synthesize_pair(seed=0, mirrored_twins=True, **kwargs)
+
+
+def _clause_literals(clause: dict[str, Any]) -> list[tuple[str, int | None, bool]]:
+    """Return a clause as 2-CNF literals, which reads implications and disjunctions alike."""
+    if clause["type"] == "implication":
+        ante = clause["ante"]
+        lits = [{**ante, "negated": not ante["negated"]}, clause["cons"]]
+    else:
+        lits = clause.get("literals") or [clause["lit"]]
+    return [(lit["var"], lit.get("step"), lit["negated"]) for lit in lits]
+
+
+def _stepped_graph_without_assertion(spec: dict[str, Any]) -> nx.Graph:
+    """Join the literals of each stepped clause, and each literal with its negation."""
+    graph = nx.Graph()
+    for name in spec["propositions"]:
+        for step in range(spec["horizon"] + 1):
+            graph.add_edge((name, step, True), (name, step, False), kind="negation")
+    for clause in spec["clauses"]:
+        lits = _clause_literals(clause)
+        if len(lits) == 2 and lits[0][1] is not None:
+            graph.add_edge(*lits, kind="clause")
+    return graph
+
+
+@pytest.mark.parametrize(("n", "horizon"), [(4, 2), (4, 3), (5, 3), (8, 4)])
+def test_mirrored_twins_differ_only_in_two_antecedent_signs(n: int, horizon: int) -> None:
+    for seed in range(5):
+        sat, unsat = synthesize_pair(
+            n=n, horizon=horizon, seed=seed, balanced_twin=True, mirrored_twins=True
+        )
+        assert _THEORY.solve(sat).sat is True
+        assert _THEORY.solve(unsat).sat is False
+        assert _preserves_critical_disjunction(
+            sat["propositions"], sat["horizon"], sat["clauses"]
+        )
+        assert sum(a != b for a, b in zip(sat["clauses"], unsat["clauses"], strict=True)) == 2
+        mentions = [
+            Counter(lit for c in spec["clauses"] for lit in _clause_literals(c))
+            for spec in (sat, unsat)
+        ]
+        assert mentions[0] == mentions[1]
+        # Every count of triangles, diamonds or longer patterns is therefore equal.
+        assert nx.is_isomorphic(
+            _stepped_graph_without_assertion(sat),
+            _stepped_graph_without_assertion(unsat),
+            edge_match=lambda a, b: a["kind"] == b["kind"],
+        )

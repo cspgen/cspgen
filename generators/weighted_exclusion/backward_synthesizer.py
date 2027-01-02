@@ -32,8 +32,10 @@ from cspgen._cli_envelope import emit_json, emit_synthesis_error, parse_args_jso
 from cspgen._paths import output_root
 from generators._bipartite import (
     ensure_min_degree,
+    max_sized_cover_edges,
     neutralize,
     resolve_min_degree,
+    sized_cover_graph,
     split_cover_graph,
 )
 from theories.weighted_exclusion.certifying_verifier import verify_candidate
@@ -49,6 +51,7 @@ from verifiers.gates import run_gates
 _THEORY = WeightedExclusionTheory()
 _MAX_COLLISION_RETRIES = 10_000
 TARGET_FIELDS = ("target_cut_weight",)
+_SIZED_MAX_WEIGHT = 9
 
 
 def _validate_seed(seed: int | None) -> None:
@@ -150,6 +153,127 @@ def _sample_frontier_graph(
         if v not in weights:
             weights[v] = float(math.floor(slack) + rng.randint(1, 5))
     return _neutralize_weighted(nodes, edges, weights, rng)
+
+
+def _validate_size_params(
+    n_entities: int | None,
+    n_conflicts: int | None,
+    total_weight: int | None,
+    target_cut_weight: float | None,
+    slack: float,
+    min_degree: int,
+) -> None:
+    """Validate the optional exact graph size and total weight."""
+    sizes = {
+        "n_entities": n_entities, "n_conflicts": n_conflicts, "total_weight": total_weight
+    }
+    if n_entities is None and n_conflicts is None and total_weight is None:
+        return
+    if n_entities is None or n_conflicts is None or total_weight is None:
+        raise ValueError("n_entities, n_conflicts and total_weight must be given together")
+    for name, value in sizes.items():
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be an int, got {type(value).__name__}")
+    half = max(1, min_degree)
+    if n_entities < 4 * half:
+        raise ValueError(f"n_entities must be >= {4 * half}, got {n_entities}")
+    if n_conflicts < n_entities - 1:
+        raise ValueError(f"n_conflicts must be >= n_entities - 1, got {n_conflicts}")
+    if target_cut_weight is None or not float(target_cut_weight).is_integer():
+        raise ValueError("n_entities requires an integer target_cut_weight")
+    if target_cut_weight < 2 * half:
+        raise ValueError(f"target_cut_weight must be >= {2 * half} with n_entities")
+    least = 2 * (int(target_cut_weight) + math.floor(slack) + 1)
+    if not least <= total_weight <= _SIZED_MAX_WEIGHT * n_entities:
+        raise ValueError(
+            f"total_weight must be in [{least}, {_SIZED_MAX_WEIGHT * n_entities}] for "
+            f"target_cut_weight={target_cut_weight}, slack={slack} and "
+            f"n_entities={n_entities}, got {total_weight}"
+        )
+    max_conflicts = max(
+        max_sized_cover_edges(
+            size, n_entities, surplus=0, bridges=0, min_degree=min_degree, matched=False
+        )
+        for size in _cover_sizes(int(target_cut_weight), n_entities, min_degree)
+    )
+    if n_conflicts > max_conflicts:
+        raise ValueError(
+            f"n_conflicts must be <= {max_conflicts} for "
+            f"target_cut_weight={target_cut_weight}, n_entities={n_entities} and "
+            f"min_degree={min_degree}, got {n_conflicts}"
+        )
+
+
+def _cover_sizes(target_cut_weight: int, n_entities: int, min_degree: int) -> range:
+    """Return the numbers of entities the planted optimum can have."""
+    half = max(1, min_degree)
+    return range(2 * half, min(n_entities - 2 * half, target_cut_weight) + 1)
+
+
+def _sample_sized_graph(
+    target_cut_weight: int,
+    slack: float,
+    min_degree: int,
+    n_entities: int,
+    n_conflicts: int,
+    total_weight: int,
+    rng: random.Random,
+) -> tuple[list[str], list[list[str]], dict[str, float]] | None:
+    """Plant a mixed-side optimum in a graph of exactly the requested size and weight.
+
+    Each unit of target_cut_weight is routed along one cover-to-independent conflict.
+    A cover entity weighs what it routes and an independent entity at least that much,
+    so the planted cover and the routed units prove each other optimal. The remaining
+    weight goes to independent entities, enough of it on each side that neither whole
+    partition fits the budget.
+    """
+    size = rng.choice(_cover_sizes(target_cut_weight, n_entities, min_degree))
+    graph = sized_cover_graph(
+        size, n_entities, n_conflicts,
+        surplus=0, bridges=0, min_degree=min_degree, rng=rng, matched=False,
+    )
+    if graph is None:
+        return None
+    weights = dict.fromkeys(graph.nodes, 0)
+
+    def add_unit(options: list[tuple[str, ...]], bias: dict[str, float]) -> bool:
+        options = [
+            o for o in options if all(weights[v] < _SIZED_MAX_WEIGHT for v in o)
+        ]
+        if not options:
+            return False
+        for v in rng.choices(options, [bias[o[0]] for o in options])[0]:
+            weights[v] += 1
+        return True
+
+    exponent = rng.uniform(0.0, 2.0)
+    bias = {v: rng.random() ** exponent + 0.05 for v in graph.nodes}
+    independent = set(graph.ri + graph.li)
+    routes: list[tuple[str, ...]] = [e for e in graph.edges if e[1] in independent]
+    for route in graph.edges[:size]:
+        if not add_unit([route], bias):
+            return None
+    for _ in range(target_cut_weight - size):
+        if not add_unit(routes, bias):
+            return None
+    spare = total_weight - 2 * target_cut_weight
+    for side in (graph.ri, graph.li):
+        for _ in range(math.floor(slack) + 1):
+            if not add_unit([(v,) for v in side], bias):
+                return None
+            spare -= 1
+    for v in graph.ri + graph.li:
+        if weights[v] == 0:
+            weights[v] = 1
+            spare -= 1
+    if spare < 0:
+        return None
+    for _ in range(spare):
+        if not add_unit([(v,) for v in graph.ri + graph.li], bias):
+            return None
+    return _neutralize_weighted(
+        graph.nodes, graph.edges, {v: float(w) for v, w in weights.items()}, rng
+    )
 
 
 def _bf_cross_check(
@@ -290,8 +414,24 @@ def _try_candidate(
     *,
     min_degree: int = 0,
     frontier: bool = False,
+    n_entities: int | None = None,
+    n_conflicts: int | None = None,
+    total_weight: int | None = None,
 ) -> tuple[dict, dict, object] | None:
-    if frontier or (min_degree > 0 and (check_nontriviality or slack > 0)):
+    if (
+        target_cut_weight is not None
+        and n_entities is not None
+        and n_conflicts is not None
+        and total_weight is not None
+    ):
+        sized = _sample_sized_graph(
+            int(target_cut_weight), slack, min_degree,
+            n_entities, n_conflicts, total_weight, rng,
+        )
+        if sized is None:
+            return None
+        entities, edges, weights = sized
+    elif frontier or (min_degree > 0 and (check_nontriviality or slack > 0)):
         entities, edges, weights = _sample_frontier_graph(
             rng, target_cut_weight, min_degree, slack
         )
@@ -365,6 +505,9 @@ def _synthesize_core(
     *,
     min_degree: int = 0,
     frontier: bool = False,
+    n_entities: int | None = None,
+    n_conflicts: int | None = None,
+    total_weight: int | None = None,
 ) -> tuple[dict, dict, object]:
     """
     Internal: find a valid SAT+UNSAT pair.
@@ -397,6 +540,10 @@ def _synthesize_core(
         if check_nontriviality and target_cut_weight - deficit < 1:
             raise ValueError("target_cut_weight - deficit must be >= 1")
 
+    _validate_size_params(
+        n_entities, n_conflicts, total_weight, target_cut_weight, slack, min_degree
+    )
+
     rng = random.Random(seed)
 
     for _ in range(max_retries):
@@ -408,6 +555,9 @@ def _synthesize_core(
             check_nontriviality=check_nontriviality,
             min_degree=min_degree,
             frontier=frontier,
+            n_entities=n_entities,
+            n_conflicts=n_conflicts,
+            total_weight=total_weight,
         )
         if found is not None:
             return found
@@ -433,8 +583,14 @@ def synthesize(
     *,
     min_degree: int = 0,
     frontier: bool = False,
+    n_entities: int | None = None,
+    n_conflicts: int | None = None,
+    total_weight: int | None = None,
 ) -> dict:
-    """Return a certified SAT spec."""
+    """Return a certified SAT spec.
+
+    n_entities, n_conflicts and total_weight fix the size; see synthesize_pair.
+    """
     certified, _twin, _result_unsat = _synthesize_core(
         target_cut_weight,
         seed,
@@ -444,6 +600,9 @@ def synthesize(
         check_nontriviality=check_nontriviality,
         min_degree=min_degree,
         frontier=frontier,
+        n_entities=n_entities,
+        n_conflicts=n_conflicts,
+        total_weight=total_weight,
     )
     return certified
 
@@ -458,8 +617,16 @@ def synthesize_pair(
     *,
     min_degree: int = 0,
     frontier: bool = False,
+    n_entities: int | None = None,
+    n_conflicts: int | None = None,
+    total_weight: int | None = None,
 ) -> tuple[dict, dict]:
-    """Return (certified SAT dict, certified UNSAT dict)."""
+    """Return (certified SAT dict, certified UNSAT dict).
+
+    Without n_entities, n_conflicts and total_weight the optimum is a narrow share of
+    the total weight, so budget / total weight often gives the verdict away. A caller
+    that emits both twins should draw them independently of target_cut_weight.
+    """
     sat_dict, twin, result_unsat = _synthesize_core(
         target_cut_weight,
         seed,
@@ -469,6 +636,9 @@ def synthesize_pair(
         check_nontriviality=check_nontriviality,
         min_degree=min_degree,
         frontier=frontier,
+        n_entities=n_entities,
+        n_conflicts=n_conflicts,
+        total_weight=total_weight,
     )
     agreement = sat_dict.get("solver_agreement") or "NetworkX+BF"
     unsat_dict = _certify_unsat(twin, result_unsat, solver_agreement=agreement)

@@ -47,6 +47,7 @@ _THEORY = TemporalClauseLogicTheory()
 _MIN_N = 2
 _MAX_HORIZON = 5
 _MAX_EFF_CLAUSES = 60
+_MIRRORED_SLOT_BUDGET = 38  # Keeps frontier prompts about as long as before mirroring.
 _DEFAULT_N_POOL = (2, 3, 4)
 _DEFAULT_HORIZON_POOL = (1, 2, 3)
 _MAX_COLLISION_RETRIES = 10_000
@@ -792,6 +793,129 @@ def _make_paired_decoy_twins(
     return twins[0], twins[1]
 
 
+def _sample_mirrored_twins(
+    actual_n: int,
+    actual_horizon: int,
+    rng: random.Random,
+    target_true_count: int | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """
+    Sample a uniquely forced candidate and its UNSAT twin as mirror images.
+
+    _make_paired_decoy_twins leaves marks that only one twin has: implication diamonds, and
+    a false antecedent that nothing concludes. Here, writing sT / sF for the literals of a
+    slot s that are true / false in the forced model, both twins contain, around a pivot
+    slot u at step horizon - 1,
+
+        a chain from the assertion at step 0:       aT -> ... -> uT
+        a chain that nothing starts, from step 0:   bF -> ... -> uF
+        for each other slot t:  sT -> tT from another such slot s, or aT -> tT and bF -> tT
+                                from the two chain slots at the same distance from u
+
+    and for two slots v and w at step horizon
+
+        SAT:    uF -> vF  (vacuous)          uT -> wT  (redundant)
+        UNSAT:  uT -> vF  (contradiction)    uF -> wT  (vacuous)
+
+    Swapping the two chains turns one twin into the other, except that the assertion sits
+    at the end of the other chain. So stepped clauses form every pattern that does not reach
+    from the assertion to u equally often in both twins. That needs chains of equal length,
+    so at least 4 propositions. Smaller puzzles may share a stepless clause.
+    """
+    propositions = [f"prop_{i}" for i in range(actual_n)]
+    model = _sample_target_model(
+        propositions, actual_horizon, rng, target_true_count=target_true_count
+    )
+    Slot = tuple[str, int]
+
+    def _link(ante: Slot, ante_holds: bool, cons: Slot, cons_holds: bool) -> dict[str, Any]:
+        return _build_contradicting_temporal_clause(
+            "disjunction" if rng.random() < 0.35 else "implication",
+            *ante, model[ante[0]][ante[1]] == ante_holds,
+            *cons, model[cons[0]][cons[1]] != cons_holds,
+            rng,
+            shuffle_literals=False,
+        )
+
+    # Each chain runs from u backwards to step 0 and then through more slots of step 0.
+    pivot = (rng.choice(propositions), actual_horizon - 1)
+    first_chain: list[Slot] = []
+    second_chain: list[Slot] = []
+    for t in range(actual_horizon - 2, 0, -1):
+        a, b = rng.sample(propositions, 2)
+        first_chain.append((a, t))
+        second_chain.append((b, t))
+    longest = (actual_n - 2) // 2
+    extra = rng.randint(max(1, longest - 1), longest)
+    initial = [(p, 0) for p in rng.sample(propositions, actual_n)]
+    first_chain += initial[: extra + 1]
+    second_chain += initial[extra + 1 : 2 * extra + 2]
+
+    clauses: list[dict[str, Any]] = [
+        {"type": "assertion", "lit": _true_lit(*first_chain[-1], model)}
+    ]
+    for chain, holds in ((first_chain, True), (second_chain, False)):
+        links = [pivot, *chain]
+        clauses += [
+            _link(far, holds, near, holds) for near, far in zip(links, links[1:], strict=False)
+        ]
+
+    on_chain = {pivot, *first_chain, *second_chain}
+    v, w = rng.sample(propositions, 2)
+    # A slot fed by both chains costs a second clause; keep the largest puzzles readable.
+    n_slots = actual_n * (actual_horizon + 1)
+    spare = max(0, _MIRRORED_SLOT_BUDGET - n_slots)
+    pair_rate = min(0.25, spare / (n_slots - len(on_chain)))
+    earlier: list[Slot] = []
+    for t in range(actual_horizon + 1):
+        others = [(p, t) for p in rng.sample(propositions, actual_n) if (p, t) not in on_chain]
+        # Force slots from the step before, or within the step if both chains filled that.
+        source_step = max(t - 1, 0)
+        pairs = [
+            (a, b)
+            for a, b in zip([pivot, *first_chain], [pivot, *second_chain], strict=False)
+            if a[1] == source_step
+        ]
+        current: list[Slot] = []
+        for slot in others:
+            singles = earlier or current
+            needs_single = t == actual_horizon and slot[0] in (v, w)
+            if singles and (needs_single or spare < 1 or rng.random() >= pair_rate):
+                clauses.append(_link(rng.choice(singles), True, slot, True))
+            else:
+                spare -= 1
+                true_slot, false_slot = rng.choice(pairs)
+                clauses += [_link(true_slot, True, slot, True), _link(false_slot, False, slot, True)]
+            current.append(slot)
+        earlier = current
+    if not any(
+        c["type"] == "implication" and c["ante"]["step"] != c["cons"]["step"] for c in clauses
+    ):
+        raise ValueError("mirrored twins: no cross-step implication sampled")
+    if n_slots <= _MIRRORED_SLOT_BUDGET:
+        _maybe_add_stepless_clause(propositions, actual_horizon, model, clauses, rng)
+
+    contradiction = _link(pivot, True, (v, actual_horizon), False)
+    redundant = _link(pivot, True, (w, actual_horizon), True)
+    order = list(range(len(clauses) + 2))
+    rng.shuffle(order)
+    twins = []
+    for decoys in (
+        [_negate_antecedent(contradiction), redundant],
+        [contradiction, _negate_antecedent(redundant)],
+    ):
+        combined = copy.deepcopy([*clauses, *decoys])
+        twins.append(
+            {
+                "theory": "temporal_clause_logic",
+                "propositions": list(propositions),
+                "horizon": actual_horizon,
+                "clauses": [combined[i] for i in order],
+            }
+        )
+    return twins[0], twins[1]
+
+
 def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     n: int | None,
     horizon: int | None,
@@ -800,25 +924,41 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     *,
     balanced_twin: bool = False,
     paired_decoys: bool = False,
+    mirrored_twins: bool = False,
     target_true_count: int | None = None,
 ) -> tuple[dict[str, Any], SolveResult, dict[str, Any], SolveResult, str] | None:
     _validate_params(n, horizon, budget, seed, target_true_count=target_true_count)
     if paired_decoys and not balanced_twin:
         raise ValueError("paired_decoys requires balanced_twin=True")
+    if mirrored_twins:
+        if not balanced_twin or paired_decoys:
+            raise ValueError("mirrored_twins requires balanced_twin=True and no paired_decoys")
+        if n is None or n < 4 or horizon is None or horizon < 2:
+            raise ValueError(
+                f"mirrored_twins requires n >= 4 and horizon >= 2, got {n!r} and {horizon!r}"
+            )
     rng = random.Random(seed)
 
     for _ in range(budget):
         actual_n, actual_horizon = _sample_dimensions(
             n, horizon, rng, target_true_count=target_true_count
         )
-        candidate = _sample_candidate(
-            actual_n,
-            actual_horizon,
-            rng,
-            target_true_count=target_true_count,
-            stepped_extras=not paired_decoys,
-        )
         paired_twin: dict[str, Any] | None = None
+        if mirrored_twins:
+            try:
+                candidate, paired_twin = _sample_mirrored_twins(
+                    actual_n, actual_horizon, rng, target_true_count=target_true_count
+                )
+            except ValueError:
+                continue
+        else:
+            candidate = _sample_candidate(
+                actual_n,
+                actual_horizon,
+                rng,
+                target_true_count=target_true_count,
+                stepped_extras=not paired_decoys,
+            )
         if paired_decoys:
             base_result = _THEORY.solve(candidate)
             if not base_result.sat:
@@ -829,10 +969,10 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
                 )
             except ValueError:
                 continue
-            if not _preserves_critical_disjunction(
-                candidate["propositions"], actual_horizon, candidate["clauses"]
-            ):
-                continue
+        if paired_twin is not None and not _preserves_critical_disjunction(
+            candidate["propositions"], actual_horizon, candidate["clauses"]
+        ):
+            continue
 
         if _effective_clause_count(candidate["clauses"], actual_horizon) > _MAX_EFF_CLAUSES:
             continue
@@ -921,6 +1061,7 @@ def synthesize_pair(
     *,
     balanced_twin: bool = False,
     paired_decoys: bool = False,
+    mirrored_twins: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """
     Return (certified SAT dict, certified UNSAT dict) or raise RuntimeError.
@@ -930,6 +1071,10 @@ def synthesize_pair(
 
     paired_decoys=True (requires balanced_twin=True) also makes both twins name the same
     (proposition, step) slots equally often; see _make_paired_decoy_twins.
+
+    mirrored_twins=True (requires balanced_twin=True, n >= 4 and horizon >= 2) builds both
+    twins as mirror images that differ only in where the assertion sits; see
+    _sample_mirrored_twins.
     """
     res = _synthesize_core(
         n=n,
@@ -938,6 +1083,7 @@ def synthesize_pair(
         seed=seed,
         balanced_twin=balanced_twin,
         paired_decoys=paired_decoys,
+        mirrored_twins=mirrored_twins,
         target_true_count=target_true_count,
     )
     if res is None:

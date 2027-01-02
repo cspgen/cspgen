@@ -8,12 +8,15 @@ isolation, boundary validation, and the solver polarity guard regression.
 """
 
 import random
+from collections import Counter
 
+import networkx as nx
 import pytest
 
 from generators.binary_clause_logic import backward_synthesizer
 from generators.binary_clause_logic.backward_synthesizer import (
     _all_variables_forced,
+    _preserves_critical_disjunction,
     synthesize,
     synthesize_pair,
 )
@@ -239,3 +242,64 @@ def test_generator_cli_target_true_count_roundtrip():
     ok, reason = verify_candidate(payload["spec"])
     assert ok is True, reason
 
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"n": 7}, "requires balanced_twin=True"),
+        ({"n": 6, "balanced_twin": True}, "requires n >= 7"),
+        ({"balanced_twin": True}, "requires n >= 7"),
+    ],
+)
+def test_mirrored_twins_rejects_unsupported_arguments(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        synthesize_pair(seed=0, mirrored_twins=True, **kwargs)
+
+
+def _clause_literals(clause: dict) -> list[tuple[str, bool]]:
+    """Return a clause as a list of 2-CNF literals (variable, negated)."""
+    if clause["type"] == "assertion":
+        return [(clause["lit"]["var"], clause["lit"]["negated"])]
+    if clause["type"] == "implication":
+        ante, cons = clause["ante"], clause["cons"]
+        return [(ante["var"], not ante["negated"]), (cons["var"], cons["negated"])]
+    return [(lit["var"], lit["negated"]) for lit in clause["literals"]]
+
+
+def _graph_without_assertion(spec: dict) -> nx.Graph:
+    """Join the literals of each clause, and each literal with its negation."""
+    graph = nx.Graph()
+    for name in spec["propositions"]:
+        graph.add_edge((name, True), (name, False), kind="negation")
+    for clause in spec["clauses"]:
+        if clause["type"] != "assertion":
+            graph.add_edge(*_clause_literals(clause), kind="clause")
+    return graph
+
+
+@pytest.mark.parametrize("n", [7, 8, 9, 14])
+def test_mirrored_twins_differ_only_in_two_antecedent_signs(n):
+    theory = BinaryClauseLogicTheory()
+    for seed in range(8):
+        sat, unsat = synthesize_pair(
+            n=n, seed=seed, balanced_twin=True, mirrored_twins=True
+        )
+        assert theory.solve(sat).sat is True
+        assert theory.solve(unsat).sat is False
+        assert _all_variables_forced(
+            _build_implication_graph(sat["propositions"], sat["clauses"]), sat["propositions"]
+        )
+        assert _preserves_critical_disjunction(sat["propositions"], sat["clauses"])
+        assert [c["type"] for c in sat["clauses"]] == [c["type"] for c in unsat["clauses"]]
+        assert sum(a != b for a, b in zip(sat["clauses"], unsat["clauses"], strict=True)) == 2
+        literals = [
+            Counter(lit for c in spec["clauses"] for lit in _clause_literals(c))
+            for spec in (sat, unsat)
+        ]
+        assert literals[0] == literals[1]
+        # Every count of triangles, diamonds or longer patterns is therefore equal.
+        assert nx.is_isomorphic(
+            _graph_without_assertion(sat),
+            _graph_without_assertion(unsat),
+            edge_match=lambda a, b: a["kind"] == b["kind"],
+        )

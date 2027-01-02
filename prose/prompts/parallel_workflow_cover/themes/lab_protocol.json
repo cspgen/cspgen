@@ -23,6 +23,22 @@
     "DryDeck",
     "WeighHood",
     "MixBench",
-    "HoldRack"
+    "HoldRack",
+    "IncubatorNook",
+    "GelImager",
+    "FreezeDryer",
+    "VortexStand",
+    "LaminarBooth",
+    "PipetteRobot",
+    "AutoclaveRoom",
+    "ColonyPicker",
+    "ThermoCycler",
+    "SlideScanner",
+    "MicrotomeTable",
+    "ElutionColumn",
+    "BufferTank",
+    "ReagentCart",
+    "VialCapper",
+    "BarcodeDesk"
   ]
 }

@@ -287,3 +287,93 @@ def test_varied_ends_pair_is_certified_twin(check_nontriviality):
     assert _THEORY.solve(unsat).sat is False
     assert sat["dependencies"] == unsat["dependencies"]
     assert sat["workers"] == unsat["workers"] + 1
+
+
+# ---------------------------------------------------------------------------
+# randomize_trap_shape
+# ---------------------------------------------------------------------------
+
+def _randomized_pair(n, width, seed=0, **kwargs):
+    return synthesize_pair(
+        n=n, target_antichain_size=width, seed=seed, randomize_trap_shape=True, **kwargs
+    )
+
+
+@pytest.mark.parametrize("check_nontriviality", [True, False])
+@pytest.mark.parametrize(
+    ("n", "width", "slack", "deficit"),
+    [(14, 3, 0, 1), (17, 7, 1, 2), (22, 4, 2, 2), (23, 8, 2, 1), (20, 6, 0, 4)],
+)
+def test_randomized_trap_pair_is_certified_twin(n, width, slack, deficit, check_nontriviality):
+    sat, unsat = _randomized_pair(
+        n, width, slack=slack, deficit=deficit, check_nontriviality=check_nontriviality
+    )
+    assert sat["entities"] == unsat["entities"] == [f"task_{i}" for i in range(n)]
+    assert sat["dependencies"] == unsat["dependencies"]
+    assert sat["Antichain_size"] == width
+    assert (sat["workers"], unsat["workers"]) == (width + slack, width - deficit)
+    assert _THEORY.solve(sat).sat is True
+    assert _THEORY.solve(unsat).sat is False
+    if check_nontriviality:
+        assert _THEORY.trivial_sat_bound(sat) > sat["workers"]
+        assert _THEORY.trivial_unsat_bound(unsat) <= unsat["workers"]
+    reduced = nx.transitive_reduction(nx.DiGraph(sat["dependencies"]))
+    assert {tuple(d) for d in sat["dependencies"]} == set(reduced.edges())
+
+
+def test_randomized_trap_shape_does_not_follow_the_width():
+    def mean_counts(width, **kwargs):
+        totals = [0.0, 0.0, 0.0]
+        for seed in range(8):
+            sat, _ = synthesize_pair(
+                n=20, target_antichain_size=width, seed=seed, check_nontriviality=True, **kwargs
+            )
+            graph = nx.DiGraph(sat["dependencies"])
+            totals[0] += graph.number_of_edges() / 8
+            totals[1] += max(max(d for _, d in graph.in_degree()),
+                             max(d for _, d in graph.out_degree())) / 8
+            totals[2] += max(map(len, nx.topological_generations(graph))) / 8
+        return totals
+
+    narrow, wide = (mean_counts(w, randomize_trap_shape=True) for w in (4, 8))
+    assert abs(wide[0] - narrow[0]) <= 3
+    assert wide[1] - narrow[1] <= 1.5
+    assert wide[2] - narrow[2] <= 1.75
+    # The plain trap gives its width away through both the degree and the widest level.
+    assert mean_counts(8)[1:] == [8, 8]
+
+
+def test_randomized_trap_is_deterministic():
+    first, second = (_randomized_pair(18, 6, seed=5, slack=1) for _ in range(2))
+    assert first == second
+    assert first != _randomized_pair(18, 6, seed=6, slack=1)
+
+
+def test_randomized_trap_rejects_impossible_requests():
+    with pytest.raises(ValueError, match="requires target_antichain_size"):
+        synthesize_pair(n=20, randomize_trap_shape=True)
+    for ignored in ("varied_ends", "prefer_general_small"):
+        with pytest.raises(ValueError, match="cannot be combined"):
+            _randomized_pair(20, 4, **{ignored: True})
+    with pytest.raises(ValueError, match="fits in n=11"):
+        _randomized_pair(11, 4, slack=1)
+    with pytest.raises(ValueError, match="fits in n=40"):
+        _randomized_pair(40, 3, slack=2)
+    with pytest.raises(ValueError, match="max_retries"):
+        synthesize_pair(n=18, target_antichain_size=6, max_retries=0, randomize_trap_shape=True)
+
+
+def test_randomized_trap_tight_instance_succeeds_and_honours_max_retries():
+    for seed in (2, 3):
+        sat, unsat = synthesize_pair(
+            n=12,
+            target_antichain_size=4,
+            slack=1,
+            deficit=2,
+            check_nontriviality=True,
+            randomize_trap_shape=True,
+            seed=seed,
+        )
+        assert (sat["sat"], unsat["sat"], sat["Antichain_size"]) == (True, False, 4)
+        assert len(sat["entities"]) == 12
+

@@ -23,6 +23,22 @@
     "DrainPort",
     "GaugePort",
     "RelayNode",
-    "ShieldWall"
+    "ShieldWall",
+    "CryoStat",
+    "BeamSplitter",
+    "VentStack",
+    "HeatSink",
+    "GasCylinder",
+    "MagnetCoil",
+    "ScopeTurret",
+    "TitrationArm",
+    "CableTray",
+    "FuseBox",
+    "ChillerLoop",
+    "WeightRack",
+    "ArgonTent",
+    "WasteSump",
+    "ShutterBlade",
+    "QuartzTube"
   ]
 }
