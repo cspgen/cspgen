@@ -180,7 +180,10 @@ def _capped_frontier_pair(
     for _ in range(_FRONTIER_CAP_DRAWS - 1):
         if measure(best[0]) <= cap:
             break
-        pair = synthesize(seed_rng.randint(0, 2**31 - 1))
+        try:
+            pair = synthesize(seed_rng.randint(0, 2**31 - 1))
+        except RuntimeError:
+            continue
         if measure(pair[0]) < measure(best[0]):
             best = pair
     return best

@@ -1392,3 +1392,21 @@ def test_size_profile_choices_agree_across_cli_schema_and_builder(tmp_path: Path
     assert bcd.main(argv) == 0
     manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["size_profile"] == "frontier"
+
+
+def test_capped_frontier_pair_keeps_best_on_followup_failure() -> None:
+    calls = 0
+
+    def flaky_synth(_seed: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ({"size": 100}, {"size": 100})
+        if calls == 3:
+            return ({"size": 80}, {"size": 80})
+        raise RuntimeError("transient synthesis retry exhaustion")
+
+    sat, unsat = bcd._capped_frontier_pair(flaky_synth, lambda spec: spec["size"], cap=50, seed_val=7)
+    assert calls == bcd._FRONTIER_CAP_DRAWS
+    assert sat["size"] == 80 and unsat["size"] == 80
+

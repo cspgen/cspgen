@@ -1044,7 +1044,7 @@ STAGES: list[dict[str, Any]] = [
                             "kind": {"type": "string", "enum": ["single_theory", "macro_dag"]},
                             "name": {"type": "string"},
                             "batch_id": {"type": ["string", "null"], "description": "Null when build manifests were given but none covers this slice."},
-                            "current_settings": {"type": ["object", "null"], "description": "size_profile, slack_range, deficit_range and bridge_modes before any move; null when unknown."},
+                            "current_settings": {"type": ["object", "null"], "description": "size_profile, slack_range, deficit_range, bridge_modes, and any setting that differs between build manifests, before any move; null when unknown."},
                             "band": {"type": "string", "enum": ["collapsed", "below_band", "in_band", "above_band", "saturated", "insufficient_data"]},
                             "action": {"type": "string", "enum": ["ease", "hold", "harden", "exhausted"]},
                             "confidence": {"type": "string", "enum": ["ok", "low"]},

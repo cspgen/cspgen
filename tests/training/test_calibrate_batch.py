@@ -251,7 +251,8 @@ def test_equal_small_profiles_skip_the_no_op_rung(theory: str) -> None:
     assert (_changes(record), record["ladder_exhausted"]) == ({"size_profile": "frontier"}, False)
     record = _only(_report(_trials(theory, 20, 20)))
     assert (record["action"], record["rungs_requested"], record["rungs_applied"]) == ("harden", 2, 1)
-    assert record["ladder_exhausted"] is True
+    assert record["ladder_exhausted"] is False
+    assert "re-evaluate at the new settings" in record["notes"][0]
     # default -> eval_matched would change nothing, so easing is exhausted instead.
     record = _only(_report(_trials(theory, 0, 20)), {"size_profile": "default"})
     assert (record["action"], record["changes"], record["rungs_applied"]) == ("exhausted", [], 0)
@@ -1077,3 +1078,117 @@ def test_cli_schema_matches_ladder_constants() -> None:
     assert props["min_trials"]["default"] == cal.DEFAULT_MIN_TRIALS
     # The builder and the ladder must know exactly the same profiles.
     assert set(_BUILDER_SCHEMA["size_profile"]["enum"]) == set(cal.SIZE_PROFILE_LADDER)
+
+
+def test_settings_by_slice_is_order_independent_when_pair_counts_differ() -> None:
+    """Differing pair counts across manifests must not make batch grouping depend on CLI order."""
+    m1 = _manifest(counts_by_slice={"single_theory:step_precedence": 10})
+    m2 = _manifest(counts_by_slice={"single_theory:weighted_exclusion": 20})
+    m3 = _manifest(counts_by_slice={"macro_dag:skip": 6})
+    report = _report(
+        _trials("step_precedence", 10, 20),
+        _trials("weighted_exclusion", 10, 20),
+        _trials("skip", 10, 20),
+    )
+    results = [
+        cal.calibrate_batch(report, built=cal.settings_by_slice(order))
+        for order in ([m1, m2, m3], [m2, m1, m3], [m3, m2, m1])
+    ]
+    assert results[0] == results[1] == results[2]
+    assert _config(results[0], "step_precedence")["pairs_per_theory"] == 5
+    assert _config(results[0], "weighted_exclusion")["pairs_per_theory"] == 10
+    assert _config(results[0], "skip")["pairs_per_motif"] == 3
+
+
+def test_differing_non_knob_settings_appear_in_slice_current_settings() -> None:
+    """Non-knob settings omitted from top-level current_settings must still appear per slice."""
+    m_a = _built("single_theory:weighted_exclusion", max_prompt_chars=5000, seed=42, levels=[0, 1])
+    m_b = _built("macro_dag:skip", max_prompt_chars=None, seed=43, levels=[2])
+    report = _report(_trials("weighted_exclusion", 10, 20), _trials("skip", 10, 20))
+    result = cal.calibrate_batch(report, built=cal.settings_by_slice([m_a, m_b]))
+    for key in ("max_prompt_chars", "seed", "levels"):
+        assert key not in result["current_settings"]
+    w_settings = _slice(result, "weighted_exclusion")["current_settings"]
+    s_settings = _slice(result, "skip")["current_settings"]
+    assert (w_settings["max_prompt_chars"], w_settings["seed"], w_settings["levels"]) == (
+        5000, 42, [0, 1]
+    )
+    assert (s_settings["max_prompt_chars"], s_settings["seed"], s_settings["levels"]) == (
+        None, 43, [2]
+    )
+
+
+def test_swapped_per_slice_prose_level_mismatches_still_warn() -> None:
+    """Complementary per-slice level mismatches must not cancel out in the global union."""
+    built = cal.settings_by_slice([
+        _built("single_theory:step_precedence", levels=[0]),
+        _built("single_theory:weighted_exclusion", levels=[2]),
+    ])
+    report = _report(
+        _trials("step_precedence", 10, 20, level=2),
+        _trials("weighted_exclusion", 10, 20, level=0),
+    )
+    warnings = " ".join(cal.calibrate_batch(report, built=built)["warnings"])
+    assert "Prose levels differ between report and batch" in warnings
+    assert "single_theory:step_precedence" in warnings
+    assert "single_theory:weighted_exclusion" in warnings
+
+
+def test_output_problem_confidence_and_note_gating_across_bands() -> None:
+    # in_band with all failures due to parse_error must report confidence="low" with note.
+    in_band = _only(
+        _report(
+            _trials("step_precedence", 20, 20),
+            _trials("step_precedence", 0, 20, reason="parse_error"),
+        )
+    )
+    assert (in_band["band"], in_band["action"], in_band["confidence"]) == ("in_band", "hold", "low")
+    assert "20 of 20 failures are output problems" in in_band["notes"][0]
+
+    # saturated with 1/20 parse_error stays confident and does not emit the contradictory note.
+    saturated = _only(
+        _report(
+            _trials("step_precedence", 19, 19),
+            _trials("step_precedence", 0, 1, reason="parse_error"),
+        )
+    )
+    assert (saturated["band"], saturated["action"], saturated["confidence"]) == (
+        "saturated", "harden", "ok"
+    )
+    assert not any("says little about difficulty" in note for note in saturated["notes"])
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "max_tokens", "MAX_TOKENS"])
+def test_truncation_recognizes_multi_provider_finish_reasons(finish_reason: str) -> None:
+    record = _only(
+        _report(_trials("critical_path_scheduling", 0, 20, reason="sat_mismatch", finish_reason=finish_reason))
+    )
+    assert (record["action"], record["confidence"]) == ("hold", "low")
+    assert "20 of 20 failures are output problems (20 hit" in record["notes"][0]
+
+
+@pytest.mark.parametrize("bad_motif", [0, False, [], {}])
+def test_falsy_non_string_motif_is_rejected(bad_motif: Any) -> None:
+    report = _report(_trials("skip", 10, 20))
+    report["trials"][0]["motif"] = bad_motif
+    with pytest.raises(cal.CalibrationError, match="motif must be a string or null"):
+        cal.calibrate_batch(report)
+
+
+def test_built_rejects_unknown_slice_keys_and_uncovered_does_not_mask_insufficient() -> None:
+    report = _report(_trials("step_precedence", 2, 4), _trials("weighted_exclusion", 20, 20))
+    with pytest.raises(cal.CalibrationError, match="unknown slice"):
+        cal.calibrate_batch(
+            report,
+            built={"single_theory:step_precedence": {}, "single_theory:not_a_theory": {}},
+        )
+    result = cal.calibrate_batch(report, built={"single_theory:step_precedence": {}})
+    assert any("No slice has enough valid trials" in msg for msg in result["warnings"])
+
+
+def test_cli_help_renders_single_percent_signs() -> None:
+    proc = _run_cli("--help")
+    assert proc.returncode == 0
+    assert "30%-70%" in proc.stdout
+    assert "30%%" not in proc.stdout
+
