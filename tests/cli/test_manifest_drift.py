@@ -945,6 +945,52 @@ def test_calibrate_batch_json_output_and_error_conform(tmp_path: Path) -> None:
     _assert_error_envelope(error, "INVALID_ARGS")
     _assert_stage_output_conforms("calibrate-batch", error)
 
+    # Also check multi-manifest output with differing settings and an uncovered slice (null batch_id/current_settings).
+    report2 = {
+        "model": "test/model",
+        "oracle": False,
+        "bridge_mode": "latent",
+        "summary": {
+            "by_theory": {"step_precedence": bucket, "weighted_exclusion": bucket},
+            "macro_dag_yield": {"by_motif": {}},
+        },
+        "trials": [trial] * 10 + [{**trial, "theory": "weighted_exclusion"}] * 10,
+    }
+    report2_path = tmp_path / "report2.json"
+    report2_path.write_text(json.dumps(report2), encoding="utf-8")
+    m1 = tmp_path / "manifest1.json"
+    m1.write_text(
+        json.dumps(
+            {
+                "mode": "training",
+                "seed": 42,
+                "size_profile": "eval_matched",
+                "slack_range": [0, 2],
+                "deficit_range": [1, 2],
+                "levels": [0],
+                "themes": ["logistics", "server_ops", "lab_protocol"],
+                "bridge_modes": ["explicit", "latent"],
+                "shard_size": 500,
+                "format": "jsonl",
+                "export_format": "rlvr",
+                "twin_split": "paired",
+                "prompt_style": "json_only",
+                "require_unsat_cert": True,
+                "include_rlvr_fields": False,
+                "max_prompt_chars": 5000,
+                "check_nontriviality": True,
+                "counts_by_slice": {"single_theory:step_precedence": 4},
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc2 = _run_cli("calibrate-batch", str(report2_path), "--build-manifest", str(m1), "--json")
+    assert proc2.returncode == 0, proc2.stdout + proc2.stderr
+    payload2 = json.loads(proc2.stdout)
+    uncovered = next(s for s in payload2["slices"] if s["name"] == "weighted_exclusion")
+    assert uncovered["batch_id"] is None and uncovered["current_settings"] is None
+    _assert_stage_output_conforms("calibrate-batch", payload2)
+
 
 def test_audit_dataset_json_envelopes_and_invalid_cli_args(tmp_path: Path) -> None:
     missing_input = tmp_path / "missing_batch_dir"

@@ -79,6 +79,7 @@ _BUILDER_CHECKED = (
 )
 _INFRA_REASONS = frozenset({"receiver_error", "missing_response", "invalid_response_entry"})
 _FORMAT_REASONS = frozenset({"parse_error", "invalid_sat_flag"})
+_TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "MAX_TOKENS"})
 # eval-pilot motif labels for topologies that match no named motif.
 _UNCLASSIFIED_MOTIFS = ("other", "unknown")
 _REPORT_MOTIFS = (*MACRO_DAG_MOTIFS, *_UNCLASSIFIED_MOTIFS)
@@ -200,14 +201,15 @@ def settings_by_slice(
     """Map every slice that the manifests built to the settings it was built with.
 
     `flags` override every manifest. A pair count that one manifest cannot record, because
-    it has no slices of that kind, comes from the first manifest that does record it.
+    it has no slices of that kind, is copied from the other manifests when they all agree
+    on one value.
     """
     recorded = [settings_from_manifest(manifest) for manifest in manifests]
     pair_counts: dict[str, Any] = {}
-    for settings in recorded:
-        for key in ("pairs_per_theory", "pairs_per_motif"):
-            if key in settings:
-                pair_counts.setdefault(key, settings[key])
+    for key in ("pairs_per_theory", "pairs_per_motif"):
+        values = {settings[key] for settings in recorded if key in settings}
+        if len(values) == 1:
+            pair_counts[key] = next(iter(values))
     known = {f"{kind}:{name}" for kind, name in _BUILDER_SLICES}
     built: dict[str, dict[str, Any]] = {}
     for manifest, settings in zip(manifests, recorded, strict=True):
@@ -352,7 +354,13 @@ def _tally_trials(trials: Any) -> dict[tuple[str, str], dict[str, Any]]:
         if kind not in ("single_theory", "macro_dag"):
             raise CalibrationError(f"{where}.kind is invalid: {kind!r}")
         # eval-pilot files MacroDAG trials without a motif under "unknown".
-        name = trial.get("theory") if kind == "single_theory" else trial.get("motif") or "unknown"
+        if kind == "single_theory":
+            name = trial.get("theory")
+        else:
+            raw_motif = trial.get("motif")
+            if raw_motif is not None and not isinstance(raw_motif, str):
+                raise CalibrationError(f"{where}.motif must be a string or null")
+            name = raw_motif or "unknown"
         passed, reason, level = trial.get("passed"), trial.get("reason"), trial.get("level")
         if not isinstance(name, str) or not isinstance(passed, bool) or not _is_int(level):
             raise CalibrationError(f"{where} has an invalid theory/motif, passed or level field")
@@ -363,7 +371,7 @@ def _tally_trials(trials: Any) -> dict[tuple[str, str], dict[str, Any]]:
             raise CalibrationError(f"{where} is marked passed but failed with {reason!r}")
         failed = not passed and not infra
         bad_format = failed and reason in _FORMAT_REASONS
-        truncated = failed and trial.get("finish_reason") == "length"
+        truncated = failed and trial.get("finish_reason") in _TRUNCATED_FINISH_REASONS
         tally = tallies.setdefault((kind, name), _new_tally())
         tally["levels"].add(level)
         for key, hit in (
@@ -462,7 +470,9 @@ def _rate_direction(rate: float) -> int:
     return _HARDER if rate > 0.7 else _EASIER if rate < 0.3 else 0
 
 
-def _data_notes(kind: str, tally: Mapping[str, Any], min_trials: int) -> list[str]:
+def _data_notes(
+    kind: str, tally: Mapping[str, Any], min_trials: int, *, output_unreliable: bool
+) -> list[str]:
     """Describe the limits of one slice's measurement."""
     notes: list[str] = []
     valid = tally["total"] - tally["infra"]
@@ -477,7 +487,7 @@ def _data_notes(kind: str, tally: Mapping[str, Any], min_trials: int) -> list[st
         )
         notes.append(f"Fewer than {min_trials} valid trials; settings held. {advice}")
     failed = valid - tally["passed"]
-    if failed and 2 * tally["bad_output"] >= failed:
+    if output_unreliable:
         notes.append(
             f"{tally['bad_output']} of {failed} failures are output problems "
             f"({tally['truncated']} hit the completion token limit, {tally['format']} did not "
@@ -493,6 +503,11 @@ def _shortfall_note(
     """Explain why fewer rungs than requested were applied."""
     end = "hardest" if direction == _HARDER else "easiest"
     if not exhausted:
+        if kind == "single_theory":
+            return (
+                f"Reached the {end} rung for {kind}:{name}; re-evaluate at the new settings "
+                "before deciding whether the ladder is exhausted."
+            )
         return (
             f"The ladder ends at bridge_modes {_csv(moved['bridge_modes'])}, which this report "
             "did not measure. Rerun eval-pilot with that --bridge-mode before moving further."
@@ -518,9 +533,15 @@ def _recommend_slice(
     """Return (slice record, recommended settings) for one slice."""
     passed, valid = tally["passed"], tally["total"] - tally["infra"]
     band = classify_band(passed, valid, min_trials)
-    direction, requested = _BAND_MOVES[band]
+    band_direction, requested = _BAND_MOVES[band]
+    failed = valid - passed
+    mostly_output_failures = failed > 0 and 2 * tally["bad_output"] >= failed
+    # Output failures strictly bias pass rates downward, so they undermine in-band and
+    # below-band readings, while above-band/saturated pass rates remain valid.
+    output_unreliable = mostly_output_failures and band_direction != _HARDER
     # Mostly truncated or unparseable failures call for an output fix, not an easier puzzle.
-    output_blocked = direction == _EASIER and 2 * tally["bad_output"] >= valid - passed
+    output_blocked = band_direction == _EASIER and mostly_output_failures
+    direction = band_direction
     if output_blocked or not movable:
         direction, requested = 0, 0
     moved, applied = climb_ladder(kind, name, settings, direction, requested)
@@ -529,19 +550,20 @@ def _recommend_slice(
     confident = (
         ci is not None
         and band != "insufficient_data"
-        and not output_blocked
+        and not output_unreliable
         and _rate_direction(ci[0]) == _rate_direction(ci[1])
     )
     # A ladder end says something about the model only if that end was measured.
     exhausted = applied < requested and (
-        kind == "single_theory" or set(moved["bridge_modes"]) == {measured_bridge_mode}
+        (kind == "single_theory" and applied == 0)
+        or (kind == "macro_dag" and set(moved["bridge_modes"]) == {measured_bridge_mode})
     )
     if applied:
         action = "harden" if direction == _HARDER else "ease"
     else:
         action = "exhausted" if exhausted else "hold"
 
-    notes = _data_notes(kind, tally, min_trials)
+    notes = _data_notes(kind, tally, min_trials, output_unreliable=output_unreliable)
     if applied < requested:
         notes.append(_shortfall_note(kind, name, moved, direction, exhausted))
     levels = sorted(tally["levels"])
@@ -592,16 +614,30 @@ def _report_warnings(
     `settings` maps each slice that goes into a batch to its current settings.
     """
     warnings = [_REUSE_WARNING]
-    if all(rec["band"] == "insufficient_data" for rec in records):
+    batched = [rec for rec in records if rec["slice"] in settings]
+    if batched and all(rec["band"] == "insufficient_data" for rec in batched):
         warnings.append("No slice has enough valid trials; every setting is held.")
-    measured = [rec for rec in records if rec["total_trials"] and rec["slice"] in settings]
+    measured = [rec for rec in batched if rec["total_trials"]]
     levels = sorted({lvl for rec in measured for lvl in rec["evaluated_levels"]})
     built_levels = _union(settings[rec["slice"]]["levels"] for rec in measured)
-    if set(levels) != set(built_levels):
-        warnings.append(
-            f"Pass rates were measured at prose level(s) {_csv(levels)} but batches use "
-            f"levels {_csv(built_levels)}."
-        )
+    level_mismatches = [
+        rec
+        for rec in measured
+        if set(rec["evaluated_levels"]) != set(settings[rec["slice"]]["levels"])
+    ]
+    if level_mismatches:
+        if set(levels) != set(built_levels):
+            warnings.append(
+                f"Pass rates were measured at prose level(s) {_csv(levels)} but batches use "
+                f"levels {_csv(built_levels)}."
+            )
+        else:
+            details = ", ".join(
+                f"{rec['slice']} (measured {_csv(rec['evaluated_levels'])}, "
+                f"batch {_csv(settings[rec['slice']]['levels'])})"
+                for rec in level_mismatches
+            )
+            warnings.append(f"Prose levels differ between report and batch for {details}.")
     modes = _union(
         settings[rec["slice"]]["bridge_modes"] for rec in measured if rec["kind"] == "macro_dag"
     )
@@ -619,8 +655,7 @@ def _report_warnings(
         )
     if any(
         rec["kind"] == "macro_dag" and settings[rec["slice"]]["max_prompt_chars"] is not None
-        for rec in records
-        if rec["slice"] in settings
+        for rec in batched
     ):
         warnings.append("max_prompt_chars is dropped from MacroDAG batches (not supported there).")
     return warnings
@@ -635,6 +670,14 @@ def _shared_settings(settings: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Return the settings that every slice agrees on."""
     first = settings[0]
     return {key: val for key, val in first.items() if all(other[key] == val for other in settings)}
+
+
+def _slice_current_settings(
+    now: Mapping[str, Any], shared: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return the calibration knobs plus any setting that differs across manifests."""
+    keys = (*_KNOBS, *(key for key in now if key not in shared and key not in _KNOBS))
+    return {key: _json_value(now[key]) for key in keys}
 
 
 def calibrate_batch(
@@ -676,10 +719,15 @@ def calibrate_batch(
     if built is None:
         settings = dict.fromkeys(evaluated, defaults)
     else:
+        known_slices = {f"{kind}:{name}" for kind, name in _BUILDER_SLICES}
+        unknown_slices = sorted(set(built) - known_slices, key=str)
+        if unknown_slices:
+            raise CalibrationError(f"built contains unknown slice(s): {unknown_slices}")
         settings = {name: resolve_settings(known) for name, known in built.items()}
         if not evaluated & settings.keys():
             raise CalibrationError("the build manifests cover none of the slices in the report")
 
+    shared = _shared_settings(list(settings.values()))
     records: list[dict[str, Any]] = []
     groups: dict[tuple[Any, ...], tuple[dict[str, Any], list[dict[str, Any]]]] = {}
     for kind, name in _BUILDER_SLICES:
@@ -696,7 +744,7 @@ def calibrate_batch(
             report["bridge_mode"],
             movable=now is not None,
         )
-        record["current_settings"] = now and {knob: _json_value(now[knob]) for knob in _KNOBS}
+        record["current_settings"] = None if now is None else _slice_current_settings(now, shared)
         records.append(record)
         if now is None:
             record["batch_id"] = None
@@ -743,10 +791,7 @@ def calibrate_batch(
             "total_trials": sum(rec["total_trials"] for rec in records),
             "infra_error_trials": sum(rec["infra_error_trials"] for rec in records),
         },
-        "current_settings": {
-            key: _json_value(val)
-            for key, val in _shared_settings(list(settings.values())).items()
-        },
+        "current_settings": {key: _json_value(val) for key, val in shared.items()},
         "slices": records,
         "batches": batches,
         "warnings": warnings,
@@ -781,7 +826,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for calibrate-batch."""
     parser = argparse.ArgumentParser(
         description="Recommend next build-training-batch configurations from an eval-pilot "
-        "report, targeting the 30%%-70%% pass-rate band."
+        "report, targeting the 30%-70% pass-rate band."
     )
     add = parser.add_argument
     add("report", help="eval-pilot JSON report path.")
@@ -848,12 +893,10 @@ def _manifest_warnings(
 ) -> list[str]:
     """Flag settings and slices that the build manifests or the report say nothing about."""
     warnings: list[str] = []
-    # Every slice records the same keys, because settings_by_slice fills in pair counts.
-    recorded = next(iter(built.values()))
     lost = [
         f"{key}={_text(val)}"
         for key, val in result["current_settings"].items()
-        if key not in recorded
+        if any(key not in slice_recorded for slice_recorded in built.values())
     ]
     if lost:
         warnings.append(

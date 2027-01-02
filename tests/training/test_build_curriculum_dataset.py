@@ -1475,3 +1475,4 @@ def test_size_profile_choices_agree_across_cli_schema_and_builder(tmp_path: Path
     assert bcd.main(argv) == 0
     manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["size_profile"] == "frontier"
+
