@@ -30,6 +30,7 @@ _DISPATCH: dict[str, str | None] = {
     "batch-prose":          "scripts.prose.batch_prose",
     "build-training-batch": "scripts.training.build_curriculum_dataset",
     "audit-dataset":        "scripts.training.audit_dataset",
+    "calibrate-batch":      "scripts.training.calibrate_batch",
     "doctor":               "scripts.doctor",
     "fetch-catalogs":       "tools.fetch_catalogs",
 }

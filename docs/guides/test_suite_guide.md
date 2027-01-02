@@ -45,7 +45,7 @@ For the scaffolding sequence (which test files to create and in what order) see 
 | `tests/orchestration/test_validate_inline_edge_list.py` | `validate_inline_edge_list()`: slug syntax, scale constraints, type consistency, port casing, mnemonic-axis check, registry membership, dimension compatibility, and unique input bindings |
 | `tests/eval/` | Receiver evaluation analysis tests (`test_analyze_eval.py`: paired twin metrics, yield, failure taxonomy, statistical summaries) |
 | `tests/macro_dag/` | MacroDAG synthesis, calibration, motif topology, budget scaling, TC4 [single-unsat-core] / TC5 [minimal-unsat-edit] twin-edit minimization, and nontriviality verification tests |
-| `tests/training/` | Stratified curriculum batch builder and dataset audit tests (`test_build_curriculum_dataset.py`, `test_audit_dataset.py`) |
+| `tests/training/` | Stratified curriculum batch builder, dataset audit, and next-batch calibration tests (`test_build_curriculum_dataset.py`, `test_audit_dataset.py`, `test_calibrate_batch.py`) |
 
 P8.5 behavioral unit tests (greedy extraction decoding) must mock or spy on the underlying LLM provider call inside `extract()` - specifically the `litellm.completion(...)` invocation in `prose/prose_to_spec.py` - and assert that `temperature=0.0` is explicitly passed. Testing at the `extract()` function signature alone is insufficient: `extract()` has no `temperature` parameter, so the assertion must reach the provider call boundary. Patch `prose.prose_to_spec.litellm.completion` (not `client.chat.completions.create`; the module uses `litellm`).
 

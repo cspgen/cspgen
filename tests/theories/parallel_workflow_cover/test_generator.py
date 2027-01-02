@@ -8,9 +8,14 @@ twin solves UNSAT, and the gate chain passes.
 
 import random
 
+import networkx as nx
 import pytest
 
-from generators.parallel_workflow_cover.backward_synthesizer import synthesize
+from generators.parallel_workflow_cover.backward_synthesizer import (
+    _sample_varied_ends_dag,
+    synthesize,
+    synthesize_pair,
+)
 from theories.parallel_workflow_cover.solver import ParallelWorkflowCoverTheory
 from theories.parallel_workflow_cover.spec_models import (
     CertifiedParallelWorkflowCoverSpec,
@@ -244,3 +249,41 @@ def test_budget_exhaustion_raises_runtime_error(monkeypatch):
     monkeypatch.setattr(mod, "prefilter", lambda spec: False)
     with pytest.raises(RuntimeError):
         synthesize(n=3, max_retries=5, seed=0)
+
+
+# ---------------------------------------------------------------------------
+# varied_ends sampling
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("n", [2, 9, 10, 24])
+def test_varied_ends_dag_is_acyclic_and_in_range(n):
+    names = {f"task_{i}" for i in range(n)}
+    for seed in range(40):
+        deps = _sample_varied_ends_dag(n, random.Random(seed))
+        graph = nx.DiGraph(deps)
+        assert nx.is_directed_acyclic_graph(graph)
+        assert set(graph) <= names
+        assert len({tuple(d) for d in deps}) == len(deps)
+
+
+def test_varied_ends_shares_entry_and_exit_tasks():
+    shared = 0
+    for seed in range(200):
+        graph = nx.DiGraph(_sample_varied_ends_dag(20, random.Random(seed)))
+        graph.add_nodes_from(f"task_{i}" for i in range(20))
+        sources = sum(1 for _, d in graph.in_degree() if d == 0)
+        sinks = sum(1 for _, d in graph.out_degree() if d == 0)
+        shared += sources <= 3 and sinks <= 3
+    assert 100 <= shared <= 170
+
+
+@pytest.mark.parametrize("check_nontriviality", [True, False])
+def test_varied_ends_pair_is_certified_twin(check_nontriviality):
+    sat, unsat = synthesize_pair(
+        n=18, seed=3, max_retries=3000, varied_ends=True,
+        check_nontriviality=check_nontriviality,
+    )
+    assert _THEORY.solve(sat).sat is True
+    assert _THEORY.solve(unsat).sat is False
+    assert sat["dependencies"] == unsat["dependencies"]
+    assert sat["workers"] == unsat["workers"] + 1

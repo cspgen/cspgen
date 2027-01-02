@@ -440,6 +440,8 @@ def _sample_candidate(
     actual_horizon: int,
     rng: random.Random,
     target_true_count: int | None = None,
+    *,
+    stepped_extras: bool = True,
 ) -> dict[str, Any]:
     propositions = [f"prop_{i}" for i in range(actual_n)]
     model = _sample_target_model(
@@ -467,7 +469,10 @@ def _sample_candidate(
             use_disj = False if (t == imp_t and idx == imp_idx) else rng.random() < 0.35
             clauses.append(_forcing_clause(parent, t - 1, child, t, model, use_disj))
 
-    _add_optional_extra_clauses(propositions, actual_horizon, model, clauses, rng)
+    if stepped_extras:
+        _add_optional_extra_clauses(propositions, actual_horizon, model, clauses, rng)
+    else:
+        _maybe_add_stepless_clause(propositions, actual_horizon, model, clauses, rng)
     return {
         "theory": "temporal_clause_logic",
         "propositions": propositions,
@@ -572,6 +577,12 @@ def _clause_is_stepped(clause: dict[str, Any]) -> bool:
     return "step" in clause["literals"][0]
 
 
+def _binary_literals(clause: dict[str, Any]) -> list[dict[str, Any]]:
+    if clause["type"] == "implication":
+        return [clause["ante"], clause["cons"]]
+    return list(clause["literals"])
+
+
 def _clause_touches_step(clause: dict[str, Any], target_step: int) -> bool:
     if not _clause_is_stepped(clause):
         return False
@@ -598,6 +609,8 @@ def _build_contradicting_temporal_clause(
     v_step: int,
     v_val: bool,
     rng: random.Random,
+    *,
+    shuffle_literals: bool = True,
 ) -> dict[str, Any]:
     u_true = {"var": u_var, "negated": not u_val, "step": u_step}
     u_false = {"var": u_var, "negated": u_val, "step": u_step}
@@ -605,7 +618,7 @@ def _build_contradicting_temporal_clause(
     if ctype == "implication":
         return {"type": "implication", "ante": u_true, "cons": v_false}
     lits = [u_false, v_false]
-    if rng.random() < 0.5:
+    if shuffle_literals and rng.random() < 0.5:
         lits.reverse()
     return {"type": "disjunction", "literals": lits}
 
@@ -708,6 +721,77 @@ def _make_balanced_twin(
     )
 
 
+def _negate_antecedent(clause: dict[str, Any]) -> dict[str, Any]:
+    """Return the clause with its antecedent (or first disjunct) negated."""
+    flipped = copy.deepcopy(clause)
+    lit = flipped["ante"] if clause["type"] == "implication" else flipped["literals"][0]
+    lit["negated"] = not lit["negated"]
+    return flipped
+
+
+def _make_paired_decoy_twins(
+    candidate: dict[str, Any],
+    model: dict[str, list[bool]],
+    rng: random.Random,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """
+    Add two decoy clauses to a uniquely forced candidate and return (sat, unsat) twins.
+
+    _make_balanced_twin drops the only clause naming some final-step slot, so an unnamed
+    (proposition, step) slot gives UNSAT away. Here no clause is dropped. Writing uT / uF
+    for the literals of slot u that are true / false in the forced model, the decoys are
+
+        SAT:    uF -> vF  (vacuous)          aT -> wT  (redundant)
+        UNSAT:  uT -> vF  (contradiction)    aF -> wT  (vacuous)
+
+    with u, a at step horizon - 1 and v, w at step horizon. Both twins hence share every
+    clause position and type, every slot mention, and how often a slot is asserted or
+    assumed with the polarity opposite to its forced value.
+    """
+    propositions: list[str] = candidate["propositions"]
+    horizon: int = candidate["horizon"]
+    v, w = rng.sample(propositions, 2)
+
+    def _forces(parent: str, child: str) -> bool:
+        return any(
+            _clause_is_stepped(c)
+            and c["type"] != "assertion"
+            and [(lit["var"], lit["step"]) for lit in _binary_literals(c)]
+            == [(parent, horizon - 1), (child, horizon)]
+            for c in candidate["clauses"]
+        )
+
+    pairs = [
+        (u, a)
+        for u in propositions
+        for a in propositions
+        if u != a and not _forces(u, v) and not _forces(a, w)
+    ]
+    if not pairs:
+        raise ValueError("paired decoys: no antecedent slots distinct from the forcing parents")
+    u, a = rng.choice(pairs)
+
+    redundant = _forcing_clause(a, horizon - 1, w, horizon, model, rng.random() < 0.5)
+    contradiction = _build_contradicting_temporal_clause(
+        "disjunction" if rng.random() < 0.5 else "implication",
+        u, horizon - 1, model[u][horizon - 1],
+        v, horizon, model[v][horizon],
+        rng,
+        shuffle_literals=False,
+    )
+    base = candidate["clauses"]
+    order = list(range(len(base) + 2))
+    rng.shuffle(order)
+    twins = []
+    for decoys in (
+        [_negate_antecedent(contradiction), redundant],
+        [contradiction, _negate_antecedent(redundant)],
+    ):
+        clauses = copy.deepcopy(base) + decoys
+        twins.append({**copy.deepcopy(candidate), "clauses": [clauses[i] for i in order]})
+    return twins[0], twins[1]
+
+
 def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     n: int | None,
     horizon: int | None,
@@ -715,9 +799,12 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
     seed: int | None = None,
     *,
     balanced_twin: bool = False,
+    paired_decoys: bool = False,
     target_true_count: int | None = None,
 ) -> tuple[dict[str, Any], SolveResult, dict[str, Any], SolveResult, str] | None:
     _validate_params(n, horizon, budget, seed, target_true_count=target_true_count)
+    if paired_decoys and not balanced_twin:
+        raise ValueError("paired_decoys requires balanced_twin=True")
     rng = random.Random(seed)
 
     for _ in range(budget):
@@ -725,8 +812,27 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
             n, horizon, rng, target_true_count=target_true_count
         )
         candidate = _sample_candidate(
-            actual_n, actual_horizon, rng, target_true_count=target_true_count
+            actual_n,
+            actual_horizon,
+            rng,
+            target_true_count=target_true_count,
+            stepped_extras=not paired_decoys,
         )
+        paired_twin: dict[str, Any] | None = None
+        if paired_decoys:
+            base_result = _THEORY.solve(candidate)
+            if not base_result.sat:
+                continue
+            try:
+                candidate, paired_twin = _make_paired_decoy_twins(
+                    candidate, base_result.formal_record["Model"], rng
+                )
+            except ValueError:
+                continue
+            if not _preserves_critical_disjunction(
+                candidate["propositions"], actual_horizon, candidate["clauses"]
+            ):
+                continue
 
         if _effective_clause_count(candidate["clauses"], actual_horizon) > _MAX_EFF_CLAUSES:
             continue
@@ -749,11 +855,12 @@ def _synthesize_core(  # noqa: C901  # Structural: inherent budget search loop
             continue
 
         try:
-            twin = (
-                _make_balanced_twin(candidate, rng)
-                if balanced_twin
-                else _THEORY.make_twin(candidate)
-            )
+            if paired_twin is not None:
+                twin = paired_twin
+            elif balanced_twin:
+                twin = _make_balanced_twin(candidate, rng)
+            else:
+                twin = _THEORY.make_twin(candidate)
         except ValueError:
             continue
 
@@ -813,12 +920,16 @@ def synthesize_pair(
     target_true_count: int | None = None,
     *,
     balanced_twin: bool = False,
+    paired_decoys: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """
     Return (certified SAT dict, certified UNSAT dict) or raise RuntimeError.
 
     When balanced_twin=True, the UNSAT twin matches the SAT spec's exact clause count
     and clause-type counts while preserving a cross-step contradiction SCC.
+
+    paired_decoys=True (requires balanced_twin=True) also makes both twins name the same
+    (proposition, step) slots equally often; see _make_paired_decoy_twins.
     """
     res = _synthesize_core(
         n=n,
@@ -826,6 +937,7 @@ def synthesize_pair(
         budget=budget,
         seed=seed,
         balanced_twin=balanced_twin,
+        paired_decoys=paired_decoys,
         target_true_count=target_true_count,
     )
     if res is None:

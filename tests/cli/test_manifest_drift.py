@@ -65,6 +65,9 @@ from scripts.training.audit_dataset import build_parser as build_audit_dataset_p
 from scripts.training.build_curriculum_dataset import (
     build_parser as build_training_batch_parser,
 )
+from scripts.training.calibrate_batch import (
+    build_parser as build_calibrate_batch_parser,
+)
 from tools.fetch_catalogs import build_parser as build_fetch_catalogs_parser
 from tools.pair_exclusion.explore_lmin import build_parser as build_explore_parser
 from tools.verify_puzzle import build_parser as build_verify_parser
@@ -94,6 +97,7 @@ _NON_SYNTHESIZE_PARSERS: dict[str, Callable[[], argparse.ArgumentParser]] = {
     "batch-prose": build_batch_prose_parser,
     "build-training-batch": build_training_batch_parser,
     "audit-dataset": build_audit_dataset_parser,
+    "calibrate-batch": build_calibrate_batch_parser,
     "doctor": build_doctor_parser,
     "fetch-catalogs": build_fetch_catalogs_parser,
 }
@@ -109,7 +113,7 @@ def _infer_json_type(action: argparse.Action) -> str:
         ),
     ):
         return "boolean"
-    if action.nargs in ("+", "*"):
+    if action.nargs in ("+", "*") or isinstance(action, argparse._AppendAction):
         return "array"
     if action.type is int:
         return "integer"
@@ -906,6 +910,86 @@ def test_batch_prose_dry_run_json_is_side_effect_free_and_empty_glob_errors(
     assert empty_proc.returncode == 1
     assert empty_proc.stderr == ""
     _assert_error_envelope(json.loads(empty_proc.stdout), "INVALID_ARGS")
+
+
+def test_calibrate_batch_json_output_and_error_conform(tmp_path: Path) -> None:
+    trial = {
+        "kind": "single_theory",
+        "theory": "step_precedence",
+        "level": 0,
+        "passed": True,
+        "reason": None,
+    }
+    bucket = {"total_trials": 10, "passed_trials": 10, "pass_rate": 1.0, "pass_rate_ci95": None}
+    report = {
+        "model": "test/model",
+        "oracle": False,
+        "bridge_mode": "latent",
+        "summary": {
+            "by_theory": {"step_precedence": bucket},
+            "macro_dag_yield": {"by_motif": {}},
+        },
+        "trials": [trial] * 10,
+    }
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    proc = _run_cli("calibrate-batch", str(path), "--json")
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["slices"][0]["changes"]
+    _assert_stage_output_conforms("calibrate-batch", payload)
+
+    missing = _run_cli("calibrate-batch", str(tmp_path / "missing.json"), "--json")
+    assert missing.returncode == 1
+    error = json.loads(missing.stdout)
+    _assert_error_envelope(error, "INVALID_ARGS")
+    _assert_stage_output_conforms("calibrate-batch", error)
+
+    # Also check multi-manifest output with differing settings and an uncovered slice (null batch_id/current_settings).
+    report2 = {
+        "model": "test/model",
+        "oracle": False,
+        "bridge_mode": "latent",
+        "summary": {
+            "by_theory": {"step_precedence": bucket, "weighted_exclusion": bucket},
+            "macro_dag_yield": {"by_motif": {}},
+        },
+        "trials": [trial] * 10 + [{**trial, "theory": "weighted_exclusion"}] * 10,
+    }
+    report2_path = tmp_path / "report2.json"
+    report2_path.write_text(json.dumps(report2), encoding="utf-8")
+    m1 = tmp_path / "manifest1.json"
+    m1.write_text(
+        json.dumps(
+            {
+                "mode": "training",
+                "seed": 42,
+                "size_profile": "eval_matched",
+                "slack_range": [0, 2],
+                "deficit_range": [1, 2],
+                "levels": [0],
+                "themes": ["logistics", "server_ops", "lab_protocol"],
+                "bridge_modes": ["explicit", "latent"],
+                "shard_size": 500,
+                "format": "jsonl",
+                "export_format": "rlvr",
+                "twin_split": "paired",
+                "prompt_style": "json_only",
+                "require_unsat_cert": True,
+                "include_rlvr_fields": False,
+                "max_prompt_chars": 5000,
+                "check_nontriviality": True,
+                "counts_by_slice": {"single_theory:step_precedence": 4},
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc2 = _run_cli("calibrate-batch", str(report2_path), "--build-manifest", str(m1), "--json")
+    assert proc2.returncode == 0, proc2.stdout + proc2.stderr
+    payload2 = json.loads(proc2.stdout)
+    uncovered = next(s for s in payload2["slices"] if s["name"] == "weighted_exclusion")
+    assert uncovered["batch_id"] is None and uncovered["current_settings"] is None
+    _assert_stage_output_conforms("calibrate-batch", payload2)
 
 
 def test_audit_dataset_json_envelopes_and_invalid_cli_args(tmp_path: Path) -> None:

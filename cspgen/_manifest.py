@@ -804,7 +804,7 @@ STAGES: list[dict[str, Any]] = [
                 "shard_size": {"type": "integer", "default": 500, "description": "Maximum records per output shard (default: 500)."},
                 "format": {"type": "string", "enum": ["jsonl", "json"], "default": "jsonl", "description": "Output shard format (default: jsonl)."},
                 "max_attempts_per_pair": {"type": "integer", "default": 80, "description": "Max synthesis+dedup retry attempts per pair slot (default: 80)."},
-                "check_nontriviality": {"type": "boolean", "default": True, "description": "Enforce Gate 4 scalar non-triviality cliffs (default: true)."},
+                "check_nontriviality": {"type": "boolean", "default": True, "description": "Enforce Gate 4 scalar non-triviality cliffs (default: true). size_profile=frontier always enforces them for bipartite_vertex_cover, weighted_exclusion and pair_exclusion."},
                 "include_rlvr_fields": {
                     "type": "boolean",
                     "default": False,
@@ -835,9 +835,14 @@ STAGES: list[dict[str, Any]] = [
                 },
                 "size_profile": {
                     "type": "string",
-                    "enum": ["default", "eval_matched"],
+                    "enum": ["default", "eval_matched", "frontier"],
                     "default": "eval_matched",
-                    "description": "Problem size sampling profile: default or eval_matched (default: eval_matched).",
+                    "description": (
+                        "Single-theory instance size profile: default, eval_matched, or frontier "
+                        "(larger instances of all 8 theories). MacroDAG unit sizes ignore this "
+                        "setting, because scaled units would explode prompt length "
+                        "(default: eval_matched)."
+                    ),
                 },
                 "max_prompt_chars": {
                     "type": "integer",
@@ -860,7 +865,7 @@ STAGES: list[dict[str, Any]] = [
                 "twin_split": {"type": "string", "enum": ["paired", "shuffled", "separate_shards"]},
                 "require_unsat_cert": {"type": "boolean"},
                 "prompt_style": {"type": "string", "enum": ["json_only", "reasoning_json"]},
-                "size_profile": {"type": "string", "enum": ["default", "eval_matched"]},
+                "size_profile": {"type": "string", "enum": ["default", "eval_matched", "frontier"]},
                 "max_prompt_chars": {"type": ["integer", "null"]},
                 "shard_size": {"type": "integer"},
                 "total_records": {"type": "integer"},
@@ -900,6 +905,7 @@ STAGES: list[dict[str, Any]] = [
             "python3 -m cspgen build-training-batch --pairs-per-theory 2 --pairs-per-motif 2 --seed 42 --output-dir /tmp/training_batch",
             "python3 -m cspgen build-training-batch --theories pair_exclusion,weighted_exclusion --pairs-per-theory 4 --pairs-per-motif 0 --format json --output-dir /tmp/training_json",
             "python3 -m cspgen build-training-batch --pairs-per-theory 2 --pairs-per-motif 2 --export-format rlvr --twin-split separate_shards --output-dir /tmp/training_rlvr",
+            "python3 -m cspgen build-training-batch --size-profile frontier --pairs-per-theory 4 --pairs-per-motif 0 --output-dir /tmp/training_frontier",
         ],
     },
     {
@@ -974,6 +980,126 @@ STAGES: list[dict[str, Any]] = [
             "python3 -m cspgen audit-dataset generated/training --verify-oracles --strict --json",
             "python3 -m cspgen audit-dataset /tmp/training_batch --output /tmp/audit.json --markdown-output /tmp/audit.md",
             "python3 -m cspgen audit-dataset generated/pair_exclusion/ --json",
+        ],
+    },
+    {
+        "name": "calibrate-batch",
+        "description": (
+            "Recommend next build-training-batch configs from an eval-pilot report, moving each "
+            "theory or motif toward the 30%-70% pass-rate band. Uses problem-side knobs only "
+            "(size profile for theories, plus slack/deficit for critical_path_scheduling; bridge "
+            "mode for motifs) and never changes prose levels."
+        ),
+        "reads": "One eval-pilot JSON report; optionally one or more build-training-batch manifest.json files (--build-manifest).",
+        "writes": "Optional JSON result (--output); stdout (--json or a text summary with runnable commands).",
+        "positional_args": ["report"],
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "report": {"type": "string", "description": "Positional. eval-pilot JSON report path (non-oracle run)."},
+                "build_manifest": {"type": "array", "items": {"type": "string"}, "description": "Repeatable flag. Read current settings from these build-training-batch manifest.json files, one per batch (flags override them). Each slice uses the manifest that built it."},
+                "size_profile": {"type": "string", "enum": ["eval_matched", "default", "frontier"], "description": "Current size profile (default: eval_matched)."},
+                "slack_range": {"type": "string", "description": "Current SAT slack range MIN,MAX (default: 0,2)."},
+                "deficit_range": {"type": "string", "description": "Current UNSAT deficit range MIN,MAX (default: 1,2)."},
+                "levels": {"type": "string", "description": "Prose levels to carry through; never changed by calibration (default: 0,1,2)."},
+                "bridge_modes": {"type": "string", "description": "Current MacroDAG bridge modes (default: explicit,latent)."},
+                "prompt_style": {"type": "string", "enum": ["json_only", "reasoning_json"], "description": "Prompt style to carry through; never changed by calibration (default: json_only)."},
+                "pairs_per_theory": {"type": "integer", "description": "Pairs per single theory in the emitted configs (default: 2)."},
+                "pairs_per_motif": {"type": "integer", "description": "Pairs per MacroDAG motif in the emitted configs (default: 2)."},
+                "seed": {"type": "integer", "description": "Seed for the emitted configs (default: 42, or the build manifest's seed)."},
+                "output_root": {"type": "string", "default": "generated/training_next", "description": "Parent of the emitted per-batch output_dir values."},
+                "min_trials": {"type": "integer", "default": 10, "description": "Minimum valid trials before a slice is moved (default: 10)."},
+                "output": {"type": "string", "description": "Write the pure-ASCII JSON result to this path."},
+                "json": {"type": "boolean", "default": False, "description": "Emit the pure-ASCII JSON result or error envelope to stdout."},
+            },
+            "required": ["report"],
+        },
+        "output_schema": {
+            "type": "object",
+            "properties": {
+                "ok": {"type": "boolean"},
+                "error_code": {"type": ["string", "null"]},
+                "retryable": {"type": ["boolean", "null"]},
+                "message": {"type": ["string", "null"]},
+                "hint": {"type": ["string", "null"]},
+                "schema_version": {"type": "string"},
+                "target_band": {"type": "array", "items": {"type": "number"}},
+                "min_trials": {"type": "integer"},
+                "source": {
+                    "type": "object",
+                    "properties": {
+                        "model": {"type": ["string", "null"]},
+                        "bridge_mode": {"type": "string", "enum": ["explicit", "latent"]},
+                        "total_trials": {"type": "integer"},
+                        "infra_error_trials": {"type": "integer"},
+                    },
+                },
+                "current_settings": {"type": "object", "description": "Settings shared by every slice; those that differ between build manifests are only in slices[].current_settings."},
+                "slices": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "slice": {"type": "string"},
+                            "kind": {"type": "string", "enum": ["single_theory", "macro_dag"]},
+                            "name": {"type": "string"},
+                            "batch_id": {"type": ["string", "null"], "description": "Null when build manifests were given but none covers this slice."},
+                            "current_settings": {"type": ["object", "null"], "description": "size_profile, slack_range, deficit_range, bridge_modes, and any setting that differs between build manifests, before any move; null when unknown."},
+                            "band": {"type": "string", "enum": ["collapsed", "below_band", "in_band", "above_band", "saturated", "insufficient_data"]},
+                            "action": {"type": "string", "enum": ["ease", "hold", "harden", "exhausted"]},
+                            "confidence": {"type": "string", "enum": ["ok", "low"]},
+                            "total_trials": {"type": "integer"},
+                            "infra_error_trials": {"type": "integer"},
+                            "valid_trials": {"type": "integer"},
+                            "passed_trials": {"type": "integer"},
+                            "pass_rate": {"type": ["number", "null"]},
+                            "pass_rate_ci95": {"type": ["array", "null"], "items": {"type": "number"}},
+                            "evaluated_levels": {"type": "array", "items": {"type": "integer"}},
+                            "changes": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "knob": {"type": "string", "enum": ["size_profile", "slack_range", "deficit_range", "bridge_modes"]},
+                                        "from": {"type": ["string", "array"]},
+                                        "to": {"type": ["string", "array"]},
+                                    },
+                                },
+                            },
+                            "rungs_requested": {"type": "integer"},
+                            "rungs_applied": {"type": "integer"},
+                            "ladder_exhausted": {"type": "boolean"},
+                            "notes": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                },
+                "batches": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "batch_id": {"type": "string"},
+                            "slices": {"type": "array", "items": {"type": "string"}},
+                            "config": {"type": "object"},
+                            "argv": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                },
+                "warnings": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "notes": [
+            "build-training-batch settings are global per run, so slices needing the same settings share one entry in 'batches'. Each 'config' is a build-training-batch input object and 'argv' is the equivalent command.",
+            "Trials that failed with receiver_error, missing_response or invalid_response_entry are excluded from pass rates. Reports without 'trials' and --oracle reports are refused.",
+            "Apply one recommendation per re-evaluated checkpoint: eval-pilot --canonical-suite scores a fixed held-out set, so reapplying the same report only climbs the ladder further. Every result carries this warning.",
+            "A slice whose failures are mostly truncated or unparseable is held with a note instead of being eased. MacroDAG trials labelled 'other' or 'unknown' are skipped with a warning.",
+            "With --build-manifest, a built slice that the report does not cover is carried over unchanged, and an evaluated slice that no manifest covers is held with a null batch_id. A slice may appear in only one manifest.",
+            "Prose levels and prompt style are carried through unchanged; collapsed slices may carry an advisory diagnostic note instead.",
+            "Exit codes: 0 on success, 1 on an unusable report, invalid settings, or an --output that is empty or names an input file.",
+        ],
+        "examples": [
+            "python3 -m cspgen calibrate-batch /tmp/eval_l2_latent.json --json",
+            "python3 -m cspgen calibrate-batch /tmp/eval_l2_latent.json --build-manifest generated/training/manifest.json --seed 43 --output /tmp/next_batch.json",
         ],
     },
     {

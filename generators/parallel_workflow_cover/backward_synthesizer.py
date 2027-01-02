@@ -205,6 +205,30 @@ def _sample_dag(entities: list[str], p: float, rng: random.Random) -> list[list[
     return sorted([u, v] for u, v in G.edges())
 
 
+def _sample_varied_ends_dag(n: int, rng: random.Random) -> list[list[str]]:
+    """Sample a DAG on task_0..task_{n-1} whose width is not tied to its ends.
+
+    Gate 4b requires alpha - deficit >= max(sources, sinks). In plain random DAGs alpha
+    rarely exceeds that maximum by more than the gate demands, so comparing workers with
+    the number of sources and sinks nearly reveals the verdict. About two thirds of the
+    samples therefore route all sources and sinks through 1-3 shared entry and exit
+    tasks. The share and the low density range were tuned to spread alpha minus
+    max(sources, sinks) as evenly as possible.
+    """
+    names = [f"task_{i}" for i in range(n)]
+    rng.shuffle(names)
+    p = rng.uniform(0.06, 0.2)
+    if n < 10 or rng.random() >= 0.65:
+        return _sample_dag(names, p, rng)
+    n_entry, n_exit = rng.randint(1, 3), rng.randint(1, 3)
+    entry, exits, inner = names[:n_entry], names[-n_exit:], names[n_entry:-n_exit]
+    deps = _sample_dag(inner, p, rng)
+    has_pred, has_succ = {v for _, v in deps}, {u for u, _ in deps}
+    deps += [[rng.choice(entry), v] for v in inner if v not in has_pred]
+    deps += [[v, rng.choice(exits)] for v in inner if v not in has_succ]
+    return sorted(deps)
+
+
 def _certify(spec: dict, result_sat) -> dict:
     if not result_sat.sat:
         raise ValueError("_certify requires a SAT result")
@@ -408,6 +432,8 @@ def _synthesize_random_dag_core(
     slack: int,
     deficit: int,
     check_nontriviality: bool,
+    *,
+    varied_ends: bool = False,
 ) -> tuple[dict, dict, object]:
     """Random Erdos-Renyi DAG sampling loop (exact legacy behavior at defaults)."""
     entities = [f"task_{i}" for i in range(n)]
@@ -416,8 +442,11 @@ def _synthesize_random_dag_core(
     p_hi = min(0.9, p_center + 0.2)
 
     for _ in range(max_retries):
-        p = rng.uniform(p_lo, p_hi)
-        deps = _sample_dag(entities, p, rng)
+        if varied_ends:
+            deps = _sample_varied_ends_dag(n, rng)
+        else:
+            p = rng.uniform(p_lo, p_hi)
+            deps = _sample_dag(entities, p, rng)
         candidate = {
             "theory": "parallel_workflow_cover",
             "entities": list(entities),
@@ -460,6 +489,7 @@ def _synthesize_core(
     check_nontriviality: bool = False,
     *,
     prefer_general_small: bool = False,
+    varied_ends: bool = False,
 ) -> tuple[dict, dict, object]:
     """
     Internal: find a valid SAT+UNSAT pair.
@@ -482,9 +512,15 @@ def _synthesize_core(
     rng = random.Random(seed)
     if slack == 0 and not check_nontriviality:
         return _synthesize_random_dag_core(
-            n, rng, max_retries, slack=0, deficit=deficit, check_nontriviality=False
+            n,
+            rng,
+            max_retries,
+            slack=0,
+            deficit=deficit,
+            check_nontriviality=False,
+            varied_ends=varied_ends,
         )
-    if prefer_general_small:
+    if prefer_general_small or varied_ends:
         return _synthesize_random_dag_core(
             n,
             rng,
@@ -492,6 +528,7 @@ def _synthesize_core(
             slack=slack,
             deficit=deficit,
             check_nontriviality=check_nontriviality,
+            varied_ends=varied_ends,
         )
 
     feasible = _feasible_trap_alphas(n, slack, deficit, check_nontriviality)
@@ -590,12 +627,16 @@ def synthesize_pair(
     deficit: int = 1,
     check_nontriviality: bool = False,
     prefer_general_small: bool = False,
+    varied_ends: bool = False,
 ) -> tuple[dict, dict]:
     """
     Return (certified SAT dict, certified UNSAT dict) for a parallel_workflow_cover puzzle.
 
     Both dicts have sat=True/False respectively. twin_path is not set here; the
     caller should set it before writing to disk.
+
+    varied_ends=True samples random DAGs (never planted traps) and shares entry and exit
+    tasks in most of them, so that source and sink counts do not reveal the verdict.
     """
     _validate_slack_deficit_params(slack, deficit, check_nontriviality)
     if target_antichain_size is not None:
@@ -616,6 +657,7 @@ def synthesize_pair(
             deficit=deficit,
             check_nontriviality=check_nontriviality,
             prefer_general_small=prefer_general_small,
+            varied_ends=varied_ends,
         )
     unsat_dict = _certify_unsat(twin, result_unsat)
     CertifiedParallelWorkflowCoverSpec.model_validate(unsat_dict)

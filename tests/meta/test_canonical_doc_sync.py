@@ -65,6 +65,7 @@ _ACTIVE_SUITE_LABEL_FILES = (
     _REPO_ROOT / "scripts" / "eval" / "analyze_eval.py",
     _REPO_ROOT / "scripts" / "training" / "build_curriculum_dataset.py",
     _REPO_ROOT / "scripts" / "training" / "audit_dataset.py",
+    _REPO_ROOT / "scripts" / "training" / "calibrate_batch.py",
     _REPO_ROOT / "theories" / "unsat_grading.py",
 )
 
@@ -80,6 +81,7 @@ _ARGPARSE_PARITY_STAGES = (
     "batch-prose",
     "build-training-batch",
     "audit-dataset",
+    "calibrate-batch",
 )
 
 

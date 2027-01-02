@@ -463,4 +463,4 @@ python3 -m cspgen analyze-eval \
 - Prose difficulty levels & wrapper design constraints: [Prose Difficulty](../prose_difficulty.md)
 - Prose cascade architecture & presets: [Two-Path Prose Guide](two_path_prose_guide.md)
 - MacroDAG mathematical spec & causal primitives: [MacroDAG Guide](macro_dag_guide.md)
-- Curriculum training batches, RLVR scoring & calibration recipes: [Training Dataset Guide](training_dataset_guide.md)
+- Curriculum training batches, RLVR scoring & pass-rate calibration (`calibrate-batch`): [Training Dataset Guide](training_dataset_guide.md)

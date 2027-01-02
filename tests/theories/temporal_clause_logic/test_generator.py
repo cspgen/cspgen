@@ -458,3 +458,27 @@ def test_cli_target_true_count_roundtrip(tmp_path: Path) -> None:
     ok, reason = verify_candidate(payload["spec"])
     assert ok, reason
 
+
+def test_paired_decoys_requires_balanced_twin() -> None:
+    with pytest.raises(ValueError, match="paired_decoys requires balanced_twin"):
+        synthesize_pair(n=5, horizon=3, seed=0, paired_decoys=True)
+
+
+@pytest.mark.parametrize(("n", "horizon"), [(2, 2), (3, 2), (5, 3), (8, 4)])
+def test_paired_decoys_differ_only_in_two_antecedent_polarities(n: int, horizon: int) -> None:
+    for seed in range(5):
+        sat, unsat = synthesize_pair(
+            n=n, horizon=horizon, seed=seed, balanced_twin=True, paired_decoys=True
+        )
+        assert _THEORY.solve(sat).sat is True
+        assert _THEORY.solve(unsat).sat is False
+        changed = [
+            (a, b) for a, b in zip(sat["clauses"], unsat["clauses"], strict=True) if a != b
+        ]
+        assert len(changed) == 2
+        for before, after in changed:
+            key = "ante" if before["type"] == "implication" else "literals"
+            first = before[key] if key == "ante" else before[key][0]
+            other = after[key] if key == "ante" else after[key][0]
+            assert first == {**other, "negated": not other["negated"]}
+            assert first["step"] == horizon - 1

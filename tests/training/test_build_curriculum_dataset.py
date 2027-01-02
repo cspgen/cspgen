@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import networkx as nx
 import pytest
 
+import scripts.training.build_curriculum_dataset as bcd
 from cspgen._manifest import STAGES
 from generators.binary_clause_logic.backward_synthesizer import (
     synthesize_pair as synthesize_binary_clause_logic_pair,
@@ -34,6 +38,7 @@ from scripts.training.build_curriculum_dataset import (
     build_curriculum_dataset,
     build_parser,
 )
+from theories.base import load_theory
 from theories.binary_clause_logic.certifying_verifier import (
     verify_candidate as verify_binary_clause_logic_candidate,
 )
@@ -50,6 +55,11 @@ from verifiers.rlvr_reward import (
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+# Bound on frontier L2 user prompts at the default slack and deficit ranges.
+_FRONTIER_PROMPT_CHARS = 5600
+_EXISTING_PROFILE_REQUESTS_SHA256 = (
+    "58d5cb40d5492a4e1f2895e920156e894c2d40d73abbf116807f12de9c28ebd3"
+)
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -964,4 +974,439 @@ def test_training_batch_structural_twins_balanced_sentences_and_oracles(
     audit = audit_dataset([out_dir], verify_oracles=True, strict=True)
     assert audit["ok"] is True
     assert audit["findings"] == []
+
+
+# (synthesizer attribute patched in build_curriculum_dataset, requested-size keyword)
+_SIZE_REQUEST: dict[str, tuple[str, str]] = {
+    "critical_path_scheduling": ("synthesize_critical_path_scheduling_pair", "target_n"),
+    "weighted_exclusion": ("synthesize_weighted_exclusion_pair", "target_cut_weight"),
+    "parallel_workflow_cover": ("synthesize_parallel_workflow_cover_pair", "n"),
+    "bipartite_vertex_cover": ("synthesize_bipartite_vertex_cover_pair", "target_tau"),
+    "pair_exclusion": ("synthesize_pair_exclusion_pair", "target_tau"),
+    "step_precedence": ("synthesize_step_precedence_pair", "target_n"),
+    "binary_clause_logic": ("synthesize_binary_clause_logic_pair", "n"),
+    "temporal_clause_logic": ("synthesize_temporal_clause_logic_pair", "n"),
+}
+
+
+class _RequestCapturedError(Exception):
+    pass
+
+
+@pytest.fixture
+def capture_request(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, Any]]:
+    """Return a function giving the synthesizer kwargs a profile requests, without solving."""
+    captured: dict[str, Any] = {}
+
+    def _stub(**kwargs: Any) -> None:
+        captured.clear()
+        captured.update(kwargs)
+        raise _RequestCapturedError
+
+    for attr, _ in _SIZE_REQUEST.values():
+        monkeypatch.setattr(bcd, attr, _stub)
+
+    def _capture(
+        theory: str,
+        profile: str,
+        seed: int,
+        slack: int = 0,
+        deficit: int = 1,
+        check_nontriviality: bool = True,
+    ) -> dict[str, Any]:
+        rng = random.Random(seed)
+        with pytest.raises(_RequestCapturedError):
+            if theory in bcd.SCALAR_THEORIES:
+                bcd._synthesize_scalar_theory_pair(
+                    theory,
+                    rng,
+                    slack,
+                    deficit,
+                    check_nontriviality=check_nontriviality,
+                    size_profile=profile,
+                )
+            else:
+                bcd._synthesize_structural_theory_pair(theory, rng, size_profile=profile)
+        return {**captured, "next_rng": rng.random()}
+
+    return _capture
+
+
+def _assert_gate4_clean(sat_spec: dict[str, Any], unsat_spec: dict[str, Any]) -> None:
+    theory = load_theory(sat_spec["theory"])
+    assert theory.scalar_bound(sat_spec) < theory.trivial_sat_bound(sat_spec)
+    assert theory.scalar_bound(unsat_spec) >= theory.trivial_unsat_bound(unsat_spec)
+
+
+def _assert_sat_unsat_twins(sat_spec: dict[str, Any], unsat_spec: dict[str, Any]) -> None:
+    theory = load_theory(sat_spec["theory"])
+    assert theory.solve(sat_spec).sat is True
+    assert theory.solve(unsat_spec).sat is False
+
+
+def _assert_frontier_shape(spec: dict[str, Any]) -> None:
+    theory = spec["theory"]
+    if theory == "bipartite_vertex_cover":
+        assert 7 <= spec["tau"] <= 8
+        degrees = Counter(v for edge in spec["edges"] for v in edge)
+        assert min(degrees[v] for v in spec["vertices"]) >= 3
+    elif theory == "weighted_exclusion":
+        assert 10.0 <= spec["cut_weight"] <= 14.0
+        degrees = Counter(v for edge in spec["conflicts"] for v in edge)
+        assert min(degrees[v] for v in spec["entities"]) >= 3
+    elif theory == "critical_path_scheduling":
+        assert 12 <= len(spec["entities"]) <= 16
+        assert 20 <= spec["critical_path_length"] <= 36
+        assert max(spec["durations"].values()) > 4
+    elif theory == "parallel_workflow_cover":
+        assert 16 <= len(spec["entities"]) <= 24
+    elif theory == "pair_exclusion":
+        tau = len(nx.max_weight_matching(nx.Graph(spec["predation"]), maxcardinality=True))
+        assert 3 <= tau <= 4
+    elif theory == "step_precedence":
+        assert 10 <= len(spec["entities"]) <= 16
+    elif theory == "binary_clause_logic":
+        assert 12 <= len(spec["propositions"]) <= 16
+    else:
+        assert theory == "temporal_clause_logic"
+        assert 7 <= len(spec["propositions"]) <= 8
+        assert spec["horizon"] == 4
+        assert 35 <= len(spec["clauses"]) <= 60
+
+
+def test_frontier_batch_all_theories(tmp_path: Path) -> None:
+    kwargs: dict[str, Any] = {
+        "seed": 5,
+        "pairs_per_theory": 2,
+        "pairs_per_motif": 0,
+        "levels": (2,),
+        "slack_range": (0, 1),
+        "deficit_range": (1, 1),
+        "size_profile": "frontier",
+        "include_rlvr_fields": True,
+        "prompt_style": "reasoning_json",
+    }
+    out_dir = tmp_path / "frontier"
+    manifest = build_curriculum_dataset(output_dir=out_dir, **kwargs)
+    assert manifest["size_profile"] == "frontier"
+    assert manifest["counts_by_slice"] == {f"single_theory:{t}": 4 for t in ALL_SINGLE_THEORIES}
+
+    records = _read_all_records(out_dir, manifest)
+    pairs: dict[str, dict[bool, dict[str, Any]]] = {}
+    for rec in records:
+        pairs.setdefault(rec["pair_id"], {})[rec["sat"]] = rec
+        _assert_frontier_shape(rec["spec"])
+        assert len(rec["prompt"]) <= _FRONTIER_PROMPT_CHARS
+    assert len(pairs) == 16
+    for pair in pairs.values():
+        sat_spec, unsat_spec = pair[True]["spec"], pair[False]["spec"]
+        _assert_sat_unsat_twins(sat_spec, unsat_spec)
+        if pair[True]["theory"] in bcd.SCALAR_THEORIES:
+            _assert_gate4_clean(sat_spec, unsat_spec)
+
+    # Includes solver, certificate, prompt and oracle re-verification of every record.
+    audit = audit_dataset([out_dir], verify_oracles=True, strict=True)
+    assert audit["ok"] is True
+    assert audit["findings"] == []
+
+    rebuilt_dir = tmp_path / "rebuilt"
+    rebuilt_manifest = build_curriculum_dataset(output_dir=rebuilt_dir, **kwargs)
+    rebuilt = _read_all_records(rebuilt_dir, rebuilt_manifest)
+    for rec in records + rebuilt:
+        if rec["theory"] == "pair_exclusion":
+            # Z3 may return a different valid plan on each call, for every size profile.
+            del rec["oracle_response"]
+    assert rebuilt == records
+
+
+@pytest.mark.parametrize("theory", ALL_SINGLE_THEORIES)
+def test_frontier_requests_larger_sizes_than_default(
+    theory: str, capture_request: Callable[..., dict[str, Any]]
+) -> None:
+    size_key = _SIZE_REQUEST[theory][1]
+    if theory == "step_precedence":
+        # The default bound of 30 orderings would keep only near-total orders at n=10..16.
+        assert capture_request(theory, "frontier", 0)["target_N_ord"] == (2, 1000)
+    for slack in range(4):
+        for deficit in range(1, 5):
+            default, frontier = (
+                [capture_request(theory, p, s, slack, deficit)[size_key] for s in range(40)]
+                for p in ("default", "frontier")
+            )
+            if theory == "parallel_workflow_cover":
+                # Ranges overlap; both ends must move up.
+                assert min(frontier) > min(default)
+                assert max(frontier) > max(default)
+            elif theory == "pair_exclusion":
+                # tau + slack is capped at 6 (search cost) unless the 2 * deficit floor wins.
+                expected = {
+                    1: {3, 4} if slack <= 2 else {3},
+                    2: {5} if slack <= 1 else {4},
+                }.get(deficit, {2 * deficit})
+                assert set(frontier) == expected
+                assert min(frontier) >= max(default)
+            else:
+                assert min(frontier) > max(default)
+            if theory not in bcd.SCALAR_THEORIES:
+                return
+
+
+def test_existing_size_profiles_keep_their_sampling_streams(
+    capture_request: Callable[..., dict[str, Any]],
+) -> None:
+    # Digest computed on main before the frontier profile existed (01016ef).
+    requests = [
+        [theory, profile, seed, slack, deficit, check,
+         capture_request(theory, profile, seed, slack, deficit, check)]
+        for theory in ALL_SINGLE_THEORIES
+        for profile in ("default", "eval_matched")
+        for seed in range(5)
+        for slack in range(3)
+        for deficit in (1, 2, 3)
+        for check in (True, False)
+    ]
+    payload = json.dumps(requests, sort_keys=True).encode("ascii")
+    assert hashlib.sha256(payload).hexdigest() == _EXISTING_PROFILE_REQUESTS_SHA256
+
+
+@pytest.mark.parametrize("check_nontriviality", [True, False])
+@pytest.mark.parametrize(("slack", "deficit"), [(2, 2), (5, 1), (0, 6), (3, 4)])
+def test_frontier_supports_larger_slack_and_deficit(
+    slack: int, deficit: int, check_nontriviality: bool
+) -> None:
+    for theory in bcd.SCALAR_THEORIES:
+        if theory == "pair_exclusion":  # Exponential here for every profile.
+            continue
+        for seed in range(2):
+            sat_spec, unsat_spec = bcd._synthesize_scalar_theory_pair(
+                theory,
+                random.Random(seed),
+                slack,
+                deficit,
+                check_nontriviality=check_nontriviality,
+                size_profile="frontier",
+            )
+            _assert_sat_unsat_twins(sat_spec, unsat_spec)
+            solver = load_theory(theory)
+            assert solver.scalar_bound(sat_spec) - solver.scalar_bound(unsat_spec) == (
+                slack + deficit
+            )
+            if check_nontriviality:
+                _assert_gate4_clean(sat_spec, unsat_spec)
+
+
+def test_frontier_pair_exclusion_without_nontriviality_needs_no_catalog() -> None:
+    # Unchecked slack=0, deficit=1 at tau=4 would need the external n=9/10 catalogs.
+    taus = set()
+    for seed in range(4):
+        sat_spec, unsat_spec = bcd._synthesize_scalar_theory_pair(
+            "pair_exclusion",
+            random.Random(seed),
+            0,
+            1,
+            check_nontriviality=False,
+            size_profile="frontier",
+        )
+        taus.add(sat_spec["tau"])
+        assert load_theory("pair_exclusion").solve(sat_spec).sat is True
+        assert unsat_spec["capacity"] == sat_spec["tau"] - 1
+    assert taus == {3, 4}
+
+
+@pytest.mark.parametrize(
+    ("theories", "pairs"),
+    [
+        (("bipartite_vertex_cover", "weighted_exclusion", "temporal_clause_logic"), 12),
+        (("parallel_workflow_cover",), 3),
+    ],
+)
+def test_frontier_caps_prompt_length_at_default_ranges(
+    tmp_path: Path, theories: tuple[str, ...], pairs: int
+) -> None:
+    out_dir = tmp_path / "wide_slack"
+    manifest = build_curriculum_dataset(
+        seed=7,
+        pairs_per_theory=pairs,
+        pairs_per_motif=0,
+        theories=theories,
+        levels=(2,),
+        slack_range=(2, 2),
+        deficit_range=(1, 2),
+        size_profile="frontier",
+        include_rlvr_fields=True,
+        prompt_style="reasoning_json",
+        output_dir=out_dir,
+    )
+    for rec in _read_all_records(out_dir, manifest):
+        assert len(rec["prompt"]) <= _FRONTIER_PROMPT_CHARS, rec["record_id"]
+        if rec["theory"] == "parallel_workflow_cover":
+            assert 24 <= len(rec["spec"]["entities"]) <= 32
+
+
+def test_capped_frontier_pair_keeps_smallest_when_all_draws_exceed_the_cap() -> None:
+    sizes = iter([50, 45, 48] + [60] * 100)
+    drawn: list[int] = []
+
+    def _synthesize(seed: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        drawn.append(seed)
+        size = next(sizes)
+        return {"size": size}, {"size": -size}
+
+    pair = bcd._capped_frontier_pair(_synthesize, lambda sat_spec: sat_spec["size"], 40, 7)
+    assert pair == ({"size": 45}, {"size": -45})
+    assert len(drawn) == len(set(drawn)) == bcd._FRONTIER_CAP_DRAWS
+    assert drawn[0] == 7
+
+
+def test_capped_frontier_pair_stops_at_the_first_draw_within_the_cap() -> None:
+    sizes = iter([50, 40, 30])
+    pair = bcd._capped_frontier_pair(
+        lambda _seed: ({"size": next(sizes)}, {}), lambda sat_spec: sat_spec["size"], 40, 7
+    )
+    assert pair == ({"size": 40}, {})
+
+
+@pytest.mark.parametrize("slack", range(4))
+@pytest.mark.parametrize("deficit", range(1, 4))
+def test_frontier_parallel_workflow_cover_prefers_random_dags(
+    slack: int, deficit: int, capture_request: Callable[..., dict[str, Any]]
+) -> None:
+    request = capture_request("parallel_workflow_cover", "frontier", 0, slack, deficit)
+    assert request.get("varied_ends", False) is (slack <= 2 and deficit <= 2)
+
+
+def test_frontier_parallel_workflow_cover_falls_back_to_narrow_traps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real, calls = bcd.synthesize_parallel_workflow_cover_pair, []
+
+    def _no_random_dag(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        calls.append(kwargs)
+        if kwargs.get("varied_ends"):
+            raise RuntimeError("retries exhausted")
+        return real(**kwargs)
+
+    monkeypatch.setattr(bcd, "synthesize_parallel_workflow_cover_pair", _no_random_dag)
+    for seed in range(12):
+        calls.clear()
+        sat_spec, unsat_spec = bcd._synthesize_scalar_theory_pair(
+            "parallel_workflow_cover",
+            random.Random(seed),
+            2,
+            1 + seed % 2,
+            check_nontriviality=True,
+            size_profile="frontier",
+        )
+        assert [bool(c.get("varied_ends")) for c in calls[:2]] == [True, False]
+        assert 24 <= len(sat_spec["entities"]) <= 32
+        # Wider traps make DedupIndex's exact isomorphism check exponential.
+        assert sat_spec["Antichain_size"] <= 8
+        _assert_sat_unsat_twins(sat_spec, unsat_spec)
+        _assert_gate4_clean(sat_spec, unsat_spec)
+
+
+@pytest.mark.parametrize(("slack", "pairs", "max_accuracy"), [(0, 150, 0.76), (1, 80, 0.86)])
+def test_frontier_source_and_sink_counts_do_not_reveal_the_verdict(
+    slack: int, pairs: int, max_accuracy: float
+) -> None:
+    # Best threshold on workers - max(sources, sinks). Plain random DAGs reach about 0.85 at
+    # slack 0 and 0.96 at slack 1; the default profile reaches about 0.68 and 0.79.
+    rng = random.Random(11)
+    margins: list[tuple[int, bool]] = []
+    for i in range(pairs):
+        for spec in bcd._synthesize_scalar_theory_pair(
+            "parallel_workflow_cover",
+            rng,
+            slack,
+            1 + i % 2,
+            check_nontriviality=True,
+            size_profile="frontier",
+        ):
+            deps = spec["dependencies"]
+            sources = set(spec["entities"]) - {v for _, v in deps}
+            sinks = set(spec["entities"]) - {u for u, _ in deps}
+            margins.append((spec["workers"] - max(len(sources), len(sinks)), spec["sat"]))
+    accuracy = max(
+        sum((margin >= cut) == sat for margin, sat in margins) / len(margins)
+        for cut in {margin for margin, _ in margins}
+    )
+    assert accuracy <= max_accuracy
+
+
+def test_frontier_temporal_twins_name_the_same_slots() -> None:
+    rng = random.Random(11)
+    for _ in range(25):
+        twins = bcd._synthesize_structural_theory_pair(
+            "temporal_clause_logic", rng, size_profile="frontier"
+        )
+        _assert_sat_unsat_twins(*twins)
+        mentions, shapes = [], []
+        for spec in twins:
+            literals = [
+                [c["lit"]] if c["type"] == "assertion"
+                else [c["ante"], c["cons"]] if c["type"] == "implication"
+                else c["literals"]
+                for c in spec["clauses"]
+            ]
+            # Same slots in the same places, so only polarity separates the twins.
+            mentions.append([[(lit["var"], lit.get("step")) for lit in lits] for lits in literals])
+            shapes.append([c["type"] for c in spec["clauses"]])
+        assert mentions[0] == mentions[1]
+        assert shapes[0] == shapes[1]
+        named = {slot for lits in mentions[0] for slot in lits if slot[1] is not None}
+        assert len(named) == len(twins[0]["propositions"]) * (twins[0]["horizon"] + 1)
+
+
+def test_frontier_leaves_macro_dag_units_unchanged(tmp_path: Path) -> None:
+    shards = [
+        build_curriculum_dataset(
+            seed=42,
+            pairs_per_theory=0,
+            pairs_per_motif=1,
+            motifs=("linear_2", "negative_scale"),
+            size_profile=profile,
+            output_dir=tmp_path / profile,
+        )["shards"]
+        for profile in ("eval_matched", "frontier")
+    ]
+    assert shards[0] == shards[1]
+
+
+def test_size_profile_choices_agree_across_cli_schema_and_builder(tmp_path: Path) -> None:
+    action = next(a for a in build_parser()._actions if a.dest == "size_profile")
+    assert action.choices is not None
+    choices = list(action.choices)
+    assert choices == ["default", "eval_matched", "frontier"]
+    assert set(choices) == bcd._VALID_SIZE_PROFILES
+    assert "MacroDAG" in str(action.help)
+
+    stage = next(s for s in STAGES if s["name"] == "build-training-batch")
+    schema_in = stage["input_schema"]["properties"]["size_profile"]
+    assert schema_in["enum"] == choices
+    assert "MacroDAG" in schema_in["description"]
+    assert stage["output_schema"]["properties"]["size_profile"]["enum"] == choices
+
+    out_dir = tmp_path / "cli_frontier"
+    argv = ["--size-profile", "frontier", "--theories", "binary_clause_logic"]
+    argv += ["--pairs-per-theory", "1", "--pairs-per-motif", "0", "--output-dir", str(out_dir)]
+    assert bcd.main(argv) == 0
+    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["size_profile"] == "frontier"
+
+
+def test_capped_frontier_pair_keeps_best_on_followup_failure() -> None:
+    calls = 0
+
+    def flaky_synth(_seed: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ({"size": 100}, {"size": 100})
+        if calls == 3:
+            return ({"size": 80}, {"size": 80})
+        raise RuntimeError("transient synthesis retry exhaustion")
+
+    sat, unsat = bcd._capped_frontier_pair(flaky_synth, lambda spec: spec["size"], cap=50, seed_val=7)
+    assert calls == bcd._FRONTIER_CAP_DRAWS
+    assert sat["size"] == 80 and unsat["size"] == 80
 

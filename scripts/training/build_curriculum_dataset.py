@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import random
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -138,7 +140,20 @@ _LEVEL_PRESETS: dict[int, ProseParameters] = {
 _VALID_BRIDGE_MODES = frozenset({"explicit", "latent"})
 _VALID_EXPORT_FORMATS = frozenset({"raw", "rlvr", "sft_chat"})
 _VALID_TWIN_SPLITS = frozenset({"paired", "shuffled", "separate_shards"})
-_VALID_SIZE_PROFILES = frozenset({"default", "eval_matched"})
+_VALID_SIZE_PROFILES = frozenset({"default", "eval_matched", "frontier"})
+# Exact pair_exclusion search is exponential in n_objects = 2 * (tau + slack) + 2..3.
+# This cap holds the frontier tau bump to the 15 objects the other profiles already
+# reach at the default slack/deficit ranges (about 15 s per pair; 17 objects: minutes).
+_FRONTIER_PAIR_EXCLUSION_MAX_TAU_PLUS_SLACK = 6
+# Minimum degree 3 makes edge count, not tau, drive prompt length. At these edge
+# counts L2 prompts stay near 5,600 characters (weighted_exclusion spends more
+# per edge because every entity also gets a weight sentence).
+_FRONTIER_MAX_EDGES = {"bipartite_vertex_cover": 46, "weighted_exclusion": 41}
+# Planted parallel_workflow_cover traps wider than this are mostly interchangeable
+# parallel tasks: easy to solve, and exponential for DedupIndex's exact isomorphism check.
+_FRONTIER_MAX_TRAP_WIDTH = 8
+_FRONTIER_CAP_DRAWS = 32
+_FRONTIER_RANDOM_DAG_RETRIES = 3000
 PROMPT_STYLE_SYSTEM_PROMPTS: dict[str, str] = {
     "json_only": DEFAULT_SYSTEM_PROMPT,
     "reasoning_json": (
@@ -147,6 +162,154 @@ PROMPT_STYLE_SYSTEM_PROMPTS: dict[str, str] = {
         "code block with no trailing text after the block."
     ),
 }
+
+
+def _capped_frontier_pair(
+    synthesize: Callable[[int], tuple[dict[str, Any], dict[str, Any]]],
+    measure: Callable[[dict[str, Any]], int],
+    cap: int,
+    seed_val: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the first pair with measure(sat_spec) <= cap, else the smallest one drawn.
+
+    Large user-supplied slack or deficit can put every instance above the cap, so the
+    cap is a preference: it never makes synthesis fail.
+    """
+    seed_rng = random.Random(seed_val)
+    best = synthesize(seed_val)
+    for _ in range(_FRONTIER_CAP_DRAWS - 1):
+        if measure(best[0]) <= cap:
+            break
+        try:
+            pair = synthesize(seed_rng.randint(0, 2**31 - 1))
+        except RuntimeError:
+            continue
+        if measure(pair[0]) < measure(best[0]):
+            best = pair
+    return best
+
+
+def _synthesize_frontier_scalar_theory_pair(
+    theory_name: str,
+    rng: random.Random,
+    slack: int,
+    deficit: int,
+    *,
+    check_nontriviality: bool,
+    seed_val: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Synthesize one frontier-sized SAT+UNSAT pair for a scalar-bounded single theory.
+
+    bipartite_vertex_cover, weighted_exclusion and pair_exclusion are always Gate 4
+    clean here, even with check_nontriviality=False. The first two get that from
+    frontier=True, so check_nontriviality is not passed to them.
+    """
+    if theory_name == "bipartite_vertex_cover":
+        # 2 * deficit + 2 leaves Gate 4 headroom above the maximal-matching bound tau / 2.
+        # tau = 6 is excluded: with minimum degree 3 both halves are complete K(3, m),
+        # so few distinct graphs exist. Slack adds vertices with 3+ edges each, so
+        # slack >= 2 keeps tau at the floor to bound prompt length.
+        target_tau = max(7, 2 * deficit + 2) + (rng.randint(0, 1) if slack < 2 else 0)
+        return _capped_frontier_pair(
+            lambda seed: synthesize_bipartite_vertex_cover_pair(
+                target_tau=target_tau,
+                seed=seed,
+                max_retries=200,
+                slack=slack,
+                deficit=deficit,
+                frontier=True,
+            ),
+            lambda sat_spec: len(sat_spec["edges"]),
+            _FRONTIER_MAX_EDGES[theory_name],
+            seed_val,
+        )
+    if theory_name == "critical_path_scheduling":
+        # Gate 4 needs critical_path - deficit >= max(durations), here up to 8.
+        critical_path_min = max(20, 12 + deficit)
+        return synthesize_critical_path_scheduling_pair(
+            target_n=rng.randint(12, 16),
+            target_critical_path_min=critical_path_min,
+            target_critical_path_max=critical_path_min + 16,
+            duration_range=(1, 8),
+            budget=500,
+            seed=seed_val,
+            slack=slack,
+            deficit=deficit,
+            check_nontriviality=check_nontriviality,
+        )
+    if theory_name == "parallel_workflow_cover":
+        if slack <= 2 and deficit <= 2:
+            # Random DAGs: a widest-level count certifies every trap's UNSAT twin, but
+            # only about half of these. At slack 2 roughly 1 sample in 1,000 has the
+            # greedy gap that Gate 4 needs, so a pair takes about 2 s, and traps stay as
+            # the fallback.
+            try:
+                return synthesize_parallel_workflow_cover_pair(
+                    n=rng.randint(24, 28) if slack == 2 else rng.randint(16 + 2 * slack, 24),
+                    max_retries=_FRONTIER_RANDOM_DAG_RETRIES,
+                    seed=seed_val,
+                    slack=slack,
+                    deficit=deficit,
+                    check_nontriviality=check_nontriviality,
+                    varied_ends=True,
+                )
+            except RuntimeError:
+                pass
+        # Trap size grows by 6 nodes per slack unit, so scan without an upper bound:
+        # width max(2 * (slack + 1), deficit + 2) always becomes feasible.
+        min_n = next(
+            cand
+            for cand in itertools.count(9)
+            if _feasible_pwc_trap_alphas(cand, slack, deficit, check_nontriviality)
+        )
+        n = max(16, min_n + 4) + rng.randint(0, 8)
+        return _capped_frontier_pair(
+            lambda seed: synthesize_parallel_workflow_cover_pair(
+                n=n,
+                max_retries=100,
+                seed=seed,
+                slack=slack,
+                deficit=deficit,
+                check_nontriviality=check_nontriviality,
+            ),
+            lambda sat_spec: int(sat_spec["Antichain_size"]),
+            _FRONTIER_MAX_TRAP_WIDTH,
+            seed_val,
+        )
+    if theory_name == "weighted_exclusion":
+        target_cut_weight = float(max(10, 2 * deficit + 6) + rng.randint(0, 4))
+        return _capped_frontier_pair(
+            lambda seed: synthesize_weighted_exclusion_pair(
+                target_cut_weight=target_cut_weight,
+                seed=seed,
+                slack=float(slack),
+                deficit=float(deficit),
+                frontier=True,
+            ),
+            lambda sat_spec: len(sat_spec["conflicts"]),
+            _FRONTIER_MAX_EDGES[theory_name],
+            seed_val,
+        )
+    if theory_name == "pair_exclusion":
+        min_tau = max(3, 2 * deficit)
+        max_tau = max(
+            min_tau,
+            min(min_tau + 1, _FRONTIER_PAIR_EXCLUSION_MAX_TAU_PLUS_SLACK - slack),
+        )
+        target_tau = rng.randint(min_tau, max_tau) if deficit == 1 else max_tau
+        n_objects = 2 * (target_tau + slack) + 2 + rng.randint(0, 1)
+        return synthesize_pair_exclusion_pair(
+            target_tau=target_tau,
+            n_objects=n_objects,
+            budget=400,
+            seed=seed_val,
+            slack=slack,
+            deficit=deficit,
+            # Unchecked slack=0, deficit=1 would look up the n=9/10 catalogs, which are
+            # not bundled, and raise FileNotFoundError.
+            check_nontriviality=True,
+        )
+    raise ValueError(f"Unknown scalar theory: {theory_name!r}")
 
 
 def _synthesize_scalar_theory_pair(
@@ -161,6 +324,15 @@ def _synthesize_scalar_theory_pair(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Synthesize one SAT+UNSAT pair for a scalar-bounded single theory."""
     seed_val = rng.randint(0, 2**31 - 1) if sub_seed is None else sub_seed
+    if size_profile == "frontier":
+        return _synthesize_frontier_scalar_theory_pair(
+            theory_name,
+            rng,
+            slack,
+            deficit,
+            check_nontriviality=check_nontriviality,
+            seed_val=seed_val,
+        )
     eval_matched = size_profile == "eval_matched"
     if theory_name == "bipartite_vertex_cover":
         if eval_matched:
@@ -281,17 +453,21 @@ def _synthesize_structural_theory_pair(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Synthesize one SAT+UNSAT pair for a structural single theory."""
     seed_val = rng.randint(0, 2**31 - 1) if sub_seed is None else sub_seed
+    frontier = size_profile == "frontier"
     if theory_name == "step_precedence":
-        target_n = rng.randint(4, 7) if size_profile == "eval_matched" else rng.randint(5, 8)
+        if frontier:
+            target_n = rng.randint(10, 16)
+        else:
+            target_n = rng.randint(4, 7) if size_profile == "eval_matched" else rng.randint(5, 8)
         return synthesize_step_precedence_pair(
             target_n=target_n,
-            target_N_ord=(2, 30),
+            target_N_ord=(2, 1000) if frontier else (2, 30),
             budget=500,
             seed=seed_val,
             balanced_twin=True,
         )
     if theory_name == "binary_clause_logic":
-        n = rng.randint(4, 7)
+        n = rng.randint(12, 16) if frontier else rng.randint(4, 7)
         return synthesize_binary_clause_logic_pair(
             n=n,
             budget=500,
@@ -299,14 +475,16 @@ def _synthesize_structural_theory_pair(
             balanced_twin=True,
         )
     if theory_name == "temporal_clause_logic":
-        n = rng.randint(3, 4)
-        horizon = rng.randint(2, 3)
+        # Frontier stays under the synthesizer's 60-effective-clause cap: 8 * (4 + 1) = 40.
+        n = rng.randint(7, 8) if frontier else rng.randint(3, 4)
+        horizon = 4 if frontier else rng.randint(2, 3)
         return synthesize_temporal_clause_logic_pair(
             n=n,
             horizon=horizon,
             budget=500,
             seed=seed_val,
             balanced_twin=True,
+            **({"paired_decoys": True} if frontier else {}),
         )
     raise ValueError(f"Unknown structural theory: {theory_name!r}")
 
@@ -1422,7 +1600,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--check-nontriviality",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Enforce Gate 4 scalar non-triviality cliffs (default: enabled).",
+        help="Enforce Gate 4 scalar non-triviality cliffs (default: enabled). "
+        "--size-profile frontier always enforces them for bipartite_vertex_cover, "
+        "weighted_exclusion and pair_exclusion.",
     )
     parser.add_argument(
         "--include-rlvr-fields",
@@ -1458,7 +1638,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--size-profile",
         choices=sorted(_VALID_SIZE_PROFILES),
         default="eval_matched",
-        help="Single-theory graph size profile: default or eval_matched (default: eval_matched).",
+        help=(
+            "Single-theory instance size profile: default, eval_matched, or frontier (larger "
+            "instances of all 8 theories). MacroDAG unit sizes ignore this flag, because "
+            "scaled units would explode prompt length (default: eval_matched)."
+        ),
     )
     parser.add_argument(
         "--max-prompt-chars",
